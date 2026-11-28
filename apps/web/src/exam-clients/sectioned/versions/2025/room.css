@@ -75,6 +75,26 @@ body:has(.sectioned-room) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sectioned-zoom {
+  position: absolute;
+  right: 90px;
+  top: 32px;
+  display: flex;
+  gap: 4px;
+}
+.sectioned-zoom button {
+  padding: 2px 6px;
+  font-size: 12px;
+  font-weight: bold;
+  border: 1px solid #bbb;
+  border-radius: 3px;
+  background: #fff;
+  color: #153956;
+  cursor: pointer;
+}
+.sectioned-zoom button:hover {
+  background: #e6f0fa;
+}
 .sectioned-timer {
   position: absolute;
   right: 20px;

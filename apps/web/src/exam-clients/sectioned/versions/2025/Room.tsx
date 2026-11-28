@@ -43,6 +43,7 @@ export function HsaQdaExamRenderer({
   const slug = code.toLowerCase();
   const s = useSectionSession(attemptId, code);
   const [confirmedSection, setConfirmedSection] = useState<number | null>(null);
+  const [fontSize, setFontSize] = useState(14);
   const finishButton = useRef<HTMLButtonElement>(null);
   const a = s.attempt;
   const phase = a?.phase;
@@ -133,6 +134,22 @@ export function HsaQdaExamRenderer({
         </div>
         <strong>{a?.exam.title ?? `Phòng thi ${code}`}</strong>
         <span className="sectioned-candidate">{a?.candidate.fullName}</span>
+        <div className="sectioned-zoom" role="group" aria-label="Cỡ chữ">
+          <button
+            type="button"
+            onClick={() => setFontSize((v) => Math.max(12, v - 2))}
+            aria-label="Thu nhỏ chữ"
+          >
+            A-
+          </button>
+          <button
+            type="button"
+            onClick={() => setFontSize((v) => Math.min(24, v + 2))}
+            aria-label="Phóng to chữ"
+          >
+            A+
+          </button>
+        </div>
         <ExamTimer session={s} />
         <div className="sectioned-section">{title ?? 'Chuẩn bị làm bài'}</div>
         {phase?.stage === 'ANSWER' && (
@@ -166,7 +183,12 @@ export function HsaQdaExamRenderer({
           <br />− Chưa trả lời
         </p>
       </aside>
-      <main id={`${slug}-main`} className="sectioned-main sr-main" tabIndex={-1}>
+      <main
+        id={`${slug}-main`}
+        className="sectioned-main sr-main"
+        tabIndex={-1}
+        style={{ fontSize: `${fontSize}px` }}
+      >
         {s.error && (
           <p className="sectioned-error" role="alert">
             {s.error}

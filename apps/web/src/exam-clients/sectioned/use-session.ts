@@ -395,6 +395,7 @@ export function useSectionSession(attemptId: string, code: 'HSA' | 'QDA') {
     }
     try {
       await document.documentElement.requestFullscreen();
+      window.scrollTo(0, 0);
     } catch {
       setError('Không mở được toàn màn hình. Bạn có thể tiếp tục luyện tập trong cửa sổ.');
     }
