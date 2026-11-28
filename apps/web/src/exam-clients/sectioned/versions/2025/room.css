@@ -121,7 +121,13 @@ body:has(.sectioned-room) {
   background: #9acafa;
   color: #164f7b;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 16px;
+}
+.sectioned-answers::-webkit-scrollbar {
+  display: none;
 }
 .sectioned-answers h2 {
   font: 16px/1.5 Arial;
