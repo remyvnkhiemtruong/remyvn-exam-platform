@@ -1,0 +1,15 @@
+.vsat-room {
+  --room-header: #5bc3df;
+  --room-cyan: #15c5e3;
+  --room-background: #ebeff3;
+  --room-surface: #fff;
+  --room-stripe: #f0f0f0;
+  --room-text: #12202a;
+  --room-heading: #173c4b;
+  --room-timer: #ffc634;
+  --room-danger: #e1272e;
+  --room-complete: #d1f5e4;
+  --room-partial: #fff0c2;
+  --room-flag: #b77905;
+  --room-current: #1976bd;
+}

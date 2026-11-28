@@ -1,0 +1,25 @@
+import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { DbService } from './common/db.service.ts';
+import { AuthService } from './auth/auth.service.ts';
+import { AuthGuard } from './auth/auth.guard.ts';
+import { AuthController } from './auth/auth.controller.ts';
+import { CatalogService } from './exam-catalog/catalog.service.ts';
+import { CatalogController } from './exam-catalog/catalog.controller.ts';
+import { AttemptService } from './exam-attempts/attempt.service.ts';
+import { AttemptController } from './exam-attempts/attempt.controller.ts';
+import { HealthController } from './health/health.controller.ts';
+@Module({
+  imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 240 }])],
+  controllers: [AuthController, CatalogController, AttemptController, HealthController],
+  providers: [
+    DbService,
+    AuthService,
+    AuthGuard,
+    CatalogService,
+    AttemptService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+  ],
+})
+export class AppModule {}

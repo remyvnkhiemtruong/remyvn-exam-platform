@@ -1,0 +1,14 @@
+name: Validate release build
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  validate-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require reviewed dependency graph
+        run: test -f pnpm-lock.yaml
+      - run: docker build -f infrastructure/docker/api.Dockerfile -t exam-api:review .
+      - run: docker build -f infrastructure/docker/web.Dockerfile -t exam-web:review .
+      - run: echo 'Images validated. No deployment target is configured; no production action was performed.'

@@ -1,0 +1,70 @@
+'use client';
+import Link from 'next/link';
+import { useSectionResult } from '@/exam-clients/sectioned/use-result';
+import './results.css';
+export function SectionedResults({ attemptId, code }: { attemptId: string; code: 'HSA' | 'QDA' }) {
+  const slug = code.toLowerCase();
+  const query = useSectionResult(attemptId, code);
+  const r = query.data;
+  return (
+    <main className="sectioned-result">
+      <h1>KẾT QUẢ BÀI THI {code}</h1>
+      {query.error ? (
+        <div role="alert">
+          <p>{query.error.message}</p>
+          <Link href={`/login?next=/${slug}/results/${attemptId}`}>
+            Đăng nhập để kiểm tra bài làm
+          </Link>
+        </div>
+      ) : !r ? (
+        <p role="status">Đang tải kết quả…</p>
+      ) : (
+        <>
+          <p>{r.exam.title}</p>
+          {r.selectedBranch && <p>Phần tự chọn: {r.selectedBranch.title}</p>}
+          <table>
+            <caption>Điểm từng phần và tổng điểm</caption>
+            <thead>
+              <tr>
+                <th scope="col">Phần thi</th>
+                <th scope="col">Số câu</th>
+                <th scope="col">Điểm</th>
+                <th scope="col">Tỉ lệ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.grade.sections.map((s) => (
+                <tr key={s.id}>
+                  <th scope="row">
+                    {r.exam.sections.find((section) => section.id === s.id)?.title}
+                  </th>
+                  <td>{r.grade.questions.filter((q) => q.section === s.id).length}</td>
+                  <td>{s.pendingManual ? 'Chờ chấm' : `${s.points}/${s.maxPoints}`}</td>
+                  <td>{s.maxPoints ? Math.round((s.points / s.maxPoints) * 100) : 0}%</td>
+                </tr>
+              ))}
+              <tr>
+                <th scope="row">Tổng</th>
+                <td>{r.grade.questions.length}</td>
+                <td>
+                  {r.grade.totalPoints ?? 'Chờ chấm'}/{r.grade.maxPoints}
+                </td>
+                <td>{Math.round(((r.grade.totalPoints ?? 0) / r.grade.maxPoints) * 100)}%</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>Đã nộp bài.</p>
+          <p>
+            Nộp lúc {new Date(r.submittedAt).toLocaleString('vi-VN')} ·{' '}
+            {r.status === 'EXPIRED' ? 'Kết thúc do hết giờ' : 'Nộp chủ động'}
+          </p>
+          {!r.canReview && <p>Đáp án chưa được công bố cho bài thi này.</p>}
+          <nav aria-label="Sau bài thi">
+            <Link href={`/${slug}`}>Đóng bài thi</Link>
+            <Link href="/student">Lịch sử làm bài</Link>
+          </nav>
+        </>
+      )}
+    </main>
+  );
+}

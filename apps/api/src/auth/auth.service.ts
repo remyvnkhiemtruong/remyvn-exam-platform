@@ -1,0 +1,89 @@
+import { Inject, Injectable, UnauthorizedException, ForbiddenException } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { DbService } from '../common/db.service.ts';
+import { digest, hashPassword, token, verifyPassword } from '../common/security.ts';
+import type { User } from '../../../../packages/types/src/index.ts';
+export type AuthRequest = Request & { user: User; sessionId: string; csrfToken: string };
+export function publicUser(u: {
+  id: string;
+  username: string;
+  fullName: string;
+  roles: string[];
+}): User {
+  return { id: u.id, username: u.username, fullName: u.fullName, roles: u.roles };
+}
+@Injectable()
+export class AuthService {
+  private dummyHash: Promise<string> = hashPassword(token());
+  constructor(@Inject(DbService) private db: DbService) {}
+  async login(username: string, password: string, res: Response) {
+    const user = await this.db.user.findUnique({ where: { username } });
+    const valid = await verifyPassword(password, user?.passwordHash ?? (await this.dummyHash));
+    if (!user?.active || !valid)
+      throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu chưa đúng.');
+    const raw = token(),
+      csrf = token();
+    await this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`;
+      await tx.session.deleteMany({ where: { userId: user.id } });
+      await tx.session.create({
+        data: {
+          userId: user.id,
+          tokenHash: digest(raw),
+          csrfToken: csrf,
+          expiresAt: new Date(Date.now() + 12 * 3600000),
+        },
+      });
+      await tx.auditLog.create({ data: { userId: user.id, event: 'LOGIN' } });
+    });
+    this.cookie(res, raw);
+    return { user: publicUser(user), csrfToken: csrf };
+  }
+  private cookie(res: Response, raw: string) {
+    res.cookie('exam_session', raw, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
+      path: '/api',
+      maxAge: 12 * 3600000,
+    });
+  }
+  async authenticate(req: AuthRequest) {
+    const raw = typeof req.cookies?.exam_session === 'string' ? req.cookies.exam_session : '';
+    if (!raw) throw new UnauthorizedException('Vui lòng đăng nhập bằng tài khoản được cấp.');
+    const session = await this.db.session.findUnique({
+      where: { tokenHash: digest(raw) },
+      include: { user: true },
+    });
+    if (!session || session.expiresAt.getTime() <= Date.now() || !session.user.active)
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn.');
+    req.user = publicUser(session.user);
+    req.sessionId = session.id;
+    req.csrfToken = session.csrfToken;
+    if (
+      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      req.header('x-csrf-token') !== session.csrfToken
+    )
+      throw new ForbiddenException('Phiên xác thực thao tác không hợp lệ.');
+    return true;
+  }
+  async logout(req: AuthRequest, res: Response) {
+    await this.db.session.deleteMany({ where: { id: req.sessionId } });
+    res.clearCookie('exam_session', { path: '/api' });
+    return { loggedOut: true };
+  }
+  async refresh(req: AuthRequest, res: Response) {
+    const raw = token(),
+      csrf = token();
+    await this.db.session.update({
+      where: { id: req.sessionId },
+      data: {
+        tokenHash: digest(raw),
+        csrfToken: csrf,
+        expiresAt: new Date(Date.now() + 12 * 3600000),
+      },
+    });
+    this.cookie(res, raw);
+    return { user: req.user, csrfToken: csrf };
+  }
+}

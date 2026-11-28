@@ -1,0 +1,33 @@
+.portal-shell {
+  --background: #fff;
+  --surface: #f5f7fb;
+  --text: #0f172a;
+  --muted: #475569;
+  --border: #dce3ec;
+  --primary: #183d74;
+  --primary-hover: #142f5a;
+  --soft-blue: #edf2f9;
+  --radius: 6px;
+  --portal-success: #176238;
+  --portal-error: #b91c1c;
+  --portal-focus: #1d5ed2;
+  color: var(--text);
+  background: var(--background);
+  font:
+    15px/1.7 'Be Vietnam Pro',
+    Arial,
+    sans-serif;
+}
+:root[data-theme='dark'] .portal-shell {
+  --background: #101b28;
+  --surface: #172536;
+  --text: #e5edf5;
+  --muted: #bdc9d8;
+  --border: #3e5166;
+  --primary: #a8d2ff;
+  --primary-hover: #c8e3ff;
+  --soft-blue: #1b3148;
+  --portal-success: #9ee4b9;
+  --portal-focus: #9dcdff;
+  color-scheme: dark;
+}

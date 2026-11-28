@@ -1,0 +1,36 @@
+import { Body, Controller, Get, Inject, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
+import { z } from 'zod';
+import { AuthService, type AuthRequest } from './auth.service.ts';
+import { AuthGuard } from './auth.guard.ts';
+@ApiTags('Authentication')
+@Controller('auth')
+export class AuthController {
+  constructor(@Inject(AuthService) private auth: AuthService) {}
+  @Post('login')
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
+  login(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    const input = z
+      .object({ username: z.string().trim().min(1).max(80), password: z.string().min(1).max(200) })
+      .strict()
+      .parse(body);
+    return this.auth.login(input.username, input.password, res);
+  }
+  @Get('me') @UseGuards(AuthGuard) me(@Req() req: AuthRequest) {
+    return { user: req.user, csrfToken: req.csrfToken };
+  }
+  @Post('logout') @UseGuards(AuthGuard) logout(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.auth.logout(req, res);
+  }
+  @Post('refresh') @UseGuards(AuthGuard) refresh(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.auth.refresh(req, res);
+  }
+}

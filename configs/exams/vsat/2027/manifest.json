@@ -1,0 +1,14 @@
+{
+  "id": "2027-reference-v1",
+  "status": "VISUAL_REFERENCE_ONLY",
+  "viewport": { "width": 1400, "height": 754 },
+  "structureYear": 2026,
+  "official2027StructureVerified": false,
+  "images": [
+    "image(20261127-100049).png",
+    "image(20261127-100058).png",
+    "image(20261127-100110).png",
+    "image(20261127-100116).png"
+  ],
+  "notes": "Four user-supplied images are visual references, not proof of a universal official interface."
+}

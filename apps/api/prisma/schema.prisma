@@ -1,0 +1,135 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id String @id @default(uuid())
+  username String @unique
+  fullName String
+  passwordHash String
+  roles String[] @default(["STUDENT"])
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  sessions Session[]
+  attempts ExamAttempt[]
+  logs AuditLog[]
+}
+model Session {
+  id String @id @default(uuid())
+  tokenHash String @unique
+  csrfToken String
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([userId])
+  @@index([expiresAt])
+}
+model ExamType {
+  code String @id
+  slug String @unique
+  status String
+  manifest Json
+  subjects Subject[]
+  exams Exam[]
+}
+model Subject {
+  slug String @id
+  name String
+  typeCode String
+  type ExamType @relation(fields:[typeCode],references:[code])
+  config Json
+  exams Exam[]
+}
+model Exam {
+  id String @id @default(uuid())
+  typeCode String
+  type ExamType @relation(fields:[typeCode],references:[code])
+  subjectSlug String
+  subject Subject @relation(fields:[subjectSlug],references:[slug])
+  title String
+  year Int
+  kind String
+  difficulty String
+  published Boolean @default(false)
+  reviewPolicy String @default("AFTER_SUBMISSION")
+  releaseAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  versions ExamVersion[]
+  @@index([published,typeCode,subjectSlug,year])
+  @@index([updatedAt])
+}
+model ExamVersion {
+  id String @id @default(uuid())
+  examId String
+  exam Exam @relation(fields:[examId],references:[id],onDelete:Restrict)
+  version Int
+  structureVersion String
+  uiVersion String
+  minutes Int
+  maxPoints Int
+  source String
+  description String
+  paper Json
+  answerKey Json
+  scoringRule Json
+  createdAt DateTime @default(now())
+  attempts ExamAttempt[]
+  @@unique([examId,version])
+}
+model ExamAttempt {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Restrict)
+  versionId String
+  version ExamVersion @relation(fields:[versionId],references:[id],onDelete:Restrict)
+  startKey String
+  mode String
+  status String @default("IN_PROGRESS")
+  startedAt DateTime @default(now())
+  deadline DateTime
+  submittedAt DateTime?
+  revision Int @default(0)
+  currentQuestion Int @default(1)
+  answers Json @default("{}")
+  grade Json?
+  phase Json?
+  revisions AnswerRevision[]
+  submission Submission?
+  @@unique([userId,startKey])
+  @@index([status,deadline])
+  @@index([userId,startedAt])
+}
+model AnswerRevision {
+  id String @id @default(uuid())
+  attemptId String
+  attempt ExamAttempt @relation(fields:[attemptId],references:[id],onDelete:Cascade)
+  revision Int
+  patch Json
+  acceptedAt DateTime @default(now())
+  @@unique([attemptId,revision])
+}
+model Submission {
+  id String @id @default(uuid())
+  attemptId String @unique
+  attempt ExamAttempt @relation(fields:[attemptId],references:[id],onDelete:Restrict)
+  idempotencyKey String
+  submittedAt DateTime @default(now())
+  reason String
+}
+model AuditLog {
+  id String @id @default(uuid())
+  userId String?
+  user User? @relation(fields:[userId],references:[id],onDelete:SetNull)
+  event String
+  resourceId String?
+  metadata Json @default("{}")
+  createdAt DateTime @default(now())
+  @@index([userId,createdAt])
+  @@index([resourceId])
+}

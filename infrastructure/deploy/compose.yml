@@ -1,0 +1,95 @@
+name: thi-tmkhiem
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: exam_owner
+      POSTGRES_DB: exam
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: [database:/var/lib/postgresql/data]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U exam_owner -d exam']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, 'yes', --maxmemory, 64mb, --maxmemory-policy, noeviction]
+    volumes: [redis:/data]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  api:
+    image: thi-tmkhiem-api:local
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/api.Dockerfile
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://exam_app:${APP_DB_PASSWORD:?}@db:5432/exam?schema=public&connection_limit=5
+      REDIS_URL: redis://redis:6379
+      WEB_ORIGIN: https://${PUBLIC_IP:?}:8443
+    ports: ['127.0.0.1:4100:4000']
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    mem_limit: 384m
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:4000/api/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  web:
+    image: thi-tmkhiem-web:local
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/web.Dockerfile
+    environment:
+      NODE_ENV: production
+      API_INTERNAL_URL: http://api:4000
+      NEXT_TELEMETRY_DISABLED: '1'
+    ports: ['127.0.0.1:3100:3000']
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+    mem_limit: 384m
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  migrate:
+    image: thi-tmkhiem-api:local
+    profiles: [tools]
+    environment:
+      DATABASE_URL: postgresql://exam_owner:${POSTGRES_PASSWORD:?}@db:5432/exam?schema=public
+    command:
+      [node, /app/scripts/prisma.mjs, migrate, deploy, --schema, /app/apps/api/prisma/schema.prisma]
+  provision:
+    image: thi-tmkhiem-api:local
+    profiles: [tools]
+    env_file: ${ACCOUNTS_ENV:?}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://exam_owner:${POSTGRES_PASSWORD:?}@db:5432/exam?schema=public
+    command: [node, dist/apps/api/prisma/provision-production.js]
+volumes:
+  database:
+  redis:

@@ -1,0 +1,24 @@
+CREATE TABLE "User" ("id" TEXT PRIMARY KEY,"username" TEXT NOT NULL UNIQUE,"fullName" TEXT NOT NULL,"passwordHash" TEXT NOT NULL,"roles" TEXT[] NOT NULL DEFAULT ARRAY['STUDENT']::TEXT[],"active" BOOLEAN NOT NULL DEFAULT true,"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMP(3) NOT NULL);
+CREATE TABLE "Session" ("id" TEXT PRIMARY KEY,"tokenHash" TEXT NOT NULL UNIQUE,"csrfToken" TEXT NOT NULL,"userId" TEXT NOT NULL REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE,"expiresAt" TIMESTAMP(3) NOT NULL,"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX "Session_userId_idx" ON "Session"("userId");
+CREATE INDEX "Session_expiresAt_idx" ON "Session"("expiresAt");
+CREATE TABLE "ExamType" ("code" TEXT PRIMARY KEY,"slug" TEXT NOT NULL UNIQUE,"status" TEXT NOT NULL,"manifest" JSONB NOT NULL);
+CREATE TABLE "Subject" ("slug" TEXT PRIMARY KEY,"name" TEXT NOT NULL,"typeCode" TEXT NOT NULL REFERENCES "ExamType"("code") ON UPDATE CASCADE,"config" JSONB NOT NULL);
+CREATE TABLE "Exam" ("id" TEXT PRIMARY KEY,"typeCode" TEXT NOT NULL REFERENCES "ExamType"("code") ON UPDATE CASCADE,"subjectSlug" TEXT NOT NULL REFERENCES "Subject"("slug") ON UPDATE CASCADE,"title" TEXT NOT NULL,"year" INTEGER NOT NULL,"kind" TEXT NOT NULL,"difficulty" TEXT NOT NULL,"published" BOOLEAN NOT NULL DEFAULT false,"reviewPolicy" TEXT NOT NULL DEFAULT 'AFTER_SUBMISSION',"releaseAt" TIMESTAMP(3),"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMP(3) NOT NULL);
+CREATE INDEX "Exam_published_typeCode_subjectSlug_year_idx" ON "Exam"("published","typeCode","subjectSlug","year");
+CREATE INDEX "Exam_updatedAt_idx" ON "Exam"("updatedAt");
+CREATE TABLE "ExamVersion" ("id" TEXT PRIMARY KEY,"examId" TEXT NOT NULL REFERENCES "Exam"("id") ON DELETE RESTRICT ON UPDATE CASCADE,"version" INTEGER NOT NULL,"structureVersion" TEXT NOT NULL,"uiVersion" TEXT NOT NULL,"minutes" INTEGER NOT NULL,"maxPoints" INTEGER NOT NULL,"source" TEXT NOT NULL,"description" TEXT NOT NULL,"paper" JSONB NOT NULL,"answerKey" JSONB NOT NULL,"scoringRule" JSONB NOT NULL,"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX "ExamVersion_examId_version_key" ON "ExamVersion"("examId","version");
+CREATE TABLE "ExamAttempt" ("id" TEXT PRIMARY KEY,"userId" TEXT NOT NULL REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE,"versionId" TEXT NOT NULL REFERENCES "ExamVersion"("id") ON DELETE RESTRICT ON UPDATE CASCADE,"startKey" TEXT NOT NULL,"mode" TEXT NOT NULL,"status" TEXT NOT NULL DEFAULT 'IN_PROGRESS',"startedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"deadline" TIMESTAMP(3) NOT NULL,"submittedAt" TIMESTAMP(3),"revision" INTEGER NOT NULL DEFAULT 0,"currentQuestion" INTEGER NOT NULL DEFAULT 1,"answers" JSONB NOT NULL DEFAULT '{}',"grade" JSONB);
+CREATE UNIQUE INDEX "ExamAttempt_userId_startKey_key" ON "ExamAttempt"("userId","startKey");
+CREATE INDEX "ExamAttempt_status_deadline_idx" ON "ExamAttempt"("status","deadline");
+CREATE INDEX "ExamAttempt_userId_startedAt_idx" ON "ExamAttempt"("userId","startedAt");
+CREATE TABLE "AnswerRevision" ("id" TEXT PRIMARY KEY,"attemptId" TEXT NOT NULL REFERENCES "ExamAttempt"("id") ON DELETE CASCADE ON UPDATE CASCADE,"revision" INTEGER NOT NULL,"patch" JSONB NOT NULL,"acceptedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX "AnswerRevision_attemptId_revision_key" ON "AnswerRevision"("attemptId","revision");
+CREATE TABLE "Submission" ("id" TEXT PRIMARY KEY,"attemptId" TEXT NOT NULL UNIQUE REFERENCES "ExamAttempt"("id") ON DELETE RESTRICT ON UPDATE CASCADE,"idempotencyKey" TEXT NOT NULL,"submittedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"reason" TEXT NOT NULL);
+CREATE TABLE "AuditLog" ("id" TEXT PRIMARY KEY,"userId" TEXT REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE,"event" TEXT NOT NULL,"resourceId" TEXT,"metadata" JSONB NOT NULL DEFAULT '{}',"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX "AuditLog_userId_createdAt_idx" ON "AuditLog"("userId","createdAt");
+CREATE INDEX "AuditLog_resourceId_idx" ON "AuditLog"("resourceId");
+-- Published snapshots cannot change underneath active or historical attempts.
+CREATE FUNCTION reject_exam_version_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Exam versions are immutable; create a new version'; END; $$;
+CREATE TRIGGER "immutable_exam_version" BEFORE UPDATE OR DELETE ON "ExamVersion" FOR EACH ROW EXECUTE FUNCTION reject_exam_version_mutation();

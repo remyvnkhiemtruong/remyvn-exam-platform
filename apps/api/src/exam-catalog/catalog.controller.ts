@@ -1,0 +1,41 @@
+import { Controller, Get, Inject, Param, Query } from '@nestjs/common';
+import { ApiTags, ApiQuery } from '@nestjs/swagger';
+import { z } from 'zod';
+import { CatalogService } from './catalog.service.ts';
+@ApiTags('Catalog')
+@Controller()
+export class CatalogController {
+  constructor(@Inject(CatalogService) private catalog: CatalogService) {}
+  @Get('exam-types') types() {
+    return this.catalog.types();
+  }
+  @Get('exam-types/:code') type(@Param('code') code: string) {
+    return this.catalog.type(code);
+  }
+  @Get('exam-types/:code/subjects') subjects(@Param('code') code: string) {
+    return this.catalog.subjects(code);
+  }
+  @Get('exams')
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  list(@Query() query: unknown) {
+    return this.catalog.list(
+      z
+        .object({
+          type: z.enum(['VSAT', 'HSA', 'QDA']).optional(),
+          q: z.string().max(120).optional(),
+          subject: z.string().max(50).optional(),
+          year: z.coerce.number().int().min(2025).max(2100).optional(),
+          kind: z.enum(['ILLUSTRATION', 'PRACTICE', 'MOCK', 'INTERNAL']).optional(),
+          difficulty: z.enum(['BASIC', 'STANDARD', 'ADVANCED']).optional(),
+          page: z.coerce.number().int().min(1).max(10000).default(1),
+          pageSize: z.coerce.number().int().min(1).max(50).default(12),
+          sort: z.enum(['newest', 'oldest']).optional(),
+        })
+        .strict()
+        .parse(query),
+    );
+  }
+  @Get('exams/:id') detail(@Param('id') id: string) {
+    return this.catalog.detail(id);
+  }
+}

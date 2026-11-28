@@ -1,0 +1,15 @@
+{
+  "id": "2026-reference-v1",
+  "status": "REFERENCE",
+  "source": "https://vsat.ctu.edu.vn/gioi-thieu",
+  "accessedAt": "2026-11-27",
+  "scoringRuleId": "vsat-raw-2026-v1",
+  "questionCounts": { "default": 25, "ngu-van": 21 },
+  "sections": [9, 6, 5],
+  "finalSection": {
+    "default": { "kind": "SHORT_ANSWER", "count": 5 },
+    "ngu-van": { "kind": "ESSAY", "count": 1 }
+  },
+  "maximumPoints": 150,
+  "runtimeSource": "packages/exam-config/src/index.ts"
+}

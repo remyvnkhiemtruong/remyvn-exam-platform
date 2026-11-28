@@ -1,0 +1,1 @@
+{ "extends": "../../packages/types/tsconfig.json", "include": ["src/**/*.ts"] }

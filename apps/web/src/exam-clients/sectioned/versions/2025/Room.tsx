@@ -1,0 +1,317 @@
+'use client';
+import { useState, useRef } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import Link from 'next/link';
+import { Content } from '@/exam-clients/sectioned/Content';
+import {
+  useSectionSession,
+  useRemaining,
+  type SectionSession,
+} from '@/exam-clients/sectioned/use-session';
+import { formatTime } from '../../../../../../../packages/exam-core/src/index.ts';
+import { sectionedConfig } from '../../../../../../../packages/exam-config/src/sectioned.ts';
+import './room.css';
+
+function ExamTimer({ session }: { session: SectionSession }) {
+  const seconds = useRemaining(session.remaining);
+  return (
+    <span
+      className="sectioned-timer sr-timer"
+      role="timer"
+      aria-label="Thời gian phần thi còn lại"
+      aria-live="off"
+    >
+      {formatTime(seconds)}
+    </span>
+  );
+}
+function PreparationCountdown({ session }: { session: SectionSession }) {
+  const seconds = useRemaining(session.remaining);
+  return (
+    <p className="sectioned-countdown" role="timer" aria-label="Thời gian chờ" aria-live="off">
+      {seconds}
+    </p>
+  );
+}
+export function HsaQdaExamRenderer({
+  attemptId,
+  code,
+}: {
+  attemptId: string;
+  code: 'HSA' | 'QDA';
+}) {
+  const slug = code.toLowerCase();
+  const s = useSectionSession(attemptId, code);
+  const [confirmedSection, setConfirmedSection] = useState<number | null>(null);
+  const finishButton = useRef<HTMLButtonElement>(null);
+  const a = s.attempt;
+  const phase = a?.phase;
+  const questions = a?.paper.questions ?? [];
+  const title = a?.paper.sections.find((section) => section.id === phase?.section)?.title;
+  const blank = questions.filter((q) => !String(s.answers[q.id]?.value ?? '').trim());
+
+  const blocks = questions.flatMap((q, index) => {
+    if (q.groupId && questions[index - 1]?.groupId === q.groupId) return [];
+    let end = index + 1;
+    if (q.groupId) while (end < questions.length && questions[end]?.groupId === q.groupId) end++;
+    return [
+      {
+        key: q.id,
+        questions: questions.slice(index, end),
+        passage: q.groupId ? a?.paper.passages.find((p) => p.id === q.groupId) : undefined,
+      },
+    ];
+  });
+  const renderQuestion = (q: (typeof questions)[number]) => (
+    <article
+      key={q.id}
+      className="sectioned-question sr-question"
+      id={q.id}
+      tabIndex={-1}
+      aria-labelledby={`${q.id}-title`}
+    >
+      <h2 id={`${q.id}-title`}>
+        <span>Câu {q.number}.</span>
+      </h2>
+      <div className="sectioned-prompt">
+        <Content value={q.prompt} />
+      </div>
+      {q.kind === 'SINGLE_CHOICE' ? (
+        <fieldset disabled={s.blocked || !s.remaining()}>
+          <legend className="sr-only">Trả lời câu {q.number}</legend>
+          {q.options?.map((o) => (
+            <label key={o.id}>
+              <input
+                type="radio"
+                name={q.id}
+                checked={s.answers[q.id]?.value === o.id}
+                onChange={() => s.answer(q.id, o.id)}
+              />
+              <b>({o.id})</b>
+              <Content value={o.content} />
+            </label>
+          ))}
+        </fieldset>
+      ) : (
+        <label className="sectioned-numeric">
+          Đáp án câu {q.number}
+          <input
+            className="sectioned-short"
+            disabled={s.blocked || !s.remaining()}
+            value={String(s.answers[q.id]?.value ?? '')}
+            maxLength={q.input?.maxLength}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(e) => s.answer(q.id, e.target.value)}
+          />
+          <small>Nhập số hoặc phân số; không nhập đơn vị.</small>
+        </label>
+      )}
+      <button
+        className="sectioned-mark"
+        aria-pressed={!!s.answers[q.id]?.flagged}
+        disabled={s.blocked || !s.remaining()}
+        onClick={() =>
+          s.answer(q.id, String(s.answers[q.id]?.value ?? ''), !s.answers[q.id]?.flagged)
+        }
+      >
+        {s.answers[q.id]?.flagged ? 'Bỏ đánh dấu' : 'Đánh dấu xem lại'}
+      </button>
+    </article>
+  );
+  return (
+    <div
+      className={`sectioned-room ${slug}-room`}
+      data-stage={!s.fullscreen || s.interrupted ? 'gate' : phase?.stage}
+    >
+      <a className="exam-skip" href={`#${slug}-main`}>
+        Đến câu hỏi
+      </a>
+      <header className="sectioned-header sr-header">
+        <div className="sectioned-label">
+          {code} <span>Phần {phase?.section ?? '—'}</span>
+        </div>
+        <strong>{a?.exam.title ?? `Phòng thi ${code}`}</strong>
+        <span className="sectioned-candidate">{a?.candidate.fullName}</span>
+        <ExamTimer session={s} />
+        <div className="sectioned-section">{title ?? 'Chuẩn bị làm bài'}</div>
+        {phase?.stage === 'ANSWER' && (
+          <nav className="sectioned-nav" aria-label="Chọn câu">
+            {questions.map((q) => (
+              <button
+                key={q.id}
+                onClick={() => s.go(q.number)}
+                aria-current={s.current === q.number ? 'step' : undefined}
+                aria-label={`Câu ${q.number}, ${s.answers[q.id]?.value ? 'đã trả lời' : 'chưa trả lời'}${s.answers[q.id]?.flagged ? ', cần xem lại' : ''}`}
+                className={s.answers[q.id]?.value ? 'answered' : ''}
+              >
+                {q.number}
+                {s.answers[q.id]?.flagged ? '*' : ''}
+              </button>
+            ))}
+          </nav>
+        )}
+      </header>
+      <aside className="sectioned-answers sr-answers" aria-label="Đáp án của bạn">
+        <h2>Trả lời của bạn</h2>
+        {questions.map((q) => (
+          <button key={q.id} onClick={() => s.go(q.number)} aria-label={`Đến câu ${q.number}`}>
+            <span>{q.number}.</span> <b>{String(s.answers[q.id]?.value ?? '') || '−'}</b>
+            {s.answers[q.id]?.flagged ? ' *' : ''}
+          </button>
+        ))}
+        <p role="status">{s.sync}</p>
+        <p className="sectioned-legend">
+          * Cần xem lại
+          <br />− Chưa trả lời
+        </p>
+      </aside>
+      <main id={`${slug}-main`} className="sectioned-main sr-main" tabIndex={-1}>
+        {s.error && (
+          <p className="sectioned-error" role="alert">
+            {s.error}
+          </p>
+        )}
+        {s.blocked && <button onClick={() => location.reload()}>Tải lại bài đã lưu</button>}
+        {!a ? (
+          <p role="status">
+            Đang tải bài…{' '}
+            <Link href={`/login?next=/${slug}/exam-room/${attemptId}`}>Đăng nhập</Link>
+          </p>
+        ) : s.interrupted ? (
+          <section className="sectioned-gate sr-center" role="alert">
+            <h1>CẢNH BÁO!</h1>
+            <p>Bạn đã rời màn hình làm bài. Đồng hồ vẫn tiếp tục chạy.</p>
+            <button className="sectioned-blue" onClick={s.acknowledgeInterruption}>
+              TÔI ĐÃ HIỂU
+            </button>
+          </section>
+        ) : !s.fullscreen ? (
+          <div className="sectioned-gate sr-center">
+            <h1>Chuẩn bị vào phòng thi {code}</h1>
+            <p>Đồng hồ vẫn chạy khi bạn rời toàn màn hình.</p>
+            <button className="sectioned-blue" onClick={() => void s.enterFullscreen()}>
+              {s.unsupported ? 'Tiếp tục' : 'VÀO TOÀN MÀN HÌNH'}
+            </button>
+            {!s.unsupported && (
+              <button className="sectioned-window" onClick={s.continueWindowed}>
+                Tiếp tục luyện tập trong cửa sổ
+              </button>
+            )}
+          </div>
+        ) : phase?.stage === 'CHOICE' ? (
+          <section className="sectioned-choice sr-choices">
+            <h1>Chọn phần thi thứ ba</h1>
+            <p>Chọn tổ hợp khoa học hoặc Tiếng Anh. Xác nhận xong không thể đổi tổ hợp.</p>
+            <fieldset>
+              <legend>Phần tự chọn</legend>
+              {a.choices?.map((b) => (
+                <label key={b.id}>
+                  <input
+                    type="radio"
+                    name="sectioned-branch"
+                    checked={s.branch === b.id}
+                    onChange={() => s.setBranch(b.id)}
+                  />
+                  {b.title}
+                </label>
+              ))}
+            </fieldset>
+            <p>Hết thời gian lựa chọn, chế độ luyện tập chọn ngẫu nhiên một phương án.</p>
+            <PreparationCountdown session={s} />
+            <button
+              className="sectioned-green"
+              disabled={!s.branch || s.busy}
+              onClick={() => void s.advance()}
+            >
+              XÁC NHẬN
+            </button>
+          </section>
+        ) : phase?.stage === 'INTRO' ? (
+          <section className="sectioned-intro">
+            <p>PHẦN {phase.section} / 3</p>
+            <h1>{title}</h1>
+            {phase.branch && <h2>{a.choices?.find((b) => b.id === phase.branch)?.title}</h2>}
+            <p>
+              50 câu tính điểm · {sectionedConfig[code].minutes[phase.section - 1]} phút · 50 điểm
+            </p>
+            <p>Không thể quay lại phần đã kết thúc.</p>
+            <p>Phần thi tự bắt đầu khi hết thời gian chờ.</p>
+            <PreparationCountdown session={s} />
+            <button className="sectioned-green" disabled={s.busy} onClick={() => void s.advance()}>
+              BẮT ĐẦU
+            </button>
+          </section>
+        ) : phase?.stage === 'ANSWER' ? (
+          <>
+            {blocks.map((block) => (
+              <div
+                key={block.key}
+                className={block.passage ? 'sectioned-question-group' : undefined}
+              >
+                {block.passage && (
+                  <section className="sectioned-passage" aria-label="Ngữ liệu chung">
+                    <p>{block.passage.instruction}</p>
+                    <Content value={block.passage.content} />
+                  </section>
+                )}
+                <div>{block.questions.map(renderQuestion)}</div>
+              </div>
+            ))}
+            <div className="sectioned-end">
+              <button
+                className="sectioned-red"
+                ref={finishButton}
+                onClick={() => setConfirmedSection(phase.section)}
+              >
+                KẾT THÚC
+              </button>
+            </div>
+          </>
+        ) : (
+          <p role="status">Đang tải kết quả…</p>
+        )}
+      </main>
+      <Dialog.Root
+        open={confirmedSection === phase?.section && phase?.stage === 'ANSWER'}
+        onOpenChange={(open) => {
+          if (!s.busy && !open) setConfirmedSection(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="sectioned-dialog-overlay" />
+          <Dialog.Content
+            className="sectioned-dialog sr-confirm"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              finishButton.current?.focus();
+            }}
+          >
+            <Dialog.Title className="sr-only">Kết thúc phần thi {code}</Dialog.Title>
+            <Dialog.Description>Kết thúc phần này? Bạn không thể quay lại.</Dialog.Description>
+            <p>
+              {blank.length
+                ? `Chưa trả lời: ${blank.map((q) => q.number).join(', ')}.`
+                : 'Đã trả lời tất cả câu hỏi.'}
+            </p>
+            {s.error && <p role="alert">{s.error}</p>}
+            <button
+              className="sectioned-blue"
+              disabled={s.busy || s.blocked}
+              onClick={() =>
+                void s.advance().then((ok) => {
+                  if (ok) setConfirmedSection(null);
+                })
+              }
+            >
+              Có
+            </button>
+            <Dialog.Close className="sectioned-blue" disabled={s.busy}>
+              Không
+            </Dialog.Close>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </div>
+  );
+}

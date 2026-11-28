@@ -1,0 +1,9 @@
+{
+  "code": "QDA",
+  "status": "ACTIVE",
+  "implemented": true,
+  "uiVersion": "2025-screenshot-v1",
+  "structureVersion": "2026-reference-v1",
+  "routeEnabled": true,
+  "notes": "User-authorized client; section rules from official 2026 publications. Runtime and screenshot verification tracked in docs/exams/SECTIONED.md."
+}

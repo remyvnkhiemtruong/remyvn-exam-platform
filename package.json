@@ -1,0 +1,62 @@
+{
+  "name": "online-exam-platform",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.26.1",
+  "engines": {
+    "node": ">=24.0.0 <27"
+  },
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "turbo run typecheck",
+    "test": "node --test tests/unit/*.test.ts",
+    "test:vitest": "vitest run",
+    "test:integration": "node node_modules/typescript/bin/tsc -p apps/api/tsconfig.json && vitest run --config vitest.integration.config.ts",
+    "test:e2e": "playwright test tests/e2e",
+    "dev:local": "node scripts/dev.mjs",
+    "verify:local": "node scripts/verify-local.mjs --screenshots",
+    "test:visual": "playwright test tests/visual",
+    "db:generate": "pnpm --filter @exam/api db:generate",
+    "db:migrate": "pnpm --filter @exam/api db:migrate",
+    "db:seed": "pnpm --filter @exam/api db:seed",
+    "setup:dev": "node scripts/setup-dev.mjs",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^24.10.1",
+    "@types/supertest": "^6.0.3",
+    "eslint": "^9.39.1",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "globals": "^16.5.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.2.7",
+    "prettier": "^3.6.2",
+    "supertest": "^7.1.4",
+    "turbo": "^2.6.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.4",
+    "vitest": "^4.0.8"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,mjs,json,css,md,yml,yaml}": "prettier --write"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@nestjs/core",
+      "@prisma/client",
+      "@prisma/engines",
+      "prisma",
+      "sharp",
+      "esbuild"
+    ],
+    "ignoredBuiltDependencies": [
+      "@scarf/scarf"
+    ]
+  }
+}

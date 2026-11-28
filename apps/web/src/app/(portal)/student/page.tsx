@@ -1,0 +1,144 @@
+'use client';
+import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
+import { useUser } from '@/components/providers';
+import { api } from '@/lib/api';
+import { Failure } from '@/components/common';
+import { useState } from 'react';
+import { ArrowRight, BookOpen, Clock3, CheckCircle2 } from 'lucide-react';
+export default function Student() {
+  const [filter, setFilter] = useState('ALL');
+  const user = useUser();
+  const attempts = useQuery({
+    queryKey: ['my-attempts'],
+    queryFn: () =>
+      api<{
+        items: {
+          id: string;
+          title: string;
+          status: string;
+          startedAt: string;
+          typeCode?: string;
+        }[];
+      }>('/student/attempts'),
+    enabled: !!user.data,
+  });
+  return (
+    <div className="container section student-dashboard">
+      <div className="dashboard-heading">
+        <div>
+          <p className="eyebrow">KHÔNG GIAN HỌC TẬP</p>
+          <h1>{user.data?.fullName ?? 'Bài làm của tôi'}</h1>
+        </div>
+        <Link className="button button-secondary" href="/exams">
+          <BookOpen size={17} /> Chọn đề mới
+        </Link>
+      </div>
+      {user.isPending ? (
+        <p>Đang kiểm tra tài khoản...</p>
+      ) : !user.data ? (
+        <Link className="button button-primary" href="/login?next=/student">
+          Đăng nhập
+        </Link>
+      ) : (
+        <>
+          <p>20 bài làm gần nhất của bạn.</p>
+          {attempts.data && (
+            <div className="dashboard-summary">
+              <div>
+                <Clock3 size={22} />
+                <strong>
+                  {attempts.data.items.filter((a) => a.status === 'IN_PROGRESS').length}
+                </strong>
+                <span>Bài đang làm</span>
+              </div>
+              <div>
+                <CheckCircle2 size={22} />
+                <strong>
+                  {attempts.data.items.filter((a) => a.status !== 'IN_PROGRESS').length}
+                </strong>
+                <span>Bài đã kết thúc</span>
+              </div>
+              <div>
+                <BookOpen size={22} />
+                <strong>
+                  {new Set(attempts.data.items.map((a) => a.typeCode ?? 'VSAT')).size}
+                </strong>
+                <span>Kỳ thi trong danh sách</span>
+              </div>
+            </div>
+          )}
+          <div className="dashboard-list-heading">
+            <h2>Bài làm gần đây</h2>
+            <nav className="dashboard-filters" aria-label="Lọc bài làm">
+              {[
+                ['ALL', 'Tất cả'],
+                ['IN_PROGRESS', 'Đang làm'],
+                ['FINISHED', 'Đã kết thúc'],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  aria-pressed={filter === value}
+                  onClick={() => setFilter(value!)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+          </div>
+          {attempts.error ? (
+            <Failure message={attempts.error.message} />
+          ) : attempts.isPending ? (
+            <p>Đang tải bài làm...</p>
+          ) : attempts.data?.items.length ? (
+            attempts.data.items
+              .filter(
+                (a) =>
+                  filter === 'ALL' ||
+                  (filter === 'FINISHED' ? a.status !== 'IN_PROGRESS' : a.status === filter),
+              )
+              .map((a) => (
+                <article className="attempt-item" key={a.id}>
+                  <div>
+                    <h3>{a.title}</h3>
+                    <p>
+                      {a.typeCode === 'VSAT' ? 'V-SAT' : (a.typeCode ?? 'V-SAT')} ·{' '}
+                      {new Date(a.startedAt).toLocaleString('vi-VN')} ·{' '}
+                      {a.status === 'IN_PROGRESS'
+                        ? 'Đang làm'
+                        : a.status === 'EXPIRED'
+                          ? 'Đã hết giờ'
+                          : 'Đã nộp'}
+                    </p>
+                  </div>
+                  <Link
+                    className="text-link"
+                    href={`/${(a.typeCode ?? 'VSAT').toLowerCase()}/${a.status === 'IN_PROGRESS' ? 'exam-room' : 'results'}/${a.id}`}
+                  >
+                    {a.status === 'IN_PROGRESS' ? 'Tiếp tục làm bài' : 'Xem kết quả'}
+                    <ArrowRight size={16} />
+                  </Link>
+                </article>
+              ))
+          ) : (
+            <div className="empty">
+              <h3>Bạn chưa làm bài nào</h3>
+              <p>Chọn một đề để bắt đầu lượt luyện tập đầu tiên.</p>
+              <Link className="button button-primary" href="/exams">
+                Khám phá kho đề
+              </Link>
+            </div>
+          )}
+          {attempts.data?.items.length &&
+          !attempts.data.items.some(
+            (a) =>
+              filter === 'ALL' ||
+              (filter === 'FINISHED' ? a.status !== 'IN_PROGRESS' : a.status === filter),
+          ) ? (
+            <p className="empty">Chưa có bài làm ở trạng thái này.</p>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
