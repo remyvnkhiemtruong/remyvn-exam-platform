@@ -1,6 +1,10 @@
 # Verification report - 2026-11-28
 
-## UI/UX 2.0 — latest source revision
+## Shared HSA/QDA renderer - 28 November 2026
+
+Both exams use the existing HSA layout through shared room and results components. Web typecheck, lint for the renderer, and all 61 Node unit tests passed. The production web build passed with an isolated output directory after the default output path failed with EPERM. Browser verification stopped at the PostgreSQL TCP check (127.0.0.1:55432, EACCES), so the shared layout still needs a browser acceptance run.
+
+## UI/UX 2.0 - earlier source revision
 
 The complete master prompt was read and the portal plus independent HSA/QDA room/result changes were implemented. The owner's HSA/QDA logo exclusion is enforced in source. Fresh unit tests passed 47 cases; Vitest and API compilation passed. The production web build subsequently passed with one worker. Real PostgreSQL/browser checks and VPS deployment remain blocked; see DEBUG_RECHECK_2026-11-28.md. See [TEST_REPORT.md](TEST_REPORT.md) and [IMPLEMENTATION_PROGRESS.md](IMPLEMENTATION_PROGRESS.md). Historical results below do not certify this revision.
 

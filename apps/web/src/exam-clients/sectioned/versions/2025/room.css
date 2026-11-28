@@ -518,12 +518,12 @@ body:has(.sectioned-room) {
 @media (min-width: 1001px) {
   .sectioned-room {
     grid-template-columns: minmax(0, 1fr) 10%;
-    grid-template-rows: 62px minmax(0, 1fr);
+    grid-template-rows: minmax(68px, auto) minmax(0, 1fr);
     font-size: 12px;
     line-height: 1.4;
   }
   .sectioned-header {
-    padding: 0 160px;
+    padding: 4px 160px 28px;
   }
   .sectioned-header > strong {
     font-size: 12px;

@@ -188,16 +188,11 @@ export function HsaQdaExamRenderer({
           </section>
         ) : !s.fullscreen ? (
           <div className="sectioned-gate sr-center">
-            <h1>Chuẩn bị vào phòng thi {code}</h1>
-            <p>Đồng hồ vẫn chạy khi bạn rời toàn màn hình.</p>
+            <h1>Yêu cầu chế độ toàn màn hình</h1>
+            <p>Bạn phải vào chế độ toàn màn hình (fullscreen) mới làm được bài thi. Đồng hồ vẫn tiếp tục chạy.</p>
             <button className="sectioned-blue" onClick={() => void s.enterFullscreen()}>
-              {s.unsupported ? 'Tiếp tục' : 'VÀO TOÀN MÀN HÌNH'}
+              {s.unsupported ? 'Tiếp tục' : 'VÀO CHẾ ĐỘ FULLSCREEN'}
             </button>
-            {!s.unsupported && (
-              <button className="sectioned-window" onClick={s.continueWindowed}>
-                Tiếp tục luyện tập trong cửa sổ
-              </button>
-            )}
           </div>
         ) : phase?.stage === 'CHOICE' ? (
           <section className="sectioned-choice sr-choices">

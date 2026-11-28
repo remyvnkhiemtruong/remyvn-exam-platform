@@ -35,12 +35,15 @@ export default async function VSAT() {
         <div>
           <PageHeading
             eyebrow="ĐÁNH GIÁ ĐẦU VÀO ĐẠI HỌC"
-            title="Luyện thi V-SAT"
-            description="Chọn môn để xem đề."
+            title="Làm quen đề thi V-SAT"
+            description="Chọn môn để xem đề làm quen (không phải bộ đề thi thử đầy đủ)."
           />
           <div className="hero-actions">
             <Link className="button button-primary" href="/vsat/exams">
-              Xem tất cả đề <ArrowRight size={17} />
+              Xem đề làm quen <ArrowRight size={17} />
+            </Link>
+            <Link className="text-link" href="/student">
+              Trạng thái &amp; lịch sử làm bài <ArrowRight size={17} />
             </Link>
             <Link className="text-link" href="/help#question-types">
               Hướng dẫn làm bài <ArrowUpRight size={17} />
@@ -100,6 +103,39 @@ export default async function VSAT() {
           </div>
         </li>
       </ol>
+      <section className="vsat-structure section">
+        <div>
+          <p className="eyebrow">CẤU TRÚC ĐỀ</p>
+          <h2>Bốn phần thi</h2>
+          <p>Xem cách trả lời từng dạng câu hỏi.</p>
+          <Link className="text-link" href="/help#question-types">
+            Cách trả lời <ArrowRight size={16} />
+          </Link>
+        </div>
+        <div className="structure-table">
+          <div>
+            <span>01</span>
+            <strong>Đúng / Sai</strong>
+            <span>9 câu · 54 điểm</span>
+          </div>
+          <div>
+            <span>02</span>
+            <strong>Bốn lựa chọn</strong>
+            <span>6 câu · 36 điểm</span>
+          </div>
+          <div>
+            <span>03</span>
+            <strong>Ghép hợp</strong>
+            <span>5 câu · 30 điểm</span>
+          </div>
+          <div>
+            <span>04</span>
+            <strong>Trả lời ngắn / Viết luận</strong>
+            <span>30 điểm</span>
+          </div>
+          <p>Ngữ văn: 1 bài viết luận, chấm thủ công. Các môn còn lại: 5 câu trả lời ngắn.</p>
+        </div>
+      </section>
       <section className="section" id="mon-hoc">
         <div className="section-title">
           <div>
@@ -136,39 +172,6 @@ export default async function VSAT() {
             })}
           </div>
         )}
-      </section>
-      <section className="vsat-structure section">
-        <div>
-          <p className="eyebrow">CẤU TRÚC ĐỀ</p>
-          <h2>Bốn phần thi</h2>
-          <p>Xem cách trả lời từng dạng câu hỏi.</p>
-          <Link className="text-link" href="/help#question-types">
-            Cách trả lời <ArrowRight size={16} />
-          </Link>
-        </div>
-        <div className="structure-table">
-          <div>
-            <span>01</span>
-            <strong>Đúng / Sai</strong>
-            <span>9 câu · 54 điểm</span>
-          </div>
-          <div>
-            <span>02</span>
-            <strong>Bốn lựa chọn</strong>
-            <span>6 câu · 36 điểm</span>
-          </div>
-          <div>
-            <span>03</span>
-            <strong>Ghép hợp</strong>
-            <span>5 câu · 30 điểm</span>
-          </div>
-          <div>
-            <span>04</span>
-            <strong>Trả lời ngắn / Viết luận</strong>
-            <span>30 điểm</span>
-          </div>
-          <p>Ngữ văn: 1 bài viết luận, chấm thủ công. Các môn còn lại: 5 câu trả lời ngắn.</p>
-        </div>
       </section>
     </div>
   );
