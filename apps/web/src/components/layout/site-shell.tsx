@@ -99,15 +99,15 @@ export function SiteShell({ children }: { children: ReactNode }) {
                   <div className="exam-menu-panel">
                     {[
                       ['vsat', 'V-SAT'],
-                      ['hsa', 'HSA'],
-                      ['qda', 'QDA'],
                       ['vact', 'V-ACT'],
                       ['hsca', 'H-SCA'],
                       ['thpt', 'THPT'],
-                    ].map(([slug, name], i) => (
+                      ['hsa', 'HSA'],
+                      ['qda', 'QDA'],
+                    ].map(([slug, name]) => (
                       <Link
                         key={slug}
-                        href={i < 3 ? `/${slug}` : `/#exam-${slug}`}
+                        href={`/${slug}`}
                         aria-current={pathname.startsWith(`/${slug}`) ? 'page' : undefined}
                         onClick={() => {
                           setMenu(false);
@@ -115,7 +115,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                         }}
                       >
                         <span>{name}</span>
-                        <small>{i < 3 ? 'Luyện thi' : 'Đang phát triển'}</small>
+                        <small>Luyện thi</small>
                       </Link>
                     ))}
                   </div>
@@ -130,6 +130,15 @@ export function SiteShell({ children }: { children: ReactNode }) {
                   {label}
                 </Link>
               ),
+            )}
+            {user.data && (
+              <Link
+                href="/student"
+                onClick={() => setMenu(false)}
+                aria-current={pathname.startsWith('/student') ? 'page' : undefined}
+              >
+                Bài làm của tôi
+              </Link>
             )}
             {(user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER')) && (
               <Link
@@ -189,6 +198,15 @@ export function SiteShell({ children }: { children: ReactNode }) {
             <Link href="/vsat">
               V-SAT <ArrowUpRight size={14} />
             </Link>
+            <Link href="/vact">
+              V-ACT <ArrowUpRight size={14} />
+            </Link>
+            <Link href="/hsca">
+              H-SCA <ArrowUpRight size={14} />
+            </Link>
+            <Link href="/thpt">
+              THPT <ArrowUpRight size={14} />
+            </Link>
             <Link href="/hsa">
               HSA <ArrowUpRight size={14} />
             </Link>
@@ -206,7 +224,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
         </div>
         <div className="container footer-bottom">
           <span>© {new Date().getFullYear()} Luyện thi</span>
-          <span>Developed by Truong Minh Khiem.</span>
+          <span>Phát triển bởi Trương Minh Khiêm.</span>
         </div>
       </footer>
     </div>

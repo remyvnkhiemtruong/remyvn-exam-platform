@@ -11,7 +11,7 @@ export default async function Home() {
       .then((value) => ({ value, failed: false }))
       .catch(() => ({ value: [] as ExamType[], failed: true })),
     Promise.allSettled(
-      ['VSAT', 'HSA', 'QDA'].map((code) =>
+      ['VSAT', 'VACT', 'HSCA', 'THPT', 'HSA', 'QDA'].map((code) =>
         publicApi<{ items: ExamSummary[] }>(`/exams?type=${code}&pageSize=2`),
       ),
     ),
@@ -23,11 +23,11 @@ export default async function Home() {
       <section className="portal-hero">
         <div className="container portal-hero-grid">
           <div className="portal-hero-copy">
-            <p className="portal-kicker">V-SAT / HSA / QDA</p>
+            <p className="portal-kicker">V-SAT · V-ACT · H-SCA · THPT · HSA · QDA</p>
             <h1>Luyện thi trên máy tính</h1>
             <p>
-              Chọn kỳ thi, luyện từng dạng câu hỏi và làm bài trong phòng thi mô phỏng. Tiếp tục bài
-              đang làm, theo dõi kết quả sau mỗi lượt thi.
+              Chọn kỳ thi, luyện đúng cấu trúc từng dạng câu hỏi và làm bài trong phòng thi mô
+              phỏng. Tự động lưu bài làm và theo dõi kết quả sau mỗi lượt thi.
             </p>
             <div className="portal-actions">
               <a href="#exam-types" className="button button-primary">
@@ -39,13 +39,13 @@ export default async function Home() {
             </div>
             <div className="portal-hero-notes">
               <span>
-                <Check size={15} /> V-SAT
+                <Check size={15} /> Tự động lưu bài
               </span>
               <span>
-                <Check size={15} /> HSA
+                <Check size={15} /> Đồng hồ mô phỏng
               </span>
               <span>
-                <Check size={15} /> QDA
+                <Check size={15} /> Chấm điểm tức thì
               </span>
             </div>
           </div>
@@ -71,10 +71,10 @@ export default async function Home() {
       <section id="exam-types" className="container portal-section">
         <div className="portal-section-heading">
           <div>
-            <p className="portal-kicker">BẮT ĐẦU TỪ MỤC TIÊU CỦA BẠN</p>
+            <p className="portal-kicker">KỲ THI HỖ TRỢ</p>
             <h2>Chọn kỳ thi</h2>
           </div>
-          <p>Mỗi kỳ thi có cấu trúc và phòng thi riêng.</p>
+          <p>Mỗi kỳ thi có cấu trúc đề, thời gian và cách tính điểm riêng.</p>
         </div>
         {types.failed ? (
           <Failure />
@@ -126,7 +126,7 @@ export default async function Home() {
         <div className="container portal-section">
           <div className="portal-section-heading">
             <div>
-              <p className="portal-kicker">LUYỆN TẬP CÓ ĐỊNH HƯỚNG</p>
+              <p className="portal-kicker">CẬP NHẬT MỚI NHẤT</p>
               <h2>Đề mới cập nhật</h2>
             </div>
             <Link className="text-link" href="/exams">
@@ -134,23 +134,29 @@ export default async function Home() {
             </Link>
           </div>
           <div className="portal-paper-columns">
-            {papers.map((result, index) => (
-              <section key={index} aria-label={`Đề ${['V-SAT', 'HSA', 'QDA'][index]}`}>
-                <div className="portal-paper-heading">
-                  <h3>{['V-SAT', 'HSA', 'QDA'][index]}</h3>
-                  <Link href={`/exams?type=${['VSAT', 'HSA', 'QDA'][index]}`}>
-                    Xem tất cả <ArrowUpRight size={15} />
-                  </Link>
-                </div>
-                {result.status === 'rejected' ? (
-                  <Failure />
-                ) : result.value.items.length ? (
-                  result.value.items.map((exam) => <ExamCard key={exam.id} exam={exam} />)
-                ) : (
-                  <p className="portal-empty">Chưa có đề được phát hành.</p>
-                )}
-              </section>
-            ))}
+            {papers.map((result, index) => {
+              const codes = ['VSAT', 'VACT', 'HSCA', 'THPT', 'HSA', 'QDA'] as const;
+              const labels = ['V-SAT', 'V-ACT', 'H-SCA', 'THPT', 'HSA', 'QDA'] as const;
+              const code = codes[index]!;
+              const label = labels[index]!;
+              return (
+                <section key={code} aria-label={`Đề ${label}`}>
+                  <div className="portal-paper-heading">
+                    <h3>{label}</h3>
+                    <Link href={`/exams?type=${code}`}>
+                      Xem tất cả <ArrowUpRight size={15} />
+                    </Link>
+                  </div>
+                  {result.status === 'rejected' ? (
+                    <Failure />
+                  ) : result.value.items.length ? (
+                    result.value.items.map((exam) => <ExamCard key={exam.id} exam={exam} />)
+                  ) : (
+                    <p className="portal-empty">Chưa có đề được phát hành.</p>
+                  )}
+                </section>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -160,7 +166,7 @@ export default async function Home() {
           <h2>
             Vào bài thi
             <br />
-            trong ba bước.
+            trong ba bước
           </h2>
           <Link href="/help" className="text-link">
             Đọc hướng dẫn <ArrowRight size={17} />

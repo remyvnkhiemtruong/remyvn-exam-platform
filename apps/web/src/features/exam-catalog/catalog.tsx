@@ -12,7 +12,7 @@ export function Catalog({
 }: {
   subject?: Subject;
   subjects: Subject[];
-  examType?: 'VSAT' | 'HSA' | 'QDA';
+  examType?: 'VSAT' | 'VACT' | 'HSCA' | 'THPT' | 'HSA' | 'QDA';
 }) {
   const [filters, setFilters] = useState({
       q: '',
@@ -107,6 +107,7 @@ export function Catalog({
                 <option value="PRACTICE">Đề luyện tập</option>
                 <option value="MOCK">Đề thi thử</option>
                 <option value="INTERNAL">Đề nội bộ</option>
+                <option value="OFFICIAL">Đề chính thức</option>
               </select>
             </label>
             <label>

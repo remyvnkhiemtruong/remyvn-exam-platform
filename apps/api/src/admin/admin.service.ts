@@ -9,7 +9,11 @@ import { Prisma } from '@prisma/client';
 import { randomInt } from 'node:crypto';
 import { DbService } from '../common/db.service.ts';
 import { hashPassword } from '../common/security.ts';
-import { vsatScoring } from '../../../../packages/exam-config/src/index.ts';
+import {
+  getExamType,
+  getScoringRuleForExam,
+  QUESTION_KIND_LABELS,
+} from '../../../../packages/exam-config/src/index.ts';
 import { validAnswer } from '../../../../packages/exam-core/src/index.ts';
 import type {
   AnswerKey,
@@ -36,7 +40,7 @@ const KIND_DEFAULT_TITLE: Record<QuestionKind, { title: string; instruction: str
     points: 6,
   },
   MATCHING: {
-    title: 'Phần III. Câu hỏi ghép hợp',
+    title: 'Phần III. Câu hỏi ghép cặp',
     instruction: 'Chọn phương án ở cột phải tương ứng với từng nội dung ở cột trái.',
     points: 6,
   },
@@ -157,11 +161,15 @@ function assertValidBankQuestion(input: BankQuestionInput, label = 'Câu hỏi')
     throw new BadRequestException(`${label}: câu trắc nghiệm phải có ít nhất 2 phương án.`);
   }
   if (input.kind === 'MATCHING' && (!input.items?.length || !input.options?.length)) {
-    throw new BadRequestException(`${label}: câu ghép cặp phải có danh sách vế trái (items) và phương án (options).`);
+    throw new BadRequestException(
+      `${label}: câu ghép cặp phải có danh sách vế trái và các phương án ghép tương ứng.`,
+    );
   }
   const q = buildTempQuestion(input);
   if (!input.solution || !validAnswer(q, input.solution.value)) {
-    throw new BadRequestException(`${label}: đáp án (solution.value) không khớp cấu trúc dạng ${input.kind}.`);
+    throw new BadRequestException(
+      `${label}: đáp án không khớp cấu trúc dạng ${QUESTION_KIND_LABELS[input.kind]}.`,
+    );
   }
 }
 
@@ -997,7 +1005,9 @@ export class AdminService {
           maxPoints,
         };
         if (!raw.solution || !validAnswer(q, raw.solution.value)) {
-          throw new BadRequestException(`Đáp án câu #${num} (dạng ${raw.kind}) không hợp lệ.`);
+          throw new BadRequestException(
+            `Đáp án câu #${num} (dạng ${QUESTION_KIND_LABELS[raw.kind]}) không hợp lệ.`,
+          );
         }
         builtQuestions.push(q);
         builtKey[qId] = raw.solution;
@@ -1041,12 +1051,14 @@ export class AdminService {
           reviewPolicy: input.reviewPolicy ?? 'AFTER_SUBMISSION',
         },
       });
+      const scoringRule = getScoringRuleForExam(input.typeCode, input.subjectSlug);
+      const uiVersion = getExamType(input.typeCode)?.uiVersion ?? '2026-reference-v1';
       const version = await tx.examVersion.create({
         data: {
           examId: exam.id,
           version: 1,
           structureVersion: '2026-reference-v1',
-          uiVersion: '2027-reference-v1',
+          uiVersion,
           minutes: input.minutes,
           maxPoints: totalPoints,
           source: input.source?.trim() || 'Nhập từ trang Quản trị',
@@ -1055,7 +1067,7 @@ export class AdminService {
             `Đề thi gồm ${paper.questions.length} câu hỏi (${totalPoints} điểm), nhập bởi quản trị viên.`,
           paper: json(paper),
           answerKey: json(answerKey),
-          scoringRule: json(vsatScoring),
+          scoringRule: json(scoringRule),
         },
       });
 
@@ -1147,7 +1159,7 @@ export class AdminService {
       const available = pool.filter((item) => !chosenIds.has(item.id));
       if (available.length < rule.count) {
         throw new BadRequestException(
-          `Không đủ câu hỏi dạng ${rule.kind} trong ngân hàng cho môn ${subject.name}: cần ${rule.count}, hiện có ${available.length}.`,
+          `Không đủ câu hỏi dạng ${QUESTION_KIND_LABELS[rule.kind]} trong ngân hàng cho môn ${subject.name}: cần ${rule.count}, hiện có ${available.length}.`,
         );
       }
 
@@ -1206,12 +1218,14 @@ export class AdminService {
           reviewPolicy: 'AFTER_SUBMISSION',
         },
       });
+      const scoringRule = getScoringRuleForExam(input.typeCode, input.subjectSlug);
+      const uiVersion = getExamType(input.typeCode)?.uiVersion ?? '2026-reference-v1';
       const version = await tx.examVersion.create({
         data: {
           examId: exam.id,
           version: 1,
           structureVersion: '2026-reference-v1',
-          uiVersion: '2027-reference-v1',
+          uiVersion,
           minutes: input.minutes,
           maxPoints: totalPoints,
           source: 'Sinh ngẫu nhiên từ Ngân hàng câu hỏi',
@@ -1220,7 +1234,7 @@ export class AdminService {
             `Đề sinh ngẫu nhiên theo ma trận gồm ${questions.length} câu hỏi (${totalPoints} điểm).`,
           paper: json(paper),
           answerKey: json(answerKey),
-          scoringRule: json(vsatScoring),
+          scoringRule: json(scoringRule),
         },
       });
       await tx.auditLog.create({

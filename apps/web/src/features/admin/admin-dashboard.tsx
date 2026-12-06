@@ -24,18 +24,22 @@ import {
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Failure } from '@/components/common';
+import {
+  ATTEMPT_STATUS_LABELS,
+  AUDIT_EVENT_LABELS,
+  DIFFICULTY_LABELS,
+  formatExamCode,
+  MODE_LABELS,
+  QUESTION_KIND_LABELS,
+  ROLE_LABELS,
+} from '../../../../../packages/exam-config/src/index';
 import type { QuestionKind, Subject } from '../../../../../packages/types/src/index';
 import './admin.css';
 
 type AdminTab = 'overview' | 'exams' | 'import' | 'bank' | 'generator' | 'users';
+type ContinuousType = 'VSAT' | 'VACT' | 'HSCA' | 'THPT';
 
-const KIND_LABELS: Record<QuestionKind, string> = {
-  TRUE_FALSE: 'Đúng / Sai (4 ý)',
-  SINGLE_CHOICE: 'Trắc nghiệm 4 lựa chọn',
-  MATCHING: 'Ghép cặp',
-  SHORT_ANSWER: 'Trả lời ngắn',
-  ESSAY: 'Tự luận',
-};
+const KIND_LABELS = QUESTION_KIND_LABELS;
 
 const KIND_POINTS: Record<QuestionKind, number> = {
   TRUE_FALSE: 6,
@@ -55,12 +59,12 @@ const ALL_KINDS: QuestionKind[] = [
 
 const SAMPLE_IMPORT_JSON = JSON.stringify(
   {
-    title: 'Đề luyện tập V-SAT mẫu nhập từ Admin',
+    title: 'Đề luyện tập V-SAT mẫu nhập từ trang Quản trị',
     typeCode: 'VSAT',
     subjectSlug: 'toan',
     year: 2026,
     kind: 'PRACTICE',
-    difficulty: 'MEDIUM',
+    difficulty: 'STANDARD',
     minutes: 90,
     published: true,
     alsoSaveToBank: true,
@@ -254,10 +258,20 @@ export function AdminDashboard() {
   const isAdmin =
     Boolean(user.data?.roles?.includes('ADMIN')) || Boolean(user.data?.roles?.includes('TEACHER'));
 
+  const [bankType, setBankType] = useState<ContinuousType>('VSAT');
+  const [genType, setGenType] = useState<ContinuousType>('VSAT');
+  const [confirmDeleteQId, setConfirmDeleteQId] = useState<string | null>(null);
+
   const subjectsQuery = useQuery({
-    queryKey: ['vsat-subjects'],
-    queryFn: () => api<Subject[]>('/exam-types/VSAT/subjects'),
+    queryKey: ['admin-subjects', bankType],
+    queryFn: () => api<Subject[]>(`/exam-types/${bankType}/subjects`),
     enabled: isAdmin,
+  });
+
+  const genSubjectsQuery = useQuery({
+    queryKey: ['admin-subjects', genType],
+    queryFn: () => api<Subject[]>(`/exam-types/${genType}/subjects`),
+    enabled: isAdmin && tab === 'generator',
   });
 
   const overviewQuery = useQuery({
@@ -372,7 +386,7 @@ export function AdminDashboard() {
   // Add single question
   const [newQKind, setNewQKind] = useState<QuestionKind>('SINGLE_CHOICE');
   const [newQSubject, setNewQSubject] = useState('toan');
-  const [newQDifficulty, setNewQDifficulty] = useState<'BASIC' | 'MEDIUM' | 'ADVANCED'>('MEDIUM');
+  const [newQDifficulty, setNewQDifficulty] = useState<'BASIC' | 'STANDARD' | 'ADVANCED'>('STANDARD');
   const [newQTopic, setNewQTopic] = useState('');
   const [newQPrompt, setNewQPrompt] = useState('');
   const [newQPoints, setNewQPoints] = useState(6);
@@ -391,12 +405,12 @@ export function AdminDashboard() {
   const [genTitle, setGenTitle] = useState('Đề luyện tập sinh ngẫu nhiên');
   const [genSubject, setGenSubject] = useState('toan');
   const [genMinutes, setGenMinutes] = useState(90);
-  const [genDifficulty, setGenDifficulty] = useState<'BASIC' | 'MEDIUM' | 'ADVANCED'>('MEDIUM');
+  const [genDifficulty, setGenDifficulty] = useState<'BASIC' | 'STANDARD' | 'ADVANCED'>('STANDARD');
   const [genPublished, setGenPublished] = useState(true);
   const [genBlueprint, setGenBlueprint] = useState<
     Record<
       QuestionKind,
-      { count: number; difficulty: 'ALL' | 'BASIC' | 'MEDIUM' | 'ADVANCED'; topic: string }
+      { count: number; difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED'; topic: string }
     >
   >({
     TRUE_FALSE: { count: 5, difficulty: 'ALL', topic: '' },
@@ -518,7 +532,7 @@ export function AdminDashboard() {
     try {
       const optionIds = ['A', 'B', 'C', 'D'];
       const payload: Record<string, unknown> = {
-        typeCode: 'VSAT',
+        typeCode: bankType,
         subjectSlug: newQSubject,
         kind: newQKind,
         difficulty: newQDifficulty,
@@ -648,7 +662,7 @@ export function AdminDashboard() {
           method: 'POST',
           body: JSON.stringify({
             title: genTitle.trim(),
-            typeCode: 'VSAT',
+            typeCode: genType,
             subjectSlug: genSubject,
             year: 2026,
             difficulty: genDifficulty,
@@ -684,7 +698,10 @@ export function AdminDashboard() {
           roles: [newRole],
         }),
       });
-      showMsg('success', `Đã tạo tài khoản "${newUsername.trim()}" (${newRole}).`);
+      showMsg(
+        'success',
+        `Đã tạo tài khoản "${newUsername.trim()}" (${ROLE_LABELS[newRole] ?? newRole}).`,
+      );
       setNewUsername('');
       setNewFullName('');
       setNewPassword('');
@@ -850,12 +867,13 @@ export function AdminDashboard() {
   if (!isAdmin) {
     return (
       <div className="container admin-shell">
-        <Failure message="Tài khoản hiện tại không có quyền quản trị (cần vai trò ADMIN hoặc TEACHER)." />
+        <Failure message="Tài khoản hiện tại không có quyền quản trị (cần vai trò Quản trị viên hoặc Giáo viên)." />
       </div>
     );
   }
 
   const subjects = subjectsQuery.data ?? [];
+  const genSubjects = genSubjectsQuery.data ?? subjects;
   const avail = genAvailabilityQuery.data?.availability ?? {};
   const totalGenQuestions = ALL_KINDS.reduce((sum, k) => sum + (Number(genBlueprint[k].count) || 0), 0);
   const totalGenPoints = ALL_KINDS.reduce(
@@ -886,11 +904,11 @@ export function AdminDashboard() {
     },
     generator: {
       title: 'Sinh đề thi ngẫu nhiên',
-      subtitle: 'Thiết lập ma trận số câu theo từng dạng và tạo đề mới chỉ với một cú nhấp',
+      subtitle: 'Thiết lập ma trận số câu theo từng dạng và tạo đề mới.',
     },
     users: {
       title: 'Học sinh & Phân quyền',
-      subtitle: 'Cấp hoặc thu hồi quyền truy cập đề theo Khối 10–12, theo 52 lớp hoặc từng học sinh',
+      subtitle: 'Cấp hoặc thu hồi quyền truy cập đề theo khối, lớp hoặc từng học sinh.',
     },
   };
 
@@ -900,7 +918,7 @@ export function AdminDashboard() {
   }> = [
     {
       label: 'TỔNG QUAN',
-      items: [{ id: 'overview', label: 'Dashboard', icon: BarChart3 }],
+      items: [{ id: 'overview', label: 'Tổng quan', icon: BarChart3 }],
     },
     {
       label: 'KHO ĐỀ & CÂU HỎI',
@@ -928,7 +946,9 @@ export function AdminDashboard() {
         aria-label="Điều hướng quản trị"
       >
         <div className="admin-sidebar-top">
-          {!sidebarCollapsed && <span className="admin-sidebar-brand">Quản trị Thi Online</span>}
+          {(!sidebarCollapsed || mobileDrawerOpen) && (
+            <span className="admin-sidebar-brand">Quản trị Thi trực tuyến</span>
+          )}
           <button
             type="button"
             className="icon-button"
@@ -950,7 +970,9 @@ export function AdminDashboard() {
         <nav className="admin-sidebar-nav" role="tablist" aria-label="Chức năng quản trị">
           {NAV_GROUPS.map((group) => (
             <div key={group.label}>
-              {!sidebarCollapsed && <div className="admin-nav-group-label">{group.label}</div>}
+              {(!sidebarCollapsed || mobileDrawerOpen) && (
+                <div className="admin-nav-group-label">{group.label}</div>
+              )}
               <div className="admin-nav-items">
                 {group.items.map((item) => {
                   const Icon = item.icon;
@@ -969,7 +991,7 @@ export function AdminDashboard() {
                       }}
                     >
                       <Icon size={18} />
-                      {!sidebarCollapsed && <span>{item.label}</span>}
+                      {(!sidebarCollapsed || mobileDrawerOpen) && <span>{item.label}</span>}
                     </button>
                   );
                 })}
@@ -1111,7 +1133,9 @@ export function AdminDashboard() {
                             {new Date(l.createdAt).toLocaleString('vi-VN')}
                           </span>
                         </div>
-                        <span className="admin-tag">{l.event}</span>
+                        <span className="admin-tag">
+                          {AUDIT_EVENT_LABELS[l.event] ?? l.event}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -1165,11 +1189,11 @@ export function AdminDashboard() {
                       <td>
                         <strong>{exam.title}</strong>
                         <span className="admin-subtext">
-                          Năm {exam.year} · {exam.difficulty}
+                          Năm {exam.year} · {DIFFICULTY_LABELS[exam.difficulty] ?? exam.difficulty}
                         </span>
                       </td>
                       <td>
-                        {exam.typeCode} / {exam.subjectName}
+                        {formatExamCode(exam.typeCode)} / {exam.subjectName}
                       </td>
                       <td>
                         {exam.questionCount} câu · {exam.minutes} phút · {exam.maxPoints}đ
@@ -1180,14 +1204,14 @@ export function AdminDashboard() {
                           <span
                             className={`admin-tag ${exam.published ? 'admin-tag-success' : 'admin-tag-muted'}`}
                           >
-                            {exam.published ? 'Công khai' : 'Bản nháp'}
+                            {exam.published ? 'Đã xuất bản' : 'Bản nháp'}
                           </span>
                           <span
                             className={`admin-tag ${exam.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
                           >
                             {exam.accessMode === 'RESTRICTED'
                               ? `Giới hạn (${exam.grantCount})`
-                              : 'HS được phép'}
+                              : 'Học sinh được phép'}
                           </span>
                         </div>
                       </td>
@@ -1209,14 +1233,16 @@ export function AdminDashboard() {
                           >
                             Phân quyền
                           </button>
-                          {exam.typeCode === 'VSAT' && (
-                            <Link
-                              className="button button-secondary button-small"
-                              href={`/vsat/exams/${exam.id}`}
-                            >
-                              Mở đề
-                            </Link>
-                          )}
+                          <Link
+                            className="button button-secondary button-small"
+                            href={
+                              exam.typeCode === 'VSAT'
+                                ? `/vsat/exams/${exam.id}`
+                                : `/exams/${exam.id}`
+                            }
+                          >
+                            Mở đề
+                          </Link>
                         </div>
                       </td>
                     </tr>
@@ -1338,9 +1364,11 @@ export function AdminDashboard() {
                         <span className="admin-subtext">{a.username}</span>
                       </td>
                       <td>{a.examTitle}</td>
-                      <td>{a.mode}</td>
+                      <td>{MODE_LABELS[a.mode] ?? a.mode}</td>
                       <td>
-                        <span className="admin-tag">{a.status}</span>
+                        <span className="admin-tag">
+                          {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                        </span>
                       </td>
                       <td>
                         {a.autoPoints !== null ? `${a.autoPoints} / ${a.maxPoints}` : '—'}
@@ -1373,7 +1401,7 @@ export function AdminDashboard() {
               Điền mẫu JSON chuẩn V-SAT
             </button>
             <label className="button button-secondary button-small admin-file-label">
-              <FileUp size={15} /> Chọn file .json
+              <FileUp size={15} /> Chọn tệp .json
               <input
                 type="file"
                 accept=".json,application/json"
@@ -1445,6 +1473,31 @@ export function AdminDashboard() {
               <form onSubmit={(e) => void handleCreateQuestion(e)}>
                 <div className="admin-form-grid">
                   <div className="admin-field">
+                    <label>Kỳ thi</label>
+                    <select
+                      className="admin-select"
+                      value={bankType}
+                      onChange={(e) => {
+                        const next = e.target.value as ContinuousType;
+                        setBankType(next);
+                        setNewQSubject(
+                          next === 'VACT'
+                            ? 'vact-tong-hop'
+                            : next === 'HSCA'
+                              ? 'hsca-toan'
+                              : next === 'THPT'
+                                ? 'thpt-toan'
+                                : 'toan',
+                        );
+                      }}
+                    >
+                      <option value="VSAT">V-SAT</option>
+                      <option value="VACT">V-ACT</option>
+                      <option value="HSCA">H-SCA</option>
+                      <option value="THPT">THPT</option>
+                    </select>
+                  </div>
+                  <div className="admin-field">
                     <label>Môn học</label>
                     <select
                       className="admin-select"
@@ -1478,11 +1531,11 @@ export function AdminDashboard() {
                       className="admin-select"
                       value={newQDifficulty}
                       onChange={(e) =>
-                        setNewQDifficulty(e.target.value as 'BASIC' | 'MEDIUM' | 'ADVANCED')
+                        setNewQDifficulty(e.target.value as 'BASIC' | 'STANDARD' | 'ADVANCED')
                       }
                     >
                       <option value="BASIC">Cơ bản</option>
-                      <option value="MEDIUM">Trung bình</option>
+                      <option value="STANDARD">Tiêu chuẩn</option>
                       <option value="ADVANCED">Nâng cao</option>
                     </select>
                   </div>
@@ -1677,7 +1730,7 @@ export function AdminDashboard() {
 
           <details className="admin-disclosure">
             <summary>
-              <span>+ Nhập hàng loạt câu hỏi (JSON Array)</span>
+              <span>+ Nhập hàng loạt câu hỏi (mảng JSON)</span>
               <span className="admin-tag">Tối đa 300 câu/lần</span>
             </summary>
             <div className="admin-disclosure-body">
@@ -1743,7 +1796,7 @@ export function AdminDashboard() {
               >
                 <option value="">Tất cả độ khó</option>
                 <option value="BASIC">Cơ bản</option>
-                <option value="MEDIUM">Trung bình</option>
+                <option value="STANDARD">Tiêu chuẩn</option>
                 <option value="ADVANCED">Nâng cao</option>
               </select>
               <input
@@ -1786,18 +1839,41 @@ export function AdminDashboard() {
                           {KIND_LABELS[item.kind] ?? item.kind}
                         </span>
                       </td>
-                      <td>{item.difficulty}</td>
+                      <td>{DIFFICULTY_LABELS[item.difficulty] ?? item.difficulty}</td>
                       <td>{item.maxPoints}</td>
                       <td>
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label="Xóa câu hỏi"
-                          disabled={busy}
-                          onClick={() => void handleDeleteQuestion(item.id)}
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                        {confirmDeleteQId === item.id ? (
+                          <div className="admin-actions-inline">
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
+                              onClick={() => {
+                                setConfirmDeleteQId(null);
+                                void handleDeleteQuestion(item.id);
+                              }}
+                            >
+                              Xác nhận
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => setConfirmDeleteQId(null)}
+                            >
+                              Hủy
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label="Xóa câu hỏi"
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteQId(item.id)}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1852,13 +1928,38 @@ export function AdminDashboard() {
                 />
               </div>
               <div className="admin-field">
+                <label>Kỳ thi</label>
+                <select
+                  className="admin-select"
+                  value={genType}
+                  onChange={(e) => {
+                    const next = e.target.value as ContinuousType;
+                    setGenType(next);
+                    setGenSubject(
+                      next === 'VACT'
+                        ? 'vact-tong-hop'
+                        : next === 'HSCA'
+                          ? 'hsca-toan'
+                          : next === 'THPT'
+                            ? 'thpt-toan'
+                            : 'toan',
+                    );
+                  }}
+                >
+                  <option value="VSAT">V-SAT</option>
+                  <option value="VACT">V-ACT</option>
+                  <option value="HSCA">H-SCA</option>
+                  <option value="THPT">THPT</option>
+                </select>
+              </div>
+              <div className="admin-field">
                 <label>Môn học</label>
                 <select
                   className="admin-select"
                   value={genSubject}
                   onChange={(e) => setGenSubject(e.target.value)}
                 >
-                  {subjects.map((s) => (
+                  {genSubjects.map((s) => (
                     <option key={s.slug} value={s.slug}>
                       {s.name}
                     </option>
@@ -1882,11 +1983,11 @@ export function AdminDashboard() {
                   className="admin-select"
                   value={genDifficulty}
                   onChange={(e) =>
-                    setGenDifficulty(e.target.value as 'BASIC' | 'MEDIUM' | 'ADVANCED')
+                    setGenDifficulty(e.target.value as 'BASIC' | 'STANDARD' | 'ADVANCED')
                   }
                 >
                   <option value="BASIC">Cơ bản</option>
-                  <option value="MEDIUM">Trung bình</option>
+                  <option value="STANDARD">Tiêu chuẩn</option>
                   <option value="ADVANCED">Nâng cao</option>
                 </select>
               </div>
@@ -1925,7 +2026,6 @@ export function AdminDashboard() {
                 <div className="admin-blueprint-row" key={kind}>
                   <div>
                     <strong>{KIND_LABELS[kind]}</strong>
-                    <span className="admin-subtext">{kind}</span>
                   </div>
                   <div>
                     <input
@@ -1953,14 +2053,14 @@ export function AdminDashboard() {
                           ...genBlueprint,
                           [kind]: {
                             ...rule,
-                            difficulty: e.target.value as 'ALL' | 'BASIC' | 'MEDIUM' | 'ADVANCED',
+                            difficulty: e.target.value as 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED',
                           },
                         })
                       }
                     >
                       <option value="ALL">Mọi độ khó</option>
                       <option value="BASIC">Cơ bản</option>
-                      <option value="MEDIUM">Trung bình</option>
+                      <option value="STANDARD">Tiêu chuẩn</option>
                       <option value="ADVANCED">Nâng cao</option>
                     </select>
                   </div>
@@ -2023,9 +2123,8 @@ export function AdminDashboard() {
           <section className="admin-panel">
             <h2>Phân quyền truy cập đề theo Khối & Lớp</h2>
             <p className="admin-lead">
-              Mặc định học sinh mới import <strong>chưa có quyền vào phòng thi</strong>. Chọn
-              nhanh theo Khối, theo Lớp hoặc từng học sinh bên dưới để mở hoặc thu hồi quyền làm
-              đề.
+              Mặc định học sinh mới nhập <strong>chưa có quyền vào phòng thi</strong>. Chọn nhanh
+              theo khối, theo lớp hoặc từng học sinh bên dưới để mở hoặc thu hồi quyền làm đề.
             </p>
             <div className="admin-grade-grid">
               {(usersQuery.data?.summary.grades ?? []).map((g) => (
@@ -2126,7 +2225,7 @@ export function AdminDashboard() {
           <details className="admin-disclosure">
             <summary>
               <span>+ Tạo tài khoản mới thủ công</span>
-              <span className="admin-tag">STUDENT / TEACHER / ADMIN</span>
+              <span className="admin-tag">Học sinh / Giáo viên / Quản trị viên</span>
             </summary>
             <div className="admin-disclosure-body">
               <form onSubmit={(e) => void handleCreateUser(e)}>
@@ -2171,9 +2270,9 @@ export function AdminDashboard() {
                         setNewRole(e.target.value as 'STUDENT' | 'TEACHER' | 'ADMIN')
                       }
                     >
-                      <option value="STUDENT">Học sinh (STUDENT)</option>
-                      <option value="TEACHER">Giáo viên (TEACHER)</option>
-                      <option value="ADMIN">Quản trị viên (ADMIN)</option>
+                      <option value="STUDENT">Học sinh</option>
+                      <option value="TEACHER">Giáo viên</option>
+                      <option value="ADMIN">Quản trị viên</option>
                     </select>
                   </div>
                 </div>
@@ -2194,7 +2293,7 @@ export function AdminDashboard() {
             <div className="admin-toolbar">
               <input
                 className="admin-input"
-                placeholder="Tìm theo tên, lớp hoặc username..."
+                placeholder="Tìm theo tên, lớp hoặc tên đăng nhập..."
                 value={userSearch}
                 onChange={(e) => {
                   setUserSearch(e.target.value);
@@ -2240,7 +2339,7 @@ export function AdminDashboard() {
                             {u.className && <span className="admin-tag">{u.className}</span>}
                             {u.roles.map((r) => (
                               <span className="admin-tag admin-tag-muted" key={r}>
-                                {r}
+                                {ROLE_LABELS[r] ?? r}
                               </span>
                             ))}
                           </div>

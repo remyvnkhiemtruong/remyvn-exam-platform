@@ -157,10 +157,13 @@ export function recoverDraft(attempt: Attempt, draft?: OfflineRecord) {
 export function sectionTotals(grade: Pick<Grade, 'questions'>, paper: Paper): Grade['sections'] {
   return paper.sections.map((s) => ({
     id: s.id,
-    points: grade.questions
-      .filter((q) => q.section === s.id)
-      .reduce((sum, q) => sum + (q.points ?? 0), 0),
-    maxPoints: s.maxPoints,
+    points:
+      Math.round(
+        grade.questions
+          .filter((q) => q.section === s.id)
+          .reduce((sum, q) => sum + (q.points ?? 0), 0) * 100,
+      ) / 100,
+    maxPoints: Math.round(s.maxPoints * 100) / 100,
     pendingManual: grade.questions.some((q) => q.section === s.id && q.points === null),
   }));
 }

@@ -5,7 +5,11 @@ import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Failure } from '@/components/common';
 import { useState } from 'react';
-import { ArrowRight, BookOpen, Clock3, CheckCircle2 } from 'lucide-react';
+import { ArrowRight, BookOpen, Clock3, CheckCircle2, ShieldAlert } from 'lucide-react';
+import {
+  ATTEMPT_STATUS_LABELS,
+  formatExamCode,
+} from '../../../../../../packages/exam-config/src/index';
 export default function Student() {
   const [filter, setFilter] = useState('ALL');
   const user = useUser();
@@ -38,26 +42,36 @@ export default function Student() {
         </Link>
       </div>
       {user.isPending ? (
-        <p>Đang kiểm tra tài khoản...</p>
+        <div className="catalog-loading" role="status">
+          Đang kiểm tra phiên đăng nhập...
+        </div>
+      ) : user.isError ? (
+        <Failure message="Không thể kiểm tra tài khoản. Vui lòng kiểm tra kết nối mạng và tải lại trang." />
       ) : !user.data ? (
-        <Link className="button button-primary" href="/login?next=/student">
-          Đăng nhập
-        </Link>
+        <div className="empty">
+          <h3>Đăng nhập để xem bài làm cá nhân</h3>
+          <p>Theo dõi bài đang làm dở và lịch sử điểm số của bạn.</p>
+          <Link className="button button-primary" href="/login?next=/student">
+            Đăng nhập
+          </Link>
+        </div>
       ) : (
         <>
           {user.data.roles.includes('STUDENT') &&
             !user.data.roles.includes('ADMIN') &&
             !user.data.roles.includes('TEACHER') &&
             user.data.examAccess === false && (
-              <div role="status" className="empty" style={{ marginBottom: 20, textAlign: 'left' }}>
-                <h3>Tài khoản chưa được cấp quyền làm đề thi</h3>
-                <p>
-                  Bạn đã đăng nhập thành công, nhưng tài khoản hiện chưa có quyền mở phòng thi. Vui
-                  lòng liên hệ giáo viên hoặc quản trị viên để được cấp quyền truy cập đề.
-                </p>
+              <div role="status" className="notice-warning">
+                <ShieldAlert size={20} />
+                <div>
+                  <strong>Tài khoản chưa được cấp quyền làm đề thi</strong>
+                  <p>
+                    Bạn đã đăng nhập thành công, nhưng tài khoản hiện chưa có quyền mở phòng thi.
+                    Vui lòng liên hệ giáo viên hoặc quản trị viên để được cấp quyền truy cập đề.
+                  </p>
+                </div>
               </div>
             )}
-          <p>20 bài làm gần nhất của bạn.</p>
           {attempts.data && (
             <div className="dashboard-summary">
               <div>
@@ -117,13 +131,9 @@ export default function Student() {
                   <div>
                     <h3>{a.title}</h3>
                     <p>
-                      {a.typeCode === 'VSAT' ? 'V-SAT' : (a.typeCode ?? 'V-SAT')} ·{' '}
+                      {formatExamCode(a.typeCode)} ·{' '}
                       {new Date(a.startedAt).toLocaleString('vi-VN')} ·{' '}
-                      {a.status === 'IN_PROGRESS'
-                        ? 'Đang làm'
-                        : a.status === 'EXPIRED'
-                          ? 'Đã hết giờ'
-                          : 'Đã nộp'}
+                      {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
                     </p>
                   </div>
                   <Link

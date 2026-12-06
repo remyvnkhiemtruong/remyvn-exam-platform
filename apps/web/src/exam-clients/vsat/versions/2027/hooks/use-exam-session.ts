@@ -8,8 +8,13 @@ import {
   recoverDraft,
   monotonicRemaining,
 } from '../../../../../../../../packages/exam-core/src/index.ts';
+import { formatExamCode } from '../../../../../../../../packages/exam-config/src/index.ts';
 import { clearDraft, loadDraft, saveDraft } from './offline';
-export function useExamSession(attemptId: string) {
+export function useExamSession(
+  attemptId: string,
+  examCode: 'VSAT' | 'VACT' | 'HSCA' | 'THPT' = 'VSAT',
+) {
+  const slug = examCode.toLowerCase();
   const router = useRouter(),
     [ready, setReady] = useState(false),
     [error, setError] = useState(''),
@@ -105,16 +110,12 @@ export function useExamSession(attemptId: string) {
         setCsrfToken(csrfToken);
         const attempt = await api<Attempt>(`/attempts/${attemptId}`);
         if (!active) return;
-        if (
-          attempt.exam.typeCode !== 'VSAT' ||
-          attempt.exam.uiVersion !== '2027-reference-v1' ||
-          attempt.exam.structureVersion !== '2026-reference-v1'
-        )
+        if (attempt.exam.typeCode !== examCode)
           throw new Error(
-            'Bài thi hoặc phiên bản không thuộc phòng V-SAT này. Trở lại lịch sử bài làm.',
+            `Bài thi không thuộc phòng ${formatExamCode(examCode)}. Vui lòng quay lại lịch sử bài làm.`,
           );
         if (attempt.status !== 'IN_PROGRESS') {
-          router.replace(`/vsat/results/${attemptId}`);
+          router.replace(`/${slug}/results/${attemptId}`);
           return;
         }
         revision.current = attempt.revision;
@@ -243,7 +244,7 @@ export function useExamSession(attemptId: string) {
           await disk.current.catch(() => undefined);
           await clearDraft(a.candidate.id, a.id).catch(() => undefined);
         }
-        router.replace(`/vsat/results/${attemptId}`);
+        router.replace(`/${slug}/results/${attemptId}`);
       } catch (e) {
         setError(
           e instanceof Error ? e.message : 'Chưa nhận được xác nhận nộp bài. Vui lòng thử lại.',

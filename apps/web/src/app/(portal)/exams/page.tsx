@@ -3,21 +3,39 @@ import { publicApi } from '@/lib/api';
 import { Catalog } from '@/features/exam-catalog/catalog';
 import { Failure, PageHeading } from '@/components/common';
 import type { Subject } from '@/lib/types';
+
+const EXAM_TABS = [
+  ['VSAT', 'V-SAT'],
+  ['VACT', 'V-ACT'],
+  ['HSCA', 'H-SCA'],
+  ['THPT', 'THPT'],
+  ['HSA', 'HSA'],
+  ['QDA', 'QDA'],
+] as const;
+
+type ValidType = (typeof EXAM_TABS)[number][0];
+
 export default async function ExamBank({
   searchParams,
 }: {
-  searchParams: Promise<{ type?: string }>;
+  searchParams: Promise<{ type?: string; subject?: string }>;
 }) {
-  const requested = (await searchParams).type;
-  const type = requested === 'HSA' || requested === 'QDA' ? requested : 'VSAT';
+  const sp = await searchParams;
+  const reqType = (sp.type ?? 'VSAT').toUpperCase();
+  const validCodes = EXAM_TABS.map(([c]) => c) as readonly string[];
+  const type: ValidType = validCodes.includes(reqType) ? (reqType as ValidType) : 'VSAT';
+
   let subjects: Subject[] = [];
   let failed = false;
-  if (type === 'VSAT')
+  if (type === 'VSAT' || type === 'HSCA' || type === 'THPT') {
     try {
-      subjects = await publicApi<Subject[]>('/exam-types/VSAT/subjects');
+      subjects = await publicApi<Subject[]>(`/exam-types/${type}/subjects`);
     } catch {
       failed = true;
     }
+  }
+  const initialSubject = sp.subject ? subjects.find((s) => s.slug === sp.subject) : undefined;
+
   return (
     <div className="container section">
       <PageHeading
@@ -26,11 +44,7 @@ export default async function ExamBank({
         description="Tìm theo kỳ thi, môn học và mục tiêu luyện tập."
       />
       <nav className="portal-exam-tabs" aria-label="Kỳ thi trong kho đề">
-        {[
-          ['VSAT', 'V-SAT'],
-          ['HSA', 'HSA'],
-          ['QDA', 'QDA'],
-        ].map(([code, label]) => (
+        {EXAM_TABS.map(([code, label]) => (
           <Link
             key={code}
             href={`/exams?type=${code}`}
@@ -40,7 +54,16 @@ export default async function ExamBank({
           </Link>
         ))}
       </nav>
-      {failed ? <Failure /> : <Catalog key={type} examType={type} subjects={subjects} />}
+      {failed ? (
+        <Failure />
+      ) : (
+        <Catalog
+          key={`${type}:${initialSubject?.slug ?? ''}`}
+          examType={type}
+          subjects={subjects}
+          subject={initialSubject}
+        />
+      )}
     </div>
   );
 }

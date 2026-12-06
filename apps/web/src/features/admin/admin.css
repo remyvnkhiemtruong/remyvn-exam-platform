@@ -1,7 +1,12 @@
+.admin-shell {
+  padding-block: 48px;
+  max-width: 760px;
+}
+
 /* HCMUE-MS inspired Admin Workspace (Sidebar + Clean Slate Canvas + Rounded-2xl Cards) */
 .admin-layout {
   display: flex;
-  min-height: calc(100dvh - 60px);
+  min-height: calc(100dvh - var(--header-height, 60px));
   background: var(--background);
 }
 
@@ -13,8 +18,8 @@
   display: flex;
   flex-direction: column;
   position: sticky;
-  top: 60px;
-  height: calc(100dvh - 60px);
+  top: var(--header-height, 60px);
+  height: calc(100dvh - var(--header-height, 60px));
   transition: width 180ms ease;
   z-index: 20;
 }
@@ -279,9 +284,10 @@
 
 .admin-list-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 12px 14px;
   border-radius: 12px;
   background: var(--background);
@@ -316,7 +322,7 @@
 .admin-textarea:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(30, 58, 95, 0.12);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
 }
 
 .admin-textarea {
@@ -682,17 +688,23 @@
   .admin-layout {
     flex-direction: column;
   }
-  .admin-sidebar {
+  .admin-sidebar,
+  .admin-sidebar.collapsed {
     position: fixed;
     top: 0;
     left: 0;
     bottom: 0;
     height: 100dvh;
     width: 272px;
+    flex-basis: auto;
     transform: translateX(-100%);
     transition: transform 200ms ease;
     z-index: 60;
     box-shadow: 0 12px 36px rgba(15, 23, 42, 0.25);
+  }
+  .admin-sidebar.collapsed .admin-nav-btn {
+    justify-content: flex-start;
+    padding: 10px 12px;
   }
   .admin-sidebar.mobile-open {
     transform: translateX(0);
@@ -713,8 +725,14 @@
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     position: sticky;
-    top: 56px;
+    top: var(--header-height, 60px);
     z-index: 25;
+  }
+  .admin-mobile-bar strong {
+    font-size: 0.9rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .admin-main {
     padding: 18px 16px 48px;

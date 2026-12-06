@@ -21,12 +21,12 @@ export class CatalogController {
     return this.catalog.list(
       z
         .object({
-          type: z.enum(['VSAT', 'HSA', 'QDA']).optional(),
+          type: z.enum(['VSAT', 'VACT', 'HSCA', 'THPT', 'HSA', 'QDA']).optional(),
           q: z.string().max(120).optional(),
-          subject: z.string().max(50).optional(),
-          year: z.coerce.number().int().min(2025).max(2100).optional(),
-          kind: z.enum(['ILLUSTRATION', 'PRACTICE', 'MOCK', 'INTERNAL']).optional(),
-          difficulty: z.enum(['BASIC', 'STANDARD', 'ADVANCED']).optional(),
+          subject: z.string().max(60).optional(),
+          year: z.coerce.number().int().min(2020).max(2100).optional(),
+          kind: z.enum(['ILLUSTRATION', 'PRACTICE', 'MOCK', 'INTERNAL', 'OFFICIAL']).optional(),
+          difficulty: z.enum(['BASIC', 'STANDARD', 'MEDIUM', 'ADVANCED']).optional(),
           page: z.coerce.number().int().min(1).max(10000).default(1),
           pageSize: z.coerce.number().int().min(1).max(50).default(12),
           sort: z.enum(['newest', 'oldest']).optional(),

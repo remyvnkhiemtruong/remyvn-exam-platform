@@ -44,11 +44,17 @@ const solutionSchema = z.object({
   accepted: z.array(z.string().max(200)).max(20).optional(),
 });
 
+const difficultyEnum = z
+  .enum(['BASIC', 'STANDARD', 'MEDIUM', 'ADVANCED'])
+  .transform((v) => (v === 'MEDIUM' ? 'STANDARD' : v));
+const examKindEnum = z.enum(['PRACTICE', 'MOCK', 'ILLUSTRATION', 'INTERNAL', 'OFFICIAL']);
+const reviewPolicyEnum = z.enum(['AFTER_SUBMISSION', 'AT_TIME', 'NEVER']);
+
 const bankQuestionSchema = z.object({
   typeCode: z.string().min(2).max(20).default('VSAT'),
   subjectSlug: z.string().min(2).max(60),
   kind: kindEnum,
-  difficulty: z.enum(['BASIC', 'MEDIUM', 'ADVANCED']).default('MEDIUM'),
+  difficulty: difficultyEnum.default('STANDARD'),
   topic: z.string().max(200).default(''),
   tags: z.array(z.string().max(60)).max(20).default([]),
   prompt: richContentSchema,
@@ -185,10 +191,10 @@ export class AdminController {
       .object({
         title: z.string().trim().min(3).max(200).optional(),
         year: z.number().int().min(2020).max(2035).optional(),
-        kind: z.enum(['PRACTICE', 'MOCK', 'OFFICIAL']).optional(),
-        difficulty: z.enum(['BASIC', 'MEDIUM', 'ADVANCED']).optional(),
+        kind: examKindEnum.optional(),
+        difficulty: difficultyEnum.optional(),
         published: z.boolean().optional(),
-        reviewPolicy: z.enum(['AFTER_SUBMISSION', 'AFTER_RELEASE', 'NEVER']).optional(),
+        reviewPolicy: reviewPolicyEnum.optional(),
       })
       .strict()
       .parse(body);
@@ -203,13 +209,13 @@ export class AdminController {
         typeCode: z.string().min(2).max(20).default('VSAT'),
         subjectSlug: z.string().min(2).max(60),
         year: z.number().int().min(2020).max(2035).default(2026),
-        kind: z.enum(['PRACTICE', 'MOCK', 'OFFICIAL']).default('PRACTICE'),
-        difficulty: z.enum(['BASIC', 'MEDIUM', 'ADVANCED']).default('MEDIUM'),
+        kind: examKindEnum.default('PRACTICE'),
+        difficulty: difficultyEnum.default('STANDARD'),
         minutes: z.number().int().min(5).max(300).default(90),
         published: z.boolean().default(true),
         source: z.string().max(500).optional(),
         description: z.string().max(2000).optional(),
-        reviewPolicy: z.enum(['AFTER_SUBMISSION', 'AFTER_RELEASE', 'NEVER']).optional(),
+        reviewPolicy: reviewPolicyEnum.optional(),
         alsoSaveToBank: z.boolean().default(true),
         paper: z.any().optional(),
         answerKey: z.record(z.string(), solutionSchema).optional(),
@@ -219,7 +225,7 @@ export class AdminController {
               kind: kindEnum,
               section: z.number().int().min(1).max(10).optional(),
               topic: z.string().max(200).optional(),
-              difficulty: z.enum(['BASIC', 'MEDIUM', 'ADVANCED']).optional(),
+              difficulty: difficultyEnum.optional(),
               prompt: richContentSchema,
               statements: z.array(richContentSchema).max(10).optional(),
               options: z
@@ -263,7 +269,7 @@ export class AdminController {
         typeCode: z.string().min(2).max(20).default('VSAT'),
         subjectSlug: z.string().min(2).max(60),
         year: z.number().int().min(2020).max(2035).default(2026),
-        difficulty: z.enum(['BASIC', 'MEDIUM', 'ADVANCED']).default('MEDIUM'),
+        difficulty: difficultyEnum.default('STANDARD'),
         minutes: z.number().int().min(5).max(300).default(90),
         published: z.boolean().default(true),
         description: z.string().max(2000).optional(),
@@ -272,7 +278,10 @@ export class AdminController {
             z.object({
               kind: kindEnum,
               count: z.number().int().min(0).max(100),
-              difficulty: z.enum(['ALL', 'BASIC', 'MEDIUM', 'ADVANCED']).optional(),
+              difficulty: z
+                .enum(['ALL', 'BASIC', 'STANDARD', 'MEDIUM', 'ADVANCED'])
+                .transform((v) => (v === 'MEDIUM' ? 'STANDARD' : v))
+                .optional(),
               topic: z.string().max(200).optional(),
               sectionTitle: z.string().max(200).optional(),
               sectionInstruction: z.string().max(1000).optional(),

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, Clock3, FileText, Layers3, Trophy } from 'lucide-react';
 import type { ExamDetail, Mode } from '@/lib/types';
+import { EXAM_KIND_LABELS, formatExamCode } from '../../../../../packages/exam-config/src/index';
 export function ExamDetailView({ exam }: { exam: ExamDetail }) {
   const [mode, setMode] = useState<Mode>('PRACTICE');
   const code = exam.typeCode ?? 'VSAT';
@@ -11,9 +12,9 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
   return (
     <div className="container section">
       <div className="breadcrumb">
-        <Link href={`/${slug}`}>{code === 'VSAT' ? 'V-SAT' : code}</Link>
+        <Link href={`/${slug}`}>{formatExamCode(code)}</Link>
         <span>/</span>
-        <Link href={sectioned ? `/exams?type=${code}` : `/vsat/${exam.subjectSlug}`}>
+        <Link href={code === 'VSAT' ? `/vsat/${exam.subjectSlug}` : `/exams?type=${code}`}>
           {exam.subjectName}
         </Link>
         <span>/</span> Chi tiết đề
@@ -21,12 +22,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
       <div className="detail-grid">
         <article>
           <p className="eyebrow">
-            {exam.kind === 'PRACTICE'
-              ? 'ĐỀ LUYỆN TẬP'
-              : exam.kind === 'ILLUSTRATION'
-                ? 'ĐỀ MINH HỌA'
-                : 'ĐỀ THI'}{' '}
-            · {exam.year}
+            {(EXAM_KIND_LABELS[exam.kind] ?? 'Đề thi').toUpperCase()} · {exam.year}
           </p>
           <h1>{exam.title}</h1>
           <p className="detail-description">
@@ -101,7 +97,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
           <Link
             className="button button-primary"
             href={
-              sectioned ? `/${slug}#exam-${exam.id}` : `/vsat/instructions/${exam.id}?mode=${mode}`
+              sectioned ? `/${slug}#exam-${exam.id}` : `/${slug}/instructions/${exam.id}?mode=${mode}`
             }
           >
             Đọc hướng dẫn <ArrowRight size={17} />

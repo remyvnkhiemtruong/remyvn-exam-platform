@@ -1,4 +1,5 @@
 import { provisionSectioned } from './sectioned-papers.ts';
+import { provisionNewExams } from './new-exam-papers.ts';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { registry, subjects, vsatScoring } from '../../../packages/exam-config/src/index.ts';
 import { validAnswer } from '../../../packages/exam-core/src/index.ts';
@@ -71,10 +72,7 @@ async function main() {
           await tx.examType.upsert({
             where: { code: type.code },
             create: { code: type.code, slug: type.slug, status: type.status, manifest: json(type) },
-            update:
-              type.code === 'HSA' || type.code === 'QDA'
-                ? { status: type.status, manifest: json(type) }
-                : {},
+            update: { status: type.status, manifest: json(type) },
           });
         for (const subject of subjects)
           await tx.subject.upsert({
@@ -139,6 +137,7 @@ async function main() {
             });
         }
         await provisionSectioned(tx);
+        await provisionNewExams(tx);
         for (const account of hashed) {
           const current = await tx.user.findUnique({ where: { username: account.username } });
           if (!current) {

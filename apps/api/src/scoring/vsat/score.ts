@@ -11,6 +11,9 @@ import {
   numericValue,
   sectionTotals,
 } from '../../../../../packages/exam-core/src/index.ts';
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 export function gradePaper(
   paper: Paper,
   key: AnswerKey,
@@ -27,14 +30,16 @@ export function gradePaper(
       if (q.kind === 'TRUE_FALSE' && Array.isArray(value) && Array.isArray(solution.value)) {
         const expected = solution.value;
         const n = expected.filter((v, i) => value[i] !== null && value[i] === v).length;
-        points = rule.trueFalse[n] ?? 0;
+        points = round2(rule.trueFalse[n] ?? 0);
       } else if (q.kind === 'MATCHING' && Array.isArray(value) && Array.isArray(solution.value)) {
         const expected = solution.value;
-        points =
-          expected.filter((v, i) => value[i] !== null && value[i] === v).length * rule.matchingItem;
-      } else if (q.kind === 'SINGLE_CHOICE')
-        points = value === solution.value ? rule.singleChoice : 0;
-      else if (q.kind === 'SHORT_ANSWER' && typeof value === 'string') {
+        points = round2(
+          expected.filter((v, i) => value[i] !== null && value[i] === v).length * rule.matchingItem,
+        );
+      } else if (q.kind === 'SINGLE_CHOICE') {
+        const unit = rule.singleChoice > 0 ? rule.singleChoice : q.maxPoints;
+        points = value === solution.value ? round2(unit) : 0;
+      } else if (q.kind === 'SHORT_ANSWER' && typeof value === 'string') {
         const accepted = solution.accepted ?? [String(solution.value)];
         const correct = accepted.some((expected) => {
           if (solution.normalization === 'NUMBER') {
@@ -46,24 +51,25 @@ export function gradePaper(
             ? normalizeText(value) === normalizeText(expected)
             : value === expected;
         });
-        points = correct ? rule.shortAnswer : 0;
+        const unit = rule.shortAnswer > 0 ? rule.shortAnswer : q.maxPoints;
+        points = correct ? round2(unit) : 0;
       }
     }
     return {
       questionId: q.id,
       section: q.section,
       points,
-      maxPoints: q.maxPoints,
-      correct: points === null ? null : points === q.maxPoints,
+      maxPoints: round2(q.maxPoints),
+      correct: points === null ? null : Math.abs(points - q.maxPoints) <= 1e-6,
       answered,
     };
   });
-  const autoPoints = questions.reduce((sum, q) => sum + (q.points ?? 0), 0);
+  const autoPoints = round2(questions.reduce((sum, q) => sum + (q.points ?? 0), 0));
   const pendingManual = questions.some((q) => q.points === null);
   return {
     autoPoints,
     totalPoints: pendingManual ? null : autoPoints,
-    maxPoints: paper.questions.reduce((s, q) => s + q.maxPoints, 0),
+    maxPoints: round2(paper.questions.reduce((s, q) => s + q.maxPoints, 0)),
     pendingManual,
     questions,
     sections: sectionTotals({ questions }, paper),

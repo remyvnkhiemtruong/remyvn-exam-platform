@@ -36,7 +36,8 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
         method: 'POST',
         body: JSON.stringify({ mode, idempotencyKey: key.current }),
       });
-      router.push(`/vsat/exam-room/${attempt.id}`);
+      const slug = (exam.typeCode ?? 'VSAT').toLowerCase();
+      router.push(`/${slug}/exam-room/${attempt.id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể bắt đầu bài thi.');
       busy.current = false;
@@ -100,7 +101,7 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
         !user.isPending && (
           <Link
             className="button button-primary"
-            href={`/login?next=${encodeURIComponent(`/vsat/instructions/${exam.id}?mode=${mode}`)}`}
+            href={`/login?next=${encodeURIComponent(`/${(exam.typeCode ?? 'VSAT').toLowerCase()}/instructions/${exam.id}?mode=${mode}`)}`}
           >
             Đăng nhập để bắt đầu
           </Link>

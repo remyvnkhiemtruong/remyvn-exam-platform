@@ -1,21 +1,51 @@
-import type { ExamType, ScoringRule, Subject } from '../../types/src/index.ts';
-export const subjects: Subject[] = [
-  ['toan', 'Toán', 90, 25, 'Sigma'],
-  ['ngu-van', 'Ngữ văn', 90, 21, 'BookOpen'],
-  ['tieng-anh', 'Tiếng Anh', 60, 25, 'Languages'],
-  ['vat-li', 'Vật lí', 60, 25, 'Atom'],
-  ['hoa-hoc', 'Hóa học', 60, 25, 'FlaskConical'],
-  ['sinh-hoc', 'Sinh học', 60, 25, 'Dna'],
-  ['lich-su', 'Lịch sử', 60, 25, 'Landmark'],
-  ['dia-li', 'Địa lí', 60, 25, 'Globe'],
-].map(([slug, name, minutes, questionCount, icon]) => ({
-  slug: String(slug),
-  name: String(name),
-  minutes: Number(minutes),
-  questionCount: Number(questionCount),
-  maxPoints: 150,
-  icon: String(icon),
-}));
+import type { ExamType, QuestionKind, ScoringRule, Subject } from '../../types/src/index.ts';
+
+function makeSubjects(
+  rows: [string, string, number, number, number, string][],
+): Subject[] {
+  return rows.map(([slug, name, minutes, questionCount, maxPoints, icon]) => ({
+    slug,
+    name,
+    minutes,
+    questionCount,
+    maxPoints,
+    icon,
+  }));
+}
+
+export const subjects: Subject[] = makeSubjects([
+  ['toan', 'Toán', 90, 25, 150, 'Sigma'],
+  ['ngu-van', 'Ngữ văn', 90, 21, 150, 'BookOpen'],
+  ['tieng-anh', 'Tiếng Anh', 60, 25, 150, 'Languages'],
+  ['vat-li', 'Vật lí', 60, 25, 150, 'Atom'],
+  ['hoa-hoc', 'Hóa học', 60, 25, 150, 'FlaskConical'],
+  ['sinh-hoc', 'Sinh học', 60, 25, 150, 'Dna'],
+  ['lich-su', 'Lịch sử', 60, 25, 150, 'Landmark'],
+  ['dia-li', 'Địa lí', 60, 25, 150, 'Globe'],
+]);
+
+export const vactSubjects: Subject[] = makeSubjects([
+  ['vact-tong-hop', 'Tổng hợp V-ACT (Ngôn ngữ · Toán · Tư duy khoa học)', 150, 120, 1200, 'Compass'],
+]);
+
+export const hscaSubjects: Subject[] = makeSubjects([
+  ['hsca-toan', 'Toán học', 90, 40, 10, 'Sigma'],
+  ['hsca-vat-li', 'Vật lí', 90, 40, 10, 'Atom'],
+  ['hsca-hoa-hoc', 'Hóa học', 90, 40, 10, 'FlaskConical'],
+  ['hsca-sinh-hoc', 'Sinh học', 90, 40, 10, 'Dna'],
+  ['hsca-ngu-van', 'Ngữ văn', 90, 22, 10, 'BookOpen'],
+  ['hsca-tieng-anh', 'Tiếng Anh', 180, 60, 10, 'Languages'],
+]);
+
+export const thptSubjects: Subject[] = makeSubjects([
+  ['thpt-toan', 'Toán', 90, 22, 10, 'Sigma'],
+  ['thpt-vat-li', 'Vật lí', 50, 28, 10, 'Atom'],
+  ['thpt-hoa-hoc', 'Hóa học', 50, 28, 10, 'FlaskConical'],
+  ['thpt-sinh-hoc', 'Sinh học', 50, 28, 10, 'Dna'],
+  ['thpt-tieng-anh', 'Tiếng Anh', 50, 40, 10, 'Languages'],
+  ['thpt-ngu-van', 'Ngữ văn', 120, 2, 10, 'BookOpen'],
+]);
+
 export const vsatScoring: ScoringRule = {
   id: 'vsat-raw-2026-v1',
   trueFalse: [0, 1, 2, 3, 6],
@@ -24,13 +54,72 @@ export const vsatScoring: ScoringRule = {
   shortAnswer: 6,
   essay: 30,
 };
+
+export const vactScoring: ScoringRule = {
+  id: 'vact-2026-v1',
+  trueFalse: [0, 2.5, 5, 7.5, 10],
+  matchingItem: 2.5,
+  singleChoice: 10,
+  shortAnswer: 10,
+  essay: 0,
+};
+
+export const hscaScoring: ScoringRule = {
+  id: 'hsca-2026-v1',
+  trueFalse: [0, 0.05, 0.1, 0.15, 0.25],
+  matchingItem: 0.0625,
+  singleChoice: 0.25,
+  shortAnswer: 0.25,
+  essay: 3,
+};
+
+export const thptMathScoring: ScoringRule = {
+  id: 'thpt-math-2026-v1',
+  trueFalse: [0, 0.1, 0.25, 0.5, 1],
+  matchingItem: 0.25,
+  singleChoice: 0.25,
+  shortAnswer: 0.5,
+  essay: 0,
+};
+
+export const thptScienceScoring: ScoringRule = {
+  id: 'thpt-science-2026-v1',
+  trueFalse: [0, 0.1, 0.25, 0.5, 1],
+  matchingItem: 0.25,
+  singleChoice: 0.25,
+  shortAnswer: 0.25,
+  essay: 0,
+};
+
+export const thptChoiceScoring: ScoringRule = {
+  id: 'thpt-choice-2026-v1',
+  trueFalse: [0, 0.1, 0.25, 0.5, 1],
+  matchingItem: 0.25,
+  singleChoice: 0.25,
+  shortAnswer: 0.25,
+  essay: 6,
+};
+
+export function getScoringRuleForExam(typeCode: string, subjectSlug?: string): ScoringRule {
+  const code = typeCode.toUpperCase();
+  if (code === 'VACT') return vactScoring;
+  if (code === 'HSCA') return hscaScoring;
+  if (code === 'THPT') {
+    if (subjectSlug === 'thpt-toan') return thptMathScoring;
+    if (subjectSlug === 'thpt-tieng-anh' || subjectSlug === 'thpt-ngu-van') return thptChoiceScoring;
+    return thptScienceScoring;
+  }
+  return vsatScoring;
+}
+
 export const registry: ExamType[] = [
   {
     code: 'VSAT',
     slug: 'vsat',
     name: 'V-SAT',
     fullName: 'Đánh giá đầu vào đại học trên máy tính',
-    description: 'Luyện từng môn, làm quen với các dạng câu hỏi và phòng thi trên máy tính.',
+    description:
+      '8 môn thi độc lập theo cấu trúc 4 phần (Đúng/Sai, Trắc nghiệm, Ghép cặp, Trả lời ngắn), thang 150 điểm.',
     status: 'ACTIVE',
     structureVersion: '2026-reference-v1',
     uiVersion: '2027-reference-v1',
@@ -40,29 +129,158 @@ export const registry: ExamType[] = [
     timing: 'SERVER_DEADLINE',
     scoringRuleId: vsatScoring.id,
   },
-  ...[
-    ['VACT', 'vact', 'V-ACT', 'Đánh giá năng lực ĐHQG TP.HCM'],
-    ['HSCA', 'hsca', 'H-SCA', 'Đánh giá năng lực chuyên biệt'],
-    ['HSA', 'hsa', 'HSA', 'Đánh giá năng lực ĐHQG Hà Nội'],
-    ['QDA', 'qda', 'QDA', 'Đánh giá năng lực tuyển sinh khối Quân đội'],
-    ['THPT', 'thpt', 'THPT', 'Thi tốt nghiệp trung học phổ thông'],
-  ].map(([code, slug, name, fullName]) => ({
-    code: code!,
-    slug: slug!,
-    name: name!,
-    fullName: fullName!,
-    description: code === 'HSA' || code === 'QDA' ? 'Toán, Ngôn ngữ và phần tự chọn.' : 'Chưa mở.',
-    status: (code === 'HSA' || code === 'QDA' ? 'ACTIVE' : 'COMING_SOON') as ExamType['status'],
-    structureVersion: code === 'HSA' || code === 'QDA' ? '2026-reference-v1' : null,
-    uiVersion: code === 'HSA' || code === 'QDA' ? '2025-screenshot-v1' : null,
+  {
+    code: 'VACT',
+    slug: 'vact',
+    name: 'V-ACT',
+    fullName: 'Đánh giá năng lực ĐHQG TP.HCM',
+    description:
+      'Bài thi tổng hợp 120 câu trong 150 phút gồm Sử dụng ngôn ngữ (60), Toán học (30) và Tư duy khoa học (30), thang 1.200 điểm.',
+    status: 'ACTIVE',
+    structureVersion: '2026-reference-v1',
+    uiVersion: '2026-reference-v1',
+    subjects: vactSubjects,
+    modes: ['PRACTICE', 'SIMULATION'],
+    navigation: 'CONTINUOUS_SCROLL',
+    timing: 'SERVER_DEADLINE',
+    scoringRuleId: vactScoring.id,
+  },
+  {
+    code: 'HSCA',
+    slug: 'hsca',
+    name: 'H-SCA',
+    fullName: 'Đánh giá năng lực chuyên biệt ĐHSP TP.HCM',
+    description:
+      '6 môn thi độc lập trên máy tính (90 phút, thang 10 điểm) gồm trắc nghiệm, khai thác dữ liệu tổng hợp và điền đáp số.',
+    status: 'ACTIVE',
+    structureVersion: '2026-reference-v1',
+    uiVersion: '2026-reference-v1',
+    subjects: hscaSubjects,
+    modes: ['PRACTICE', 'SIMULATION'],
+    navigation: 'CONTINUOUS_SCROLL',
+    timing: 'SERVER_DEADLINE',
+    scoringRuleId: hscaScoring.id,
+  },
+  {
+    code: 'THPT',
+    slug: 'thpt',
+    name: 'THPT',
+    fullName: 'Thi tốt nghiệp trung học phổ thông',
+    description:
+      'Đề thi chuẩn GDPT 2018 gồm 3 phần: Trắc nghiệm 4 lựa chọn, Đúng/Sai 4 ý (0,1–0,25–0,5–1,0 điểm) và Trả lời ngắn, thang 10 điểm.',
+    status: 'ACTIVE',
+    structureVersion: '2026-reference-v1',
+    uiVersion: '2026-reference-v1',
+    subjects: thptSubjects,
+    modes: ['PRACTICE', 'SIMULATION'],
+    navigation: 'CONTINUOUS_SCROLL',
+    timing: 'SERVER_DEADLINE',
+    scoringRuleId: thptMathScoring.id,
+  },
+  {
+    code: 'HSA',
+    slug: 'hsa',
+    name: 'HSA',
+    fullName: 'Đánh giá năng lực ĐHQG Hà Nội',
+    description: 'Bài thi 3 phần theo thứ tự: Toán học, Ngôn ngữ - Văn học và phần tự chọn Khoa học/Tiếng Anh.',
+    status: 'ACTIVE',
+    structureVersion: '2026-reference-v1',
+    uiVersion: '2025-screenshot-v1',
     subjects: [],
-    modes:
-      code === 'HSA' || code === 'QDA' ? (['PRACTICE', 'SIMULATION'] as ExamType['modes']) : [],
-    navigation: code === 'HSA' || code === 'QDA' ? 'SEQUENTIAL_SECTIONS' : 'UNCONFIGURED',
-    timing: code === 'HSA' || code === 'QDA' ? 'SERVER_SECTION_DEADLINES' : 'UNCONFIGURED',
-    scoringRuleId: code === 'HSA' || code === 'QDA' ? 'sectioned-raw-one-point-v1' : null,
-  })),
+    modes: ['PRACTICE', 'SIMULATION'],
+    navigation: 'SEQUENTIAL_SECTIONS',
+    timing: 'SERVER_SECTION_DEADLINES',
+    scoringRuleId: 'sectioned-raw-one-point-v1',
+  },
+  {
+    code: 'QDA',
+    slug: 'qda',
+    name: 'QDA',
+    fullName: 'Đánh giá năng lực tuyển sinh khối Quân đội',
+    description: 'Bài thi 3 phần theo thứ tự: Toán học, Ngôn ngữ và phần tự chọn Khoa học tự nhiên/Xã hội.',
+    status: 'ACTIVE',
+    structureVersion: '2026-reference-v1',
+    uiVersion: '2025-screenshot-v1',
+    subjects: [],
+    modes: ['PRACTICE', 'SIMULATION'],
+    navigation: 'SEQUENTIAL_SECTIONS',
+    timing: 'SERVER_SECTION_DEADLINES',
+    scoringRuleId: 'sectioned-raw-one-point-v1',
+  },
 ];
+
 export function getExamType(code: string) {
   return registry.find((e) => e.code === code.toUpperCase() || e.slug === code.toLowerCase());
 }
+
+export const EXAM_TYPE_LABELS: Record<string, string> = {
+  VSAT: 'V-SAT',
+  VACT: 'V-ACT',
+  HSCA: 'H-SCA',
+  THPT: 'THPT',
+  HSA: 'HSA',
+  QDA: 'QDA',
+};
+
+export function formatExamCode(code?: string | null): string {
+  if (!code) return 'V-SAT';
+  return EXAM_TYPE_LABELS[code.toUpperCase()] ?? code.toUpperCase();
+}
+
+export const DIFFICULTY_LABELS: Record<string, string> = {
+  BASIC: 'Cơ bản',
+  STANDARD: 'Tiêu chuẩn',
+  MEDIUM: 'Tiêu chuẩn',
+  ADVANCED: 'Nâng cao',
+};
+
+export const EXAM_KIND_LABELS: Record<string, string> = {
+  PRACTICE: 'Đề luyện tập',
+  MOCK: 'Đề thi thử',
+  ILLUSTRATION: 'Đề minh họa',
+  INTERNAL: 'Đề nội bộ',
+  OFFICIAL: 'Đề chính thức',
+};
+
+export const QUESTION_KIND_LABELS: Record<QuestionKind, string> = {
+  TRUE_FALSE: 'Đúng / Sai (4 ý)',
+  SINGLE_CHOICE: 'Trắc nghiệm 4 lựa chọn',
+  MATCHING: 'Ghép cặp',
+  SHORT_ANSWER: 'Trả lời ngắn',
+  ESSAY: 'Tự luận',
+};
+
+export const ROLE_LABELS: Record<string, string> = {
+  STUDENT: 'Học sinh',
+  TEACHER: 'Giáo viên',
+  ADMIN: 'Quản trị viên',
+};
+
+export const MODE_LABELS: Record<string, string> = {
+  PRACTICE: 'Luyện tập',
+  SIMULATION: 'Thi thử',
+};
+
+export const ATTEMPT_STATUS_LABELS: Record<string, string> = {
+  IN_PROGRESS: 'Đang làm',
+  SUBMITTED: 'Đã nộp',
+  EXPIRED: 'Đã hết giờ',
+};
+
+export const AUDIT_EVENT_LABELS: Record<string, string> = {
+  LOGIN: 'Đăng nhập',
+  ACCOUNT_PROVISIONED: 'Khởi tạo tài khoản',
+  ATTEMPT_STARTED: 'Bắt đầu làm bài',
+  ATTEMPT_SUBMITTED: 'Nộp bài thi',
+  ATTEMPT_EXPIRED: 'Hết giờ làm bài',
+  ADMIN_USER_CREATED: 'Tạo tài khoản',
+  ADMIN_USER_UPDATED: 'Cập nhật tài khoản',
+  ADMIN_BULK_EXAM_ACCESS: 'Phân quyền hàng loạt',
+  ADMIN_EXAM_UPDATED: 'Cập nhật đề thi',
+  ADMIN_EXAM_ACCESS_UPDATED: 'Phân quyền đề thi',
+  ADMIN_EXAM_IMPORTED: 'Nhập đề thi',
+  ADMIN_EXAM_GENERATED: 'Sinh đề ngẫu nhiên',
+  ADMIN_BANK_SYNCED_FROM_EXAMS: 'Đồng bộ ngân hàng câu hỏi',
+  ADMIN_BANK_BULK_IMPORT: 'Nhập hàng loạt câu hỏi',
+  ADMIN_QUESTION_DELETED: 'Xóa câu hỏi',
+};

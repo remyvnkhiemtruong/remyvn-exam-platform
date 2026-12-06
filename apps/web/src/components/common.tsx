@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { ArrowRight, Clock3, FileText, Inbox, TriangleAlert } from 'lucide-react';
 import type { ExamSummary } from '../../../../packages/types/src/index.ts';
+import { EXAM_KIND_LABELS } from '../../../../packages/exam-config/src/index.ts';
 export function Failure({ message = 'Thử lại sau.' }: { message?: string }) {
   return (
     <div className="notice error" role="alert">
@@ -33,13 +34,7 @@ export function ExamCard({ exam }: { exam: ExamSummary }) {
       <div className="exam-row-content">
         <div className="eyebrow">
           {exam.subjectName} <span>·</span> {exam.year} <span>·</span>{' '}
-          {exam.kind === 'PRACTICE'
-            ? 'Đề luyện tập'
-            : exam.kind === 'ILLUSTRATION'
-              ? 'Đề minh họa'
-              : exam.kind === 'MOCK'
-                ? 'Đề thi thử'
-                : 'Đề nội bộ'}
+          {EXAM_KIND_LABELS[exam.kind] ?? 'Đề thi'}
         </div>
         <h3>
           <Link href={href}>{exam.title}</Link>

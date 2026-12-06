@@ -1,9 +1,10 @@
 {
   "code": "THPT",
-  "status": "COMING_SOON",
-  "implemented": false,
-  "uiVersion": null,
-  "structureVersion": null,
-  "routeEnabled": false,
-  "notes": "Independent room layout and verified format required before activation."
+  "slug": "thpt",
+  "name": "THPT",
+  "status": "ACTIVE",
+  "implemented": true,
+  "routeEnabled": true,
+  "structureVersion": "2026-reference-v1",
+  "uiVersion": "2026-reference-v1"
 }

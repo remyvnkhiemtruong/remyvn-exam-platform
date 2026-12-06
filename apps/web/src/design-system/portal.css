@@ -409,7 +409,8 @@ html {
   min-height: 44px;
 }
 .portal-shell .exam-menu-panel a:hover {
-  background: var(--surface);
+  background: var(--surface-muted);
+  border-radius: 8px;
 }
 .portal-shell .exam-menu-panel small {
   color: var(--muted);
@@ -778,7 +779,10 @@ html {
   margin-bottom: 4px;
 }
 .portal-shell .footer-top nav a {
-  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
 }
 .portal-shell .footer-bottom {
   display: flex;
@@ -796,10 +800,15 @@ html {
   margin: 24px 0;
 }
 .portal-exam-tabs a {
-  padding: 10px 24px;
+  padding: 9px 18px;
   border: 1px solid var(--border);
-  font-size: 14px;
-  min-height: 44px;
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13.5px;
+  font-weight: 500;
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
 }
 .portal-exam-tabs [aria-current] {
   background: var(--primary);
@@ -815,11 +824,11 @@ html {
   padding: 48px 20px;
 }
 .portal-shell .login-panel {
-  background: var(--background);
+  background: var(--surface);
   width: min(460px, 100%);
-  border-radius: 6px;
-  padding: 36px;
-  box-shadow: none;
+  border-radius: var(--radius-card);
+  padding: 32px;
+  box-shadow: var(--shadow-xs);
 }
 .portal-shell .login-panel label {
   font-size: 14px;
@@ -833,6 +842,27 @@ html {
 }
 .portal-shell .field-error {
   font-size: 13px;
+  color: var(--portal-error);
+}
+.portal-shell .notice-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  border-radius: var(--radius-card);
+  border: 1px solid rgba(180, 83, 9, 0.35);
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text);
+}
+.portal-shell .notice-warning svg {
+  color: #b45309;
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.portal-shell .notice-warning p {
+  margin: 4px 0 0;
+  font-size: 13.5px;
 }
 .portal-shell .login-panel h1 {
   font-size: 28px;
@@ -941,6 +971,9 @@ html {
   }
 }
 @media (max-width: 800px) {
+  .portal-shell {
+    --header-height: 56px;
+  }
   .portal-shell .header-inner {
     height: 56px;
     gap: 10px;
@@ -989,11 +1022,7 @@ html {
     grid-template-columns: 1fr;
   }
   .portal-exam-card {
-    padding: 24px;
-  }
-  .portal-exam-card + .portal-exam-card {
-    border-left: 0;
-    border-top: 1px solid var(--border);
+    padding: 20px;
   }
   .portal-exam-card h4 {
     min-height: 0;
@@ -1039,6 +1068,13 @@ html {
   .portal-shell .footer-top {
     grid-template-columns: 2fr 1fr 1fr;
     gap: 24px;
+  }
+}
+@media (max-width: 640px) {
+  .portal-shell .search-box input,
+  .portal-shell .filter-row select {
+    font-size: 16px;
+    min-height: 44px;
   }
 }
 @media (max-width: 540px) {
@@ -1148,8 +1184,8 @@ html {
       background-color 160ms ease;
   }
   .portal-shell .portal-exam-card:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 10px 24px #17354b14;
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-sm);
   }
   .portal-shell .button:active {
     transform: translateY(1px);

@@ -1,6 +1,7 @@
 'use client';
 import { Hourglass } from 'lucide-react';
 import type { Attempt } from '@/lib/types';
+import { formatExamCode, MODE_LABELS } from '../../../../../../../../packages/exam-config/src/index.ts';
 import { formatTime } from '../../../../../../../../packages/exam-core/src/index.ts';
 export function VSATHeader({
   attempt,
@@ -20,11 +21,16 @@ export function VSATHeader({
       <div className="candidate-fields">
         <div>
           <strong>Ca thi:</strong>
-          <span>Luyện tập · {new Date(attempt.startedAt).toLocaleDateString('vi-VN')}</span>
+          <span>
+            {MODE_LABELS[attempt.mode] ?? 'Luyện tập'} ·{' '}
+            {new Date(attempt.startedAt).toLocaleDateString('vi-VN')}
+          </span>
         </div>
         <div>
           <strong>Tên bài thi:</strong>
-          <span>V-SAT · {attempt.exam.year}</span>
+          <span>
+            {formatExamCode(attempt.exam.typeCode)} · {attempt.exam.year}
+          </span>
         </div>
       </div>
       <div className="candidate-name">

@@ -9,11 +9,18 @@ import { VSATHeader } from './components/header';
 import { VSATFooter } from './components/footer';
 import { VSATQuestionCard } from './components/question-card';
 import { VSATReadingPassage } from './renderers/question-renderers';
+import { formatExamCode } from '../../../../../../../packages/exam-config/src/index.ts';
 import { progress } from '../../../../../../../packages/exam-core/src/index.ts';
 import './styles/tokens.css';
 import './styles/vsat.css';
-export function VSATExamRoom({ attemptId }: { attemptId: string }) {
-  const session = useExamSession(attemptId),
+export function VSATExamRoom({
+  attemptId,
+  examCode = 'VSAT',
+}: {
+  attemptId: string;
+  examCode?: 'VSAT' | 'VACT' | 'HSCA' | 'THPT';
+}) {
+  const session = useExamSession(attemptId, examCode),
     attempt = useExamStore((s) => s.attempt),
     answers = useExamStore((s) => s.answers),
     router = useRouter();
@@ -49,10 +56,10 @@ export function VSATExamRoom({ attemptId }: { attemptId: string }) {
   if (!session.ready || !attempt)
     return (
       <div className="room-loading">
-        <h1>Phòng thi V-SAT</h1>
+        <h1>Phòng thi {formatExamCode(examCode)}</h1>
         <p role={session.error ? 'alert' : 'status'}>{session.error || 'Đang tải bài...'}</p>
         <Link href="/login">Đăng nhập</Link>
-        <Link href="/vsat">Về V-SAT</Link>
+        <Link href={`/${examCode.toLowerCase()}`}>Về {formatExamCode(examCode)}</Link>
       </div>
     );
   const stats = progress(attempt.paper, answers);

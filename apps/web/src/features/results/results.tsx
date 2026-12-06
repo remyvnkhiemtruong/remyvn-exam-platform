@@ -131,10 +131,17 @@ export function Results({ attemptId }: { attemptId: string }) {
             {review ? 'Ẩn đáp án' : 'Xem đáp án và lời giải'}
           </button>
         )}
-        <Link className="button button-primary" href={`/vsat/exams/${r.exam.id}`}>
+        <Link
+          className="button button-primary"
+          href={
+            r.exam.typeCode && r.exam.typeCode !== 'VSAT'
+              ? `/exams/${r.exam.id}`
+              : `/vsat/exams/${r.exam.id}`
+          }
+        >
           Làm lại
         </Link>
-        <Link className="text-link" href="/vsat/exams">
+        <Link className="text-link" href={`/exams?type=${r.exam.typeCode ?? 'VSAT'}`}>
           Về kho đề
         </Link>
       </div>
