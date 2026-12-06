@@ -9,8 +9,19 @@ export function publicUser(u: {
   username: string;
   fullName: string;
   roles: string[];
+  examAccess?: boolean;
+  grade?: number | null;
+  className?: string | null;
 }): User {
-  return { id: u.id, username: u.username, fullName: u.fullName, roles: u.roles };
+  return {
+    id: u.id,
+    username: u.username,
+    fullName: u.fullName,
+    roles: u.roles,
+    examAccess: u.examAccess ?? false,
+    grade: u.grade ?? null,
+    className: u.className ?? null,
+  };
 }
 @Injectable()
 export class AuthService {

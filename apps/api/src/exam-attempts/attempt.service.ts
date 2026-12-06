@@ -209,6 +209,41 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     }
   }
   async start(examId: string, userId: string, mode: Mode, key: string) {
+    const actor = await this.db.user.findUnique({
+      where: { id: userId },
+      select: { id: true, active: true, roles: true, examAccess: true, grade: true, className: true },
+    });
+    if (!actor || !actor.active) {
+      throw new ForbiddenException('Tài khoản không hợp lệ hoặc đã bị khóa.');
+    }
+    const isStaff = actor.roles.includes('ADMIN') || actor.roles.includes('TEACHER');
+    if (!isStaff) {
+      if (!actor.examAccess) {
+        throw new ForbiddenException(
+          'Tài khoản của bạn chưa được cấp quyền truy cập đề thi. Vui lòng liên hệ giáo viên hoặc quản trị viên để mở quyền.',
+        );
+      }
+      const examAccessInfo = await this.db.exam.findUnique({
+        where: { id: examId },
+        select: {
+          accessMode: true,
+          accessGrants: { select: { userId: true, className: true, grade: true } },
+        },
+      });
+      if (examAccessInfo?.accessMode === 'RESTRICTED') {
+        const permitted = examAccessInfo.accessGrants.some(
+          (g) =>
+            (g.userId && g.userId === actor.id) ||
+            (g.className && actor.className && g.className.toUpperCase() === actor.className.toUpperCase()) ||
+            (g.grade !== null && actor.grade !== null && g.grade === actor.grade),
+        );
+        if (!permitted) {
+          throw new ForbiddenException(
+            'Đề thi này chỉ mở cho danh sách khối, lớp hoặc học sinh được phân quyền.',
+          );
+        }
+      }
+    }
     const existing = await this.db.examAttempt.findUnique({
       where: { userId_startKey: { userId, startKey: key } },
       include: { version: { select: { examId: true } } },

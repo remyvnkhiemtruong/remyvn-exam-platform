@@ -12,11 +12,17 @@ model User {
   passwordHash String
   roles String[] @default(["STUDENT"])
   active Boolean @default(true)
+  grade Int?
+  className String?
+  examAccess Boolean @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   sessions Session[]
   attempts ExamAttempt[]
   logs AuditLog[]
+  questionBank QuestionBankItem[]
+  examGrants ExamAccessGrant[]
+  @@index([grade,className,examAccess])
 }
 model Session {
   id String @id @default(uuid())
@@ -36,6 +42,7 @@ model ExamType {
   manifest Json
   subjects Subject[]
   exams Exam[]
+  questionBank QuestionBankItem[]
 }
 model Subject {
   slug String @id
@@ -44,6 +51,7 @@ model Subject {
   type ExamType @relation(fields:[typeCode],references:[code])
   config Json
   exams Exam[]
+  questionBank QuestionBankItem[]
 }
 model Exam {
   id String @id @default(uuid())
@@ -56,11 +64,13 @@ model Exam {
   kind String
   difficulty String
   published Boolean @default(false)
+  accessMode String @default("OPEN_TO_ALLOWED")
   reviewPolicy String @default("AFTER_SUBMISSION")
   releaseAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   versions ExamVersion[]
+  accessGrants ExamAccessGrant[]
   @@index([published,typeCode,subjectSlug,year])
   @@index([updatedAt])
 }
@@ -132,4 +142,42 @@ model AuditLog {
   createdAt DateTime @default(now())
   @@index([userId,createdAt])
   @@index([resourceId])
+}
+model QuestionBankItem {
+  id String @id @default(uuid())
+  typeCode String
+  type ExamType @relation(fields:[typeCode],references:[code])
+  subjectSlug String
+  subject Subject @relation(fields:[subjectSlug],references:[slug])
+  kind String
+  difficulty String @default("MEDIUM")
+  topic String @default("")
+  tags String[] @default([])
+  prompt Json
+  statements Json?
+  options Json?
+  items Json?
+  input Json?
+  maxPoints Float @default(6)
+  solution Json
+  active Boolean @default(true)
+  createdById String?
+  createdBy User? @relation(fields:[createdById],references:[id],onDelete:SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([active,typeCode,subjectSlug,kind,difficulty])
+  @@index([createdAt])
+}
+model ExamAccessGrant {
+  id String @id @default(uuid())
+  examId String
+  exam Exam @relation(fields:[examId],references:[id],onDelete:Cascade)
+  userId String?
+  user User? @relation(fields:[userId],references:[id],onDelete:Cascade)
+  className String?
+  grade Int?
+  createdAt DateTime @default(now())
+  @@index([examId,userId])
+  @@index([examId,className])
+  @@index([examId,grade])
 }

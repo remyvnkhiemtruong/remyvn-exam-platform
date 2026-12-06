@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
@@ -12,7 +13,8 @@ export async function createApp() {
     (!process.env.WEB_ORIGIN?.startsWith('https://') || !process.env.DATABASE_URL)
   )
     throw new Error('Production requires HTTPS WEB_ORIGIN and DATABASE_URL.');
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.useBodyParser('json', { limit: '5mb' });
   app.setGlobalPrefix('api/v1');
   app.use(
     helmet({ contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false }),
@@ -22,7 +24,7 @@ export async function createApp() {
   app.enableCors({
     origin,
     credentials: true,
-    methods: ['GET', 'POST', 'PATCH'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
   });
   app.use((req: Request, res: Response, next: NextFunction) => {

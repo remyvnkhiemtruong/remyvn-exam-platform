@@ -128,6 +128,9 @@ export interface User {
   username: string;
   fullName: string;
   roles: string[];
+  examAccess?: boolean;
+  grade?: number | null;
+  className?: string | null;
 }
 export interface Attempt {
   phase?: SectionPhase;

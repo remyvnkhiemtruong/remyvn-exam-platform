@@ -27,7 +27,10 @@ export default function Student() {
     <div className="container section student-dashboard">
       <div className="dashboard-heading">
         <div>
-          <p className="eyebrow">KHÔNG GIAN HỌC TẬP</p>
+          <p className="eyebrow">
+            KHÔNG GIAN HỌC TẬP
+            {user.data?.className ? ` · LỚP ${user.data.className}` : ''}
+          </p>
           <h1>{user.data?.fullName ?? 'Bài làm của tôi'}</h1>
         </div>
         <Link className="button button-secondary" href="/exams">
@@ -42,6 +45,18 @@ export default function Student() {
         </Link>
       ) : (
         <>
+          {user.data.roles.includes('STUDENT') &&
+            !user.data.roles.includes('ADMIN') &&
+            !user.data.roles.includes('TEACHER') &&
+            user.data.examAccess === false && (
+              <div role="status" className="empty" style={{ marginBottom: 20, textAlign: 'left' }}>
+                <h3>Tài khoản chưa được cấp quyền làm đề thi</h3>
+                <p>
+                  Bạn đã đăng nhập thành công, nhưng tài khoản hiện chưa có quyền mở phòng thi. Vui
+                  lòng liên hệ giáo viên hoặc quản trị viên để được cấp quyền truy cập đề.
+                </p>
+              </div>
+            )}
           <p>20 bài làm gần nhất của bạn.</p>
           {attempts.data && (
             <div className="dashboard-summary">

@@ -71,6 +71,8 @@ GRANT CONNECT ON DATABASE exam TO exam_app;
 GRANT USAGE ON SCHEMA public TO exam_app;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO exam_app;
 GRANT DELETE ON TABLE "Session" TO exam_app;
+GRANT DELETE ON TABLE "QuestionBankItem" TO exam_app;
+GRANT DELETE ON TABLE "ExamAccessGrant" TO exam_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO exam_app;
 SQL
 compose run --rm --no-deps provision

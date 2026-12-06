@@ -10,15 +10,26 @@ import { CatalogController } from './exam-catalog/catalog.controller.ts';
 import { AttemptService } from './exam-attempts/attempt.service.ts';
 import { AttemptController } from './exam-attempts/attempt.controller.ts';
 import { HealthController } from './health/health.controller.ts';
+import { AdminGuard } from './admin/admin.guard.ts';
+import { AdminService } from './admin/admin.service.ts';
+import { AdminController } from './admin/admin.controller.ts';
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 240 }])],
-  controllers: [AuthController, CatalogController, AttemptController, HealthController],
+  controllers: [
+    AuthController,
+    CatalogController,
+    AttemptController,
+    HealthController,
+    AdminController,
+  ],
   providers: [
     DbService,
     AuthService,
     AuthGuard,
+    AdminGuard,
     CatalogService,
     AttemptService,
+    AdminService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })

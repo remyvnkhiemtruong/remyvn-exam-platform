@@ -1,33 +1,45 @@
 .portal-shell {
-  --background: #fff;
-  --surface: #f5f7fb;
+  --background: #f8fafc;
+  --surface: #ffffff;
+  --surface-muted: #f1f5f9;
   --text: #0f172a;
-  --muted: #475569;
-  --border: #dce3ec;
-  --primary: #183d74;
-  --primary-hover: #142f5a;
-  --soft-blue: #edf2f9;
-  --radius: 6px;
-  --portal-success: #176238;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --primary: #1e3a5f;
+  --primary-hover: #162d4a;
+  --soft-blue: #eff6ff;
+  --radius: 10px;
+  --radius-card: 16px;
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 4px 16px rgba(30, 58, 95, 0.07);
+  --portal-success: #047857;
   --portal-error: #b91c1c;
-  --portal-focus: #1d5ed2;
+  --portal-focus: #1e3a5f;
   color: var(--text);
   background: var(--background);
   font:
-    15px/1.7 'Be Vietnam Pro',
-    Arial,
+    14.5px/1.65 'Be Vietnam Pro',
+    Inter,
+    system-ui,
+    -apple-system,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 :root[data-theme='dark'] .portal-shell {
-  --background: #101b28;
-  --surface: #172536;
-  --text: #e5edf5;
-  --muted: #bdc9d8;
-  --border: #3e5166;
-  --primary: #a8d2ff;
-  --primary-hover: #c8e3ff;
-  --soft-blue: #1b3148;
-  --portal-success: #9ee4b9;
-  --portal-focus: #9dcdff;
+  --background: #020617;
+  --surface: #0f172a;
+  --surface-muted: #1e293b;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --border: #1e293b;
+  --primary: #38bdf8;
+  --primary-hover: #7dd3fc;
+  --soft-blue: rgba(56, 189, 248, 0.12);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 6px 20px rgba(0, 0, 0, 0.4);
+  --portal-success: #34d399;
+  --portal-error: #f87171;
+  --portal-focus: #38bdf8;
   color-scheme: dark;
 }

@@ -131,6 +131,15 @@ export function SiteShell({ children }: { children: ReactNode }) {
                 </Link>
               ),
             )}
+            {(user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER')) && (
+              <Link
+                href="/admin"
+                onClick={() => setMenu(false)}
+                aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
+              >
+                Quản trị
+              </Link>
+            )}
           </nav>
           <div className="header-actions">
             <button

@@ -1,0 +1,2354 @@
+'use client';
+import Link from 'next/link';
+import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BarChart3,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Database,
+  FileUp,
+  KeyRound,
+  Menu,
+  Plus,
+  RefreshCw,
+  Shuffle,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { useUser } from '@/components/providers';
+import { api } from '@/lib/api';
+import { Failure } from '@/components/common';
+import type { QuestionKind, Subject } from '../../../../../packages/types/src/index';
+import './admin.css';
+
+type AdminTab = 'overview' | 'exams' | 'import' | 'bank' | 'generator' | 'users';
+
+const KIND_LABELS: Record<QuestionKind, string> = {
+  TRUE_FALSE: 'Đúng / Sai (4 ý)',
+  SINGLE_CHOICE: 'Trắc nghiệm 4 lựa chọn',
+  MATCHING: 'Ghép cặp',
+  SHORT_ANSWER: 'Trả lời ngắn',
+  ESSAY: 'Tự luận',
+};
+
+const KIND_POINTS: Record<QuestionKind, number> = {
+  TRUE_FALSE: 6,
+  SINGLE_CHOICE: 6,
+  MATCHING: 6,
+  SHORT_ANSWER: 6,
+  ESSAY: 30,
+};
+
+const ALL_KINDS: QuestionKind[] = [
+  'TRUE_FALSE',
+  'SINGLE_CHOICE',
+  'MATCHING',
+  'SHORT_ANSWER',
+  'ESSAY',
+];
+
+const SAMPLE_IMPORT_JSON = JSON.stringify(
+  {
+    title: 'Đề luyện tập V-SAT mẫu nhập từ Admin',
+    typeCode: 'VSAT',
+    subjectSlug: 'toan',
+    year: 2026,
+    kind: 'PRACTICE',
+    difficulty: 'MEDIUM',
+    minutes: 90,
+    published: true,
+    alsoSaveToBank: true,
+    source: 'Biên soạn nội bộ',
+    description: 'Đề mẫu gồm 4 dạng câu hỏi trắc nghiệm V-SAT.',
+    questions: [
+      {
+        kind: 'TRUE_FALSE',
+        section: 1,
+        maxPoints: 6,
+        prompt: { text: 'Xét hàm số y = x^2 - 4x + 3. Khẳng định nào sau đây đúng hay sai?' },
+        statements: [
+          { text: 'a) Đỉnh của parabol là I(2; -1).' },
+          { text: 'b) Hàm số đồng biến trên khoảng (-∞; 2).' },
+          { text: 'c) Đồ thị cắt trục hoành tại hai điểm x = 1 và x = 3.' },
+          { text: 'd) Giá trị nhỏ nhất của hàm số bằng -1.' },
+        ],
+        solution: {
+          value: [true, false, true, true],
+          explanation: 'y = (x - 2)^2 - 1 có đỉnh I(2; -1), nghịch biến trên (-∞; 2), cắt Ox tại 1 và 3.',
+        },
+      },
+      {
+        kind: 'SINGLE_CHOICE',
+        section: 2,
+        maxPoints: 6,
+        prompt: { text: 'Đạo hàm của hàm số y = x^3 + 2x tại x = 1 bằng bao nhiêu?' },
+        options: [
+          { id: 'A', content: { text: '3' } },
+          { id: 'B', content: { text: '5' } },
+          { id: 'C', content: { text: '6' } },
+          { id: 'D', content: { text: '4' } },
+        ],
+        solution: {
+          value: 'B',
+          explanation: "y' = 3x^2 + 2 nên y'(1) = 3(1) + 2 = 5.",
+        },
+      },
+      {
+        kind: 'MATCHING',
+        section: 3,
+        maxPoints: 6,
+        prompt: { text: 'Ghép mỗi biểu thức ở cột trái với giá trị tương ứng ở cột phải.' },
+        items: [
+          { text: '1. log2(8)' },
+          { text: '2. log3(9)' },
+          { text: '3. log10(10000)' },
+          { text: '4. log5(1)' },
+        ],
+        options: [
+          { id: 'A', content: { text: '0' } },
+          { id: 'B', content: { text: '2' } },
+          { id: 'C', content: { text: '3' } },
+          { id: 'D', content: { text: '4' } },
+        ],
+        solution: {
+          value: ['C', 'B', 'D', 'A'],
+          explanation: 'log2(8)=3, log3(9)=2, log10(10000)=4, log5(1)=0.',
+        },
+      },
+      {
+        kind: 'SHORT_ANSWER',
+        section: 4,
+        maxPoints: 6,
+        prompt: { text: 'Tìm nghiệm dương của phương trình x^2 - 5x + 6 = 0 lớn hơn 2.' },
+        input: { kind: 'NUMBER', maxLength: 20 },
+        solution: {
+          value: '3',
+          normalization: 'NUMBER',
+          explanation: 'Phương trình có hai nghiệm x = 2 và x = 3; nghiệm lớn hơn 2 là 3.',
+        },
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+type OverviewResponse = {
+  stats: {
+    totalUsers: number;
+    activeUsers: number;
+    allowedUsers: number;
+    totalExams: number;
+    publishedExams: number;
+    draftExams: number;
+    totalAttempts: number;
+    inProgressAttempts: number;
+    totalQuestions: number;
+  };
+  questionsByKind: { kind: string; count: number }[];
+  questionsBySubject: { subjectSlug: string; count: number }[];
+  recentLogs: {
+    id: string;
+    event: string;
+    resourceId: string | null;
+    createdAt: string;
+    actor: string;
+  }[];
+};
+
+type AdminExamRow = {
+  id: string;
+  typeCode: string;
+  subjectSlug: string;
+  subjectName: string;
+  title: string;
+  year: number;
+  kind: string;
+  difficulty: string;
+  published: boolean;
+  accessMode: 'OPEN_TO_ALLOWED' | 'RESTRICTED';
+  grantCount: number;
+  minutes: number;
+  maxPoints: number;
+  questionCount: number;
+  attemptCount: number;
+  updatedAt: string;
+};
+
+type AdminQuestionRow = {
+  id: string;
+  typeCode: string;
+  subjectSlug: string;
+  subjectName: string;
+  kind: QuestionKind;
+  difficulty: string;
+  topic: string;
+  prompt: { text: string };
+  maxPoints: number;
+  createdAt: string;
+};
+
+type AdminUserRow = {
+  id: string;
+  username: string;
+  fullName: string;
+  roles: string[];
+  active: boolean;
+  grade: number | null;
+  className: string | null;
+  examAccess: boolean;
+  createdAt: string;
+  attemptCount: number;
+};
+
+type UsersResponse = {
+  items: AdminUserRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: {
+    totalStudents: number;
+    allowedStudents: number;
+    grades: { grade: number; total: number; allowed: number }[];
+    classes: { className: string; grade: number | null; total: number; allowed: number }[];
+  };
+};
+
+type ExamAccessConfig = {
+  examId: string;
+  title: string;
+  accessMode: 'OPEN_TO_ALLOWED' | 'RESTRICTED';
+  grades: number[];
+  classNames: string[];
+  users: { id: string; username: string; fullName: string; className: string | null }[];
+};
+
+type AdminAttemptRow = {
+  id: string;
+  username: string;
+  fullName: string;
+  examTitle: string;
+  typeCode: string;
+  mode: string;
+  status: string;
+  startedAt: string;
+  autoPoints: number | null;
+  maxPoints: number;
+};
+
+export function AdminDashboard() {
+  const user = useUser();
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const isAdmin =
+    Boolean(user.data?.roles?.includes('ADMIN')) || Boolean(user.data?.roles?.includes('TEACHER'));
+
+  const subjectsQuery = useQuery({
+    queryKey: ['vsat-subjects'],
+    queryFn: () => api<Subject[]>('/exam-types/VSAT/subjects'),
+    enabled: isAdmin,
+  });
+
+  const overviewQuery = useQuery({
+    queryKey: ['admin-overview'],
+    queryFn: () => api<OverviewResponse>('/admin/overview'),
+    enabled: isAdmin,
+  });
+
+  // Exams
+  const [examSearch, setExamSearch] = useState('');
+  const [examSubject, setExamSubject] = useState('');
+  const examsQuery = useQuery({
+    queryKey: ['admin-exams', examSearch, examSubject],
+    queryFn: () => {
+      const sp = new URLSearchParams();
+      if (examSearch.trim()) sp.set('q', examSearch.trim());
+      if (examSubject) sp.set('subject', examSubject);
+      return api<{ items: AdminExamRow[] }>(`/admin/exams?${sp.toString()}`);
+    },
+    enabled: isAdmin && tab === 'exams',
+  });
+
+  const attemptsQuery = useQuery({
+    queryKey: ['admin-attempts'],
+    queryFn: () => api<{ items: AdminAttemptRow[] }>('/admin/attempts?limit=30'),
+    enabled: isAdmin && tab === 'exams',
+  });
+
+  // Question bank
+  const [bankSubject, setBankSubject] = useState('toan');
+  const [bankKind, setBankKind] = useState('');
+  const [bankDifficulty, setBankDifficulty] = useState('');
+  const [bankSearch, setBankSearch] = useState('');
+  const [bankPage, setBankPage] = useState(1);
+  const bankQuery = useQuery({
+    queryKey: ['admin-questions', bankSubject, bankKind, bankDifficulty, bankSearch, bankPage],
+    queryFn: () => {
+      const sp = new URLSearchParams({ page: String(bankPage), pageSize: '20' });
+      if (bankSubject) sp.set('subject', bankSubject);
+      if (bankKind) sp.set('kind', bankKind);
+      if (bankDifficulty) sp.set('difficulty', bankDifficulty);
+      if (bankSearch.trim()) sp.set('q', bankSearch.trim());
+      return api<{
+        items: AdminQuestionRow[];
+        total: number;
+        availability: Record<string, number>;
+      }>(`/admin/questions?${sp.toString()}`);
+    },
+    enabled: isAdmin && tab === 'bank',
+  });
+
+  // Users & student access control
+  const [userSearch, setUserSearch] = useState('');
+  const [userGrade, setUserGrade] = useState('');
+  const [userClass, setUserClass] = useState('');
+  const [userAccessFilter, setUserAccessFilter] = useState('');
+  const [userPage, setUserPage] = useState(1);
+  const [resetUserId, setResetUserId] = useState<string | null>(null);
+  const [resetPasswordVal, setResetPasswordVal] = useState('');
+  const usersQuery = useQuery({
+    queryKey: ['admin-users', userSearch, userGrade, userClass, userAccessFilter, userPage],
+    queryFn: () => {
+      const sp = new URLSearchParams({ page: String(userPage), pageSize: '25' });
+      if (userSearch.trim()) sp.set('q', userSearch.trim());
+      if (userGrade) sp.set('grade', userGrade);
+      if (userClass) sp.set('className', userClass);
+      if (userAccessFilter) sp.set('examAccess', userAccessFilter);
+      return api<UsersResponse>(`/admin/users?${sp.toString()}`);
+    },
+    enabled: isAdmin && (tab === 'users' || tab === 'exams'),
+  });
+
+  // Per-exam access editor
+  const [accessExamId, setAccessExamId] = useState<string | null>(null);
+  const [accessModeDraft, setAccessModeDraft] = useState<'OPEN_TO_ALLOWED' | 'RESTRICTED'>('OPEN_TO_ALLOWED');
+  const [accessGradesDraft, setAccessGradesDraft] = useState<number[]>([]);
+  const [accessClassesDraft, setAccessClassesDraft] = useState<string[]>([]);
+
+  // Import Exam
+  const [importJson, setImportJson] = useState('');
+  const [importSaveBank, setImportSaveBank] = useState(true);
+
+  const importPreview = useMemo(() => {
+    if (!importJson.trim()) return null;
+    try {
+      const parsed = JSON.parse(importJson) as {
+        title?: string;
+        subjectSlug?: string;
+        minutes?: number;
+        questions?: { kind?: string }[];
+        paper?: { questions?: { kind?: string }[] };
+      };
+      const qs = parsed.questions ?? parsed.paper?.questions ?? [];
+      const counts: Record<string, number> = {};
+      for (const q of qs) {
+        const k = q.kind ?? 'UNKNOWN';
+        counts[k] = (counts[k] ?? 0) + 1;
+      }
+      return {
+        valid: true as const,
+        title: parsed.title ?? '(Chưa có tên đề)',
+        subjectSlug: parsed.subjectSlug ?? '(Chưa chọn môn)',
+        minutes: parsed.minutes ?? 90,
+        count: qs.length,
+        counts,
+      };
+    } catch {
+      return { valid: false as const };
+    }
+  }, [importJson]);
+
+  // Add single question
+  const [newQKind, setNewQKind] = useState<QuestionKind>('SINGLE_CHOICE');
+  const [newQSubject, setNewQSubject] = useState('toan');
+  const [newQDifficulty, setNewQDifficulty] = useState<'BASIC' | 'MEDIUM' | 'ADVANCED'>('MEDIUM');
+  const [newQTopic, setNewQTopic] = useState('');
+  const [newQPrompt, setNewQPrompt] = useState('');
+  const [newQPoints, setNewQPoints] = useState(6);
+  const [newQExplanation, setNewQExplanation] = useState('');
+  const [newQOptions, setNewQOptions] = useState(['', '', '', '']);
+  const [newQCorrectOpt, setNewQCorrectOpt] = useState('A');
+  const [newQStatements, setNewQStatements] = useState(['', '', '', '']);
+  const [newQStmtAnswers, setNewQStmtAnswers] = useState([true, false, true, false]);
+  const [newQMatchItems, setNewQMatchItems] = useState(['', '', '', '']);
+  const [newQMatchAnswers, setNewQMatchAnswers] = useState(['A', 'B', 'C', 'D']);
+  const [newQShortAnswer, setNewQShortAnswer] = useState('');
+  const [newQShortType, setNewQShortType] = useState<'TEXT' | 'NUMBER'>('TEXT');
+  const [bulkQJson, setBulkQJson] = useState('');
+
+  // Random Exam Generator
+  const [genTitle, setGenTitle] = useState('Đề luyện tập sinh ngẫu nhiên');
+  const [genSubject, setGenSubject] = useState('toan');
+  const [genMinutes, setGenMinutes] = useState(90);
+  const [genDifficulty, setGenDifficulty] = useState<'BASIC' | 'MEDIUM' | 'ADVANCED'>('MEDIUM');
+  const [genPublished, setGenPublished] = useState(true);
+  const [genBlueprint, setGenBlueprint] = useState<
+    Record<
+      QuestionKind,
+      { count: number; difficulty: 'ALL' | 'BASIC' | 'MEDIUM' | 'ADVANCED'; topic: string }
+    >
+  >({
+    TRUE_FALSE: { count: 5, difficulty: 'ALL', topic: '' },
+    SINGLE_CHOICE: { count: 5, difficulty: 'ALL', topic: '' },
+    MATCHING: { count: 2, difficulty: 'ALL', topic: '' },
+    SHORT_ANSWER: { count: 3, difficulty: 'ALL', topic: '' },
+    ESSAY: { count: 0, difficulty: 'ALL', topic: '' },
+  });
+
+  const genAvailabilityQuery = useQuery({
+    queryKey: ['admin-gen-availability', genSubject],
+    queryFn: () =>
+      api<{ availability: Record<string, number> }>(
+        `/admin/questions?subject=${encodeURIComponent(genSubject)}&pageSize=1`,
+      ),
+    enabled: isAdmin && tab === 'generator',
+  });
+
+  // Create user
+  const [newUsername, setNewUsername] = useState('');
+  const [newFullName, setNewFullName] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newRole, setNewRole] = useState<'STUDENT' | 'TEACHER' | 'ADMIN'>('STUDENT');
+
+  function showMsg(kind: 'success' | 'error', text: string) {
+    setNotice({ kind, text });
+  }
+
+  function refreshAll() {
+    void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-exams'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-questions'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-gen-availability'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+  }
+
+  async function handleSyncFromExams() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api<{ added: number; skipped: number }>('/admin/questions/sync-from-exams', {
+        method: 'POST',
+        body: '{}',
+      });
+      showMsg(
+        'success',
+        `Đã đồng bộ ${res.added} câu hỏi mới vào Ngân hàng câu hỏi (bỏ qua ${res.skipped} câu đã có).`,
+      );
+      refreshAll();
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Đồng bộ thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTogglePublish(exam: AdminExamRow) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/exams/${exam.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ published: !exam.published }),
+      });
+      showMsg('success', `Đã ${!exam.published ? 'xuất bản' : 'ẩn'} đề "${exam.title}".`);
+      refreshAll();
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Cập nhật thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleJsonFileUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setImportJson(String(reader.result ?? ''));
+    reader.readAsText(file, 'utf-8');
+  }
+
+  async function handleImportExam(e: FormEvent) {
+    e.preventDefault();
+    setNotice(null);
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(importJson) as Record<string, unknown>;
+    } catch {
+      showMsg('error', 'JSON không hợp lệ. Vui lòng kiểm tra cú pháp hoặc dùng mẫu JSON chuẩn.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{
+        id: string;
+        title: string;
+        questionCount: number;
+        savedToBank: number;
+      }>('/admin/exams/import', {
+        method: 'POST',
+        body: JSON.stringify({ ...parsed, alsoSaveToBank: importSaveBank }),
+      });
+      showMsg(
+        'success',
+        `Đã nhập đề "${res.title}" (${res.questionCount} câu, lưu ${res.savedToBank} câu vào Ngân hàng).`,
+      );
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Nhập đề thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateQuestion(e: FormEvent) {
+    e.preventDefault();
+    setNotice(null);
+    setBusy(true);
+    try {
+      const optionIds = ['A', 'B', 'C', 'D'];
+      const payload: Record<string, unknown> = {
+        typeCode: 'VSAT',
+        subjectSlug: newQSubject,
+        kind: newQKind,
+        difficulty: newQDifficulty,
+        topic: newQTopic.trim(),
+        prompt: { text: newQPrompt.trim() },
+        maxPoints: Number(newQPoints) || 6,
+      };
+
+      if (newQKind === 'SINGLE_CHOICE') {
+        payload.options = newQOptions.map((txt, i) => ({
+          id: optionIds[i]!,
+          content: { text: txt.trim() || `Phương án ${optionIds[i]}` },
+        }));
+        payload.solution = { value: newQCorrectOpt, explanation: newQExplanation.trim() };
+      } else if (newQKind === 'TRUE_FALSE') {
+        payload.statements = newQStatements.map((txt, i) => ({
+          text: txt.trim() || `Mệnh đề ${i + 1}`,
+        }));
+        payload.solution = { value: newQStmtAnswers, explanation: newQExplanation.trim() };
+      } else if (newQKind === 'MATCHING') {
+        payload.items = newQMatchItems.map((txt, i) => ({ text: txt.trim() || `Mục ${i + 1}` }));
+        payload.options = newQOptions.map((txt, i) => ({
+          id: optionIds[i]!,
+          content: { text: txt.trim() || `Phương án ${optionIds[i]}` },
+        }));
+        payload.solution = { value: newQMatchAnswers, explanation: newQExplanation.trim() };
+      } else if (newQKind === 'SHORT_ANSWER') {
+        payload.input = { kind: newQShortType, maxLength: 50 };
+        payload.solution = {
+          value: newQShortAnswer.trim(),
+          normalization: newQShortType,
+          explanation: newQExplanation.trim(),
+        };
+      } else {
+        payload.solution = {
+          value: newQShortAnswer.trim() || 'Chấm tự luận theo hướng dẫn.',
+          explanation: newQExplanation.trim(),
+        };
+      }
+
+      await api('/admin/questions', { method: 'POST', body: JSON.stringify(payload) });
+      showMsg('success', 'Đã lưu câu hỏi mới vào Ngân hàng.');
+      setNewQPrompt('');
+      setNewQExplanation('');
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Không thể thêm câu hỏi.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBulkImportQuestions() {
+    setNotice(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bulkQJson);
+    } catch {
+      showMsg('error', 'JSON ngân hàng câu hỏi không hợp lệ.');
+      return;
+    }
+    const items = Array.isArray(parsed) ? parsed : (parsed as { items?: unknown[] })?.items;
+    if (!Array.isArray(items) || !items.length) {
+      showMsg('error', 'Cần nhập mảng JSON các câu hỏi hoặc object { "items": [...] }.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{ imported: number }>('/admin/questions/bulk-import', {
+        method: 'POST',
+        body: JSON.stringify({ items }),
+      });
+      showMsg('success', `Đã nhập hàng loạt ${res.imported} câu hỏi vào Ngân hàng.`);
+      setBulkQJson('');
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Nhập hàng loạt thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteQuestion(id: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/questions/${id}`, { method: 'DELETE' });
+      showMsg('success', 'Đã xóa câu hỏi khỏi Ngân hàng.');
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Không thể xóa câu hỏi.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function applyAvailablePreset() {
+    const avail = genAvailabilityQuery.data?.availability ?? {};
+    setGenBlueprint({
+      TRUE_FALSE: { count: Math.min(9, avail.TRUE_FALSE ?? 0), difficulty: 'ALL', topic: '' },
+      SINGLE_CHOICE: { count: Math.min(6, avail.SINGLE_CHOICE ?? 0), difficulty: 'ALL', topic: '' },
+      MATCHING: { count: Math.min(4, avail.MATCHING ?? 0), difficulty: 'ALL', topic: '' },
+      SHORT_ANSWER: { count: Math.min(6, avail.SHORT_ANSWER ?? 0), difficulty: 'ALL', topic: '' },
+      ESSAY: { count: Math.min(1, avail.ESSAY ?? 0), difficulty: 'ALL', topic: '' },
+    });
+  }
+
+  async function handleGenerateExam(e: FormEvent) {
+    e.preventDefault();
+    setNotice(null);
+    const blueprint = ALL_KINDS.map((kind) => ({
+      kind,
+      count: Number(genBlueprint[kind].count) || 0,
+      difficulty: genBlueprint[kind].difficulty,
+      ...(genBlueprint[kind].topic.trim() ? { topic: genBlueprint[kind].topic.trim() } : {}),
+    })).filter((r) => r.count > 0);
+
+    if (!blueprint.length) {
+      showMsg('error', 'Vui lòng chọn ít nhất 1 dạng câu hỏi có số lượng lớn hơn 0.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{ id: string; title: string; questionCount: number; maxPoints: number }>(
+        '/admin/exams/generate',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            title: genTitle.trim(),
+            typeCode: 'VSAT',
+            subjectSlug: genSubject,
+            year: 2026,
+            difficulty: genDifficulty,
+            minutes: Number(genMinutes) || 90,
+            published: genPublished,
+            blueprint,
+          }),
+        },
+      );
+      showMsg(
+        'success',
+        `Đã sinh đề "${res.title}" (${res.questionCount} câu, ${res.maxPoints} điểm). Mở ngay tại /vsat/exams/${res.id}`,
+      );
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Sinh đề thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateUser(e: FormEvent) {
+    e.preventDefault();
+    setNotice(null);
+    setBusy(true);
+    try {
+      await api('/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: newUsername.trim(),
+          fullName: newFullName.trim(),
+          password: newPassword,
+          roles: [newRole],
+        }),
+      });
+      showMsg('success', `Đã tạo tài khoản "${newUsername.trim()}" (${newRole}).`);
+      setNewUsername('');
+      setNewFullName('');
+      setNewPassword('');
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Không thể tạo tài khoản.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleUserActive(u: AdminUserRow) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: !u.active }),
+      });
+      showMsg('success', `Đã ${!u.active ? 'mở khóa' : 'khóa'} tài khoản "${u.username}".`);
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Cập nhật thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleUserExamAccess(u: AdminUserRow) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ examAccess: !u.examAccess }),
+      });
+      showMsg(
+        'success',
+        `Đã ${!u.examAccess ? 'cấp quyền làm đề' : 'thu hồi quyền làm đề'} cho "${u.fullName}".`,
+      );
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Cập nhật quyền thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBulkAccess(payload: {
+    examAccess: boolean;
+    grade?: number;
+    className?: string;
+    allStudents?: boolean;
+  }) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api<{ affected: number; examAccess: boolean }>('/admin/users/bulk-access', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      showMsg(
+        'success',
+        `Đã ${res.examAccess ? 'mở quyền làm đề' : 'thu hồi quyền làm đề'} cho ${res.affected} học sinh.`,
+      );
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Cập nhật hàng loạt thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openExamAccessEditor(examId: string) {
+    if (accessExamId === examId) {
+      setAccessExamId(null);
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const cfg = await api<ExamAccessConfig>(`/admin/exams/${examId}/access`);
+      setAccessExamId(examId);
+      setAccessModeDraft(cfg.accessMode);
+      setAccessGradesDraft(cfg.grades);
+      setAccessClassesDraft(cfg.classNames);
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Không tải được cấu hình phân quyền đề.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveExamAccess() {
+    if (!accessExamId) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/exams/${accessExamId}/access`, {
+        method: 'POST',
+        body: JSON.stringify({
+          accessMode: accessModeDraft,
+          grades: accessModeDraft === 'RESTRICTED' ? accessGradesDraft : [],
+          classNames: accessModeDraft === 'RESTRICTED' ? accessClassesDraft : [],
+          userIds: [],
+        }),
+      });
+      showMsg('success', 'Đã lưu cấu hình phân quyền truy cập đề thi.');
+      setAccessExamId(null);
+      refreshAll();
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Không lưu được phân quyền đề.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetPassword(u: AdminUserRow) {
+    if (resetPasswordVal.length < 8) {
+      showMsg('error', 'Mật khẩu mới cần tối thiểu 8 ký tự.');
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ password: resetPasswordVal }),
+      });
+      showMsg('success', `Đã đặt lại mật khẩu cho "${u.username}".`);
+      setResetUserId(null);
+      setResetPasswordVal('');
+    } catch (err) {
+      showMsg('error', err instanceof Error ? err.message : 'Đặt lại mật khẩu thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (user.isPending) {
+    return (
+      <div className="container admin-shell">
+        <p>Đang kiểm tra phiên đăng nhập...</p>
+      </div>
+    );
+  }
+
+  if (!user.data) {
+    return (
+      <div className="container admin-shell">
+        <h1>Quản trị hệ thống</h1>
+        <p className="admin-lead">
+          Đăng nhập bằng tài khoản Quản trị viên hoặc Giáo viên để quản lý đề thi, ngân hàng câu
+          hỏi và tài khoản thí sinh.
+        </p>
+        <Link className="button button-primary" href="/login?next=/admin">
+          Đăng nhập
+        </Link>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="container admin-shell">
+        <Failure message="Tài khoản hiện tại không có quyền quản trị (cần vai trò ADMIN hoặc TEACHER)." />
+      </div>
+    );
+  }
+
+  const subjects = subjectsQuery.data ?? [];
+  const avail = genAvailabilityQuery.data?.availability ?? {};
+  const totalGenQuestions = ALL_KINDS.reduce((sum, k) => sum + (Number(genBlueprint[k].count) || 0), 0);
+  const totalGenPoints = ALL_KINDS.reduce(
+    (sum, k) => sum + (Number(genBlueprint[k].count) || 0) * KIND_POINTS[k],
+    0,
+  );
+  const hasShortage = ALL_KINDS.some(
+    (k) => (Number(genBlueprint[k].count) || 0) > (avail[k] ?? 0),
+  );
+  const bankTotalPages = Math.max(1, Math.ceil((bankQuery.data?.total ?? 0) / 20));
+
+  const TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
+    overview: {
+      title: 'Tổng quan hệ thống',
+      subtitle: 'Số liệu thực tế từ cơ sở dữ liệu nền tảng thi trực tuyến',
+    },
+    exams: {
+      title: 'Quản lý đề thi',
+      subtitle: 'Xuất bản, phân quyền theo khối/lớp và theo dõi lượt làm bài',
+    },
+    import: {
+      title: 'Nhập đề thi',
+      subtitle: 'Nhập đề thi JSON chuẩn 5 dạng V-SAT và tự động lưu vào Ngân hàng câu hỏi',
+    },
+    bank: {
+      title: 'Ngân hàng câu hỏi',
+      subtitle: 'Quản lý câu hỏi theo môn, dạng bài và độ khó để phục vụ sinh đề ngẫu nhiên',
+    },
+    generator: {
+      title: 'Sinh đề thi ngẫu nhiên',
+      subtitle: 'Thiết lập ma trận số câu theo từng dạng và tạo đề mới chỉ với một cú nhấp',
+    },
+    users: {
+      title: 'Học sinh & Phân quyền',
+      subtitle: 'Cấp hoặc thu hồi quyền truy cập đề theo Khối 10–12, theo 52 lớp hoặc từng học sinh',
+    },
+  };
+
+  const NAV_GROUPS: Array<{
+    label: string;
+    items: Array<{ id: AdminTab; label: string; icon: typeof BarChart3 }>;
+  }> = [
+    {
+      label: 'TỔNG QUAN',
+      items: [{ id: 'overview', label: 'Dashboard', icon: BarChart3 }],
+    },
+    {
+      label: 'KHO ĐỀ & CÂU HỎI',
+      items: [
+        { id: 'exams', label: 'Quản lý đề thi', icon: BookOpen },
+        { id: 'import', label: 'Nhập đề thi', icon: FileUp },
+        { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
+        { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
+      ],
+    },
+    {
+      label: 'HỌC SINH & PHÂN QUYỀN',
+      items: [{ id: 'users', label: 'Tài khoản & Cấp quyền', icon: Users }],
+    },
+  ];
+
+  return (
+    <div className="admin-layout">
+      <div
+        className={`admin-backdrop ${mobileDrawerOpen ? 'mobile-open' : ''}`}
+        onClick={() => setMobileDrawerOpen(false)}
+      />
+      <aside
+        className={`admin-sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${mobileDrawerOpen ? 'mobile-open' : ''}`}
+        aria-label="Điều hướng quản trị"
+      >
+        <div className="admin-sidebar-top">
+          {!sidebarCollapsed && <span className="admin-sidebar-brand">Quản trị Thi Online</span>}
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+            onClick={() => {
+              if (mobileDrawerOpen) setMobileDrawerOpen(false);
+              else setSidebarCollapsed((v) => !v);
+            }}
+          >
+            {mobileDrawerOpen ? (
+              <X size={18} />
+            ) : sidebarCollapsed ? (
+              <ChevronRight size={18} />
+            ) : (
+              <ChevronLeft size={18} />
+            )}
+          </button>
+        </div>
+        <nav className="admin-sidebar-nav" role="tablist" aria-label="Chức năng quản trị">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label}>
+              {!sidebarCollapsed && <div className="admin-nav-group-label">{group.label}</div>}
+              <div className="admin-nav-items">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      className="admin-nav-btn"
+                      aria-selected={tab === item.id}
+                      title={item.label}
+                      onClick={() => {
+                        setTab(item.id);
+                        setNotice(null);
+                        setMobileDrawerOpen(false);
+                      }}
+                    >
+                      <Icon size={18} />
+                      {!sidebarCollapsed && <span>{item.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+      </aside>
+
+      <div className="admin-mobile-bar">
+        <button
+          type="button"
+          className="button button-secondary button-small"
+          onClick={() => setMobileDrawerOpen(true)}
+        >
+          <Menu size={16} /> Menu quản trị
+        </button>
+        <strong>{TAB_TITLES[tab].title}</strong>
+      </div>
+
+      <div className="admin-main">
+        <header className="admin-header">
+          <div>
+            <h1>{TAB_TITLES[tab].title}</h1>
+            <p className="admin-header-sub">{TAB_TITLES[tab].subtitle}</p>
+          </div>
+          <div className="admin-actions-inline">
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              disabled={busy}
+              onClick={() => void handleSyncFromExams()}
+            >
+              <RefreshCw size={15} /> Đồng bộ câu hỏi
+            </button>
+            <Link className="button button-secondary button-small" href="/exams">
+              <BookOpen size={15} /> Kho đề
+            </Link>
+          </div>
+        </header>
+
+        {notice && (
+          <div
+            role={notice.kind === 'error' ? 'alert' : 'status'}
+            className={`admin-notice admin-notice-${notice.kind}`}
+          >
+            {notice.text}
+          </div>
+        )}
+
+      {/* TAB 1: OVERVIEW */}
+      {tab === 'overview' && (
+        <>
+          {overviewQuery.isPending ? (
+            <p>Đang tải thống kê...</p>
+          ) : overviewQuery.error ? (
+            <Failure message={overviewQuery.error.message} />
+          ) : overviewQuery.data ? (
+            <>
+              <section className="admin-grid-stats" aria-label="Thống kê tổng quan">
+                <div className="admin-stat-card">
+                  <div className="admin-stat-meta">
+                    <span className="admin-stat-label">Tổng đề thi</span>
+                    <strong>{overviewQuery.data.stats.totalExams.toLocaleString('vi-VN')}</strong>
+                    <span className="admin-stat-sub">
+                      {overviewQuery.data.stats.publishedExams} công khai ·{' '}
+                      {overviewQuery.data.stats.draftExams} nháp
+                    </span>
+                  </div>
+                  <div className="admin-stat-icon admin-icon-blue">
+                    <BookOpen size={20} />
+                  </div>
+                </div>
+                <div className="admin-stat-card">
+                  <div className="admin-stat-meta">
+                    <span className="admin-stat-label">Ngân hàng câu hỏi</span>
+                    <strong>{overviewQuery.data.stats.totalQuestions.toLocaleString('vi-VN')}</strong>
+                    <span className="admin-stat-sub">Sẵn sàng sinh đề ngẫu nhiên</span>
+                  </div>
+                  <div className="admin-stat-icon admin-icon-emerald">
+                    <Database size={20} />
+                  </div>
+                </div>
+                <div className="admin-stat-card">
+                  <div className="admin-stat-meta">
+                    <span className="admin-stat-label">Tài khoản học sinh</span>
+                    <strong>{overviewQuery.data.stats.totalUsers.toLocaleString('vi-VN')}</strong>
+                    <span className="admin-stat-sub">
+                      {overviewQuery.data.stats.allowedUsers.toLocaleString('vi-VN')} HS được cấp
+                      quyền đề
+                    </span>
+                  </div>
+                  <div className="admin-stat-icon admin-icon-indigo">
+                    <Users size={20} />
+                  </div>
+                </div>
+                <div className="admin-stat-card">
+                  <div className="admin-stat-meta">
+                    <span className="admin-stat-label">Lượt làm bài</span>
+                    <strong>{overviewQuery.data.stats.totalAttempts.toLocaleString('vi-VN')}</strong>
+                    <span className="admin-stat-sub">
+                      {overviewQuery.data.stats.inProgressAttempts} bài đang làm
+                    </span>
+                  </div>
+                  <div className="admin-stat-icon admin-icon-amber">
+                    <Clock3 size={20} />
+                  </div>
+                </div>
+              </section>
+
+              <div className="admin-overview-cols">
+                <section className="admin-panel">
+                  <h2>Phân bố Ngân hàng câu hỏi</h2>
+                  {overviewQuery.data.questionsByKind.length ? (
+                    <div className="admin-list-stack">
+                      {overviewQuery.data.questionsByKind.map((x) => (
+                        <div className="admin-list-row" key={x.kind}>
+                          <strong>{KIND_LABELS[x.kind as QuestionKind] ?? x.kind}</strong>
+                          <span className="admin-tag">{x.count} câu</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="admin-lead">
+                      Ngân hàng câu hỏi hiện chưa có dữ liệu. Bấm <strong>Đồng bộ câu hỏi</strong>{' '}
+                      ở góc trên để nạp tự động toàn bộ câu hỏi từ các đề thi hiện có.
+                    </p>
+                  )}
+                </section>
+
+                <section className="admin-panel">
+                  <h2>Nhật ký hoạt động gần đây</h2>
+                  <div className="admin-list-stack">
+                    {overviewQuery.data.recentLogs.slice(0, 8).map((l) => (
+                      <div className="admin-list-row" key={l.id}>
+                        <div>
+                          <strong>{l.actor}</strong>
+                          <span className="admin-subtext">
+                            {new Date(l.createdAt).toLocaleString('vi-VN')}
+                          </span>
+                        </div>
+                        <span className="admin-tag">{l.event}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            </>
+          ) : null}
+        </>
+      )}
+
+      {/* TAB 2: EXAMS & ATTEMPTS */}
+      {tab === 'exams' && (
+        <>
+          <section className="admin-panel">
+            <h2>Danh sách đề thi</h2>
+            <div className="admin-toolbar">
+              <input
+                className="admin-input"
+                placeholder="Tìm theo tên đề..."
+                value={examSearch}
+                onChange={(e) => setExamSearch(e.target.value)}
+              />
+              <select
+                className="admin-select"
+                value={examSubject}
+                onChange={(e) => setExamSubject(e.target.value)}
+              >
+                <option value="">Tất cả môn học</option>
+                {subjects.map((s) => (
+                  <option key={s.slug} value={s.slug}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Đề thi</th>
+                    <th>Kỳ thi / Môn</th>
+                    <th>Cấu trúc</th>
+                    <th>Lượt thi</th>
+                    <th>Trạng thái</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(examsQuery.data?.items ?? []).map((exam) => (
+                    <tr key={exam.id}>
+                      <td>
+                        <strong>{exam.title}</strong>
+                        <span className="admin-subtext">
+                          Năm {exam.year} · {exam.difficulty}
+                        </span>
+                      </td>
+                      <td>
+                        {exam.typeCode} / {exam.subjectName}
+                      </td>
+                      <td>
+                        {exam.questionCount} câu · {exam.minutes} phút · {exam.maxPoints}đ
+                      </td>
+                      <td>{exam.attemptCount}</td>
+                      <td>
+                        <div className="admin-actions-inline">
+                          <span
+                            className={`admin-tag ${exam.published ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                          >
+                            {exam.published ? 'Công khai' : 'Bản nháp'}
+                          </span>
+                          <span
+                            className={`admin-tag ${exam.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
+                          >
+                            {exam.accessMode === 'RESTRICTED'
+                              ? `Giới hạn (${exam.grantCount})`
+                              : 'HS được phép'}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="admin-actions-inline">
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void handleTogglePublish(exam)}
+                          >
+                            {exam.published ? 'Ẩn đề' : 'Xuất bản'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void openExamAccessEditor(exam.id)}
+                          >
+                            Phân quyền
+                          </button>
+                          {exam.typeCode === 'VSAT' && (
+                            <Link
+                              className="button button-secondary button-small"
+                              href={`/vsat/exams/${exam.id}`}
+                            >
+                              Mở đề
+                            </Link>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {accessExamId && (
+              <div className="admin-access-editor">
+                <h3>Phân quyền truy cập đề thi</h3>
+                <div className="admin-toolbar">
+                  <label className="admin-checkbox">
+                    <input
+                      type="radio"
+                      name="examAccessMode"
+                      checked={accessModeDraft === 'OPEN_TO_ALLOWED'}
+                      onChange={() => setAccessModeDraft('OPEN_TO_ALLOWED')}
+                    />
+                    Mở cho mọi học sinh đã được cấp quyền làm đề
+                  </label>
+                  <label className="admin-checkbox">
+                    <input
+                      type="radio"
+                      name="examAccessMode"
+                      checked={accessModeDraft === 'RESTRICTED'}
+                      onChange={() => setAccessModeDraft('RESTRICTED')}
+                    />
+                    Chỉ định riêng Khối / Lớp được làm đề này
+                  </label>
+                </div>
+                {accessModeDraft === 'RESTRICTED' && (
+                  <>
+                    <div className="admin-toolbar">
+                      <strong>Chọn Khối:</strong>
+                      {[10, 11, 12].map((g) => (
+                        <label className="admin-checkbox" key={g}>
+                          <input
+                            type="checkbox"
+                            checked={accessGradesDraft.includes(g)}
+                            onChange={(e) =>
+                              setAccessGradesDraft(
+                                e.target.checked
+                                  ? [...accessGradesDraft, g]
+                                  : accessGradesDraft.filter((x) => x !== g),
+                              )
+                            }
+                          />
+                          Khối {g}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="admin-field admin-field-block">
+                      <label>Chọn Lớp cụ thể ({accessClassesDraft.length} lớp đã chọn)</label>
+                      <div className="admin-class-grid">
+                        {(usersQuery.data?.summary.classes ?? []).map((c) => {
+                          const selected = accessClassesDraft.includes(c.className);
+                          return (
+                            <button
+                              key={c.className}
+                              type="button"
+                              className="admin-class-chip"
+                              aria-pressed={selected}
+                              onClick={() =>
+                                setAccessClassesDraft(
+                                  selected
+                                    ? accessClassesDraft.filter((x) => x !== c.className)
+                                    : [...accessClassesDraft, c.className],
+                                )
+                              }
+                            >
+                              {c.className}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+                <div className="admin-submit-row">
+                  <button
+                    type="button"
+                    className="button button-primary button-small"
+                    disabled={busy}
+                    onClick={() => void handleSaveExamAccess()}
+                  >
+                    Lưu phân quyền đề
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => setAccessExamId(null)}
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="admin-panel">
+            <h2>Lượt làm bài gần đây</h2>
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Thí sinh</th>
+                    <th>Đề thi</th>
+                    <th>Chế độ</th>
+                    <th>Trạng thái</th>
+                    <th>Điểm tự động</th>
+                    <th>Bắt đầu</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(attemptsQuery.data?.items ?? []).map((a) => (
+                    <tr key={a.id}>
+                      <td>
+                        {a.fullName}
+                        <span className="admin-subtext">{a.username}</span>
+                      </td>
+                      <td>{a.examTitle}</td>
+                      <td>{a.mode}</td>
+                      <td>
+                        <span className="admin-tag">{a.status}</span>
+                      </td>
+                      <td>
+                        {a.autoPoints !== null ? `${a.autoPoints} / ${a.maxPoints}` : '—'}
+                      </td>
+                      <td>{new Date(a.startedAt).toLocaleString('vi-VN')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
+
+      {/* TAB 3: IMPORT EXAM */}
+      {tab === 'import' && (
+        <section className="admin-panel">
+          <h2>Nhập đề thi mới (JSON)</h2>
+          <p className="admin-lead">
+            Hỗ trợ đủ 5 dạng câu hỏi: <code>TRUE_FALSE</code>, <code>SINGLE_CHOICE</code>,{' '}
+            <code>MATCHING</code>, <code>SHORT_ANSWER</code>, <code>ESSAY</code>. Hệ thống kiểm
+            tra cấu trúc và đáp án trước khi ghi vào cơ sở dữ liệu.
+          </p>
+          <div className="admin-toolbar">
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={() => setImportJson(SAMPLE_IMPORT_JSON)}
+            >
+              Điền mẫu JSON chuẩn V-SAT
+            </button>
+            <label className="button button-secondary button-small admin-file-label">
+              <FileUp size={15} /> Chọn file .json
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="admin-file-input"
+                onChange={handleJsonFileUpload}
+              />
+            </label>
+            <label className="admin-checkbox">
+              <input
+                type="checkbox"
+                checked={importSaveBank}
+                onChange={(e) => setImportSaveBank(e.target.checked)}
+              />
+              Lưu kèm câu hỏi vào Ngân hàng câu hỏi
+            </label>
+          </div>
+          <form onSubmit={(e) => void handleImportExam(e)}>
+            <textarea
+              className="admin-textarea admin-textarea-lg"
+              placeholder="Dán nội dung JSON đề thi vào đây hoặc bấm 'Điền mẫu JSON chuẩn V-SAT'..."
+              value={importJson}
+              onChange={(e) => setImportJson(e.target.value)}
+            />
+            {importPreview && (
+              <div className="admin-preview-box">
+                {importPreview.valid ? (
+                  <>
+                    <strong>{importPreview.title}</strong>
+                    <span>Môn: {importPreview.subjectSlug}</span>
+                    <span>Thời gian: {importPreview.minutes} phút</span>
+                    <span className="admin-tag admin-tag-success">
+                      {importPreview.count} câu hỏi
+                    </span>
+                    {Object.entries(importPreview.counts).map(([k, v]) => (
+                      <span className="admin-tag" key={k}>
+                        {KIND_LABELS[k as QuestionKind] ?? k}: {v}
+                      </span>
+                    ))}
+                  </>
+                ) : (
+                  <span className="admin-tag admin-tag-danger">
+                    JSON chưa đúng cú pháp — kiểm tra lại dấu ngoặc hoặc dấu phẩy.
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="admin-submit-row">
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={busy || !importJson.trim() || importPreview?.valid === false}
+              >
+                <FileUp size={16} /> Nhập đề thi vào hệ thống
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* TAB 4: QUESTION BANK */}
+      {tab === 'bank' && (
+        <>
+          <details className="admin-disclosure">
+            <summary>
+              <span>+ Thêm câu hỏi mới vào Ngân hàng</span>
+              <span className="admin-tag">5 dạng V-SAT</span>
+            </summary>
+            <div className="admin-disclosure-body">
+              <form onSubmit={(e) => void handleCreateQuestion(e)}>
+                <div className="admin-form-grid">
+                  <div className="admin-field">
+                    <label>Môn học</label>
+                    <select
+                      className="admin-select"
+                      value={newQSubject}
+                      onChange={(e) => setNewQSubject(e.target.value)}
+                    >
+                      {subjects.map((s) => (
+                        <option key={s.slug} value={s.slug}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="admin-field">
+                    <label>Dạng câu hỏi</label>
+                    <select
+                      className="admin-select"
+                      value={newQKind}
+                      onChange={(e) => setNewQKind(e.target.value as QuestionKind)}
+                    >
+                      {ALL_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {KIND_LABELS[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="admin-field">
+                    <label>Độ khó</label>
+                    <select
+                      className="admin-select"
+                      value={newQDifficulty}
+                      onChange={(e) =>
+                        setNewQDifficulty(e.target.value as 'BASIC' | 'MEDIUM' | 'ADVANCED')
+                      }
+                    >
+                      <option value="BASIC">Cơ bản</option>
+                      <option value="MEDIUM">Trung bình</option>
+                      <option value="ADVANCED">Nâng cao</option>
+                    </select>
+                  </div>
+                  <div className="admin-field">
+                    <label>Chủ đề / Chương</label>
+                    <input
+                      className="admin-input"
+                      placeholder="VD: Hàm số, Đạo hàm..."
+                      value={newQTopic}
+                      onChange={(e) => setNewQTopic(e.target.value)}
+                    />
+                  </div>
+                  <div className="admin-field">
+                    <label>Điểm tối đa</label>
+                    <input
+                      type="number"
+                      className="admin-input"
+                      min={1}
+                      max={150}
+                      value={newQPoints}
+                      onChange={(e) => setNewQPoints(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                <div className="admin-field admin-field-block">
+                  <label>Nội dung câu hỏi</label>
+                  <textarea
+                    className="admin-textarea admin-textarea-sm"
+                    required
+                    placeholder="Nhập đề bài..."
+                    value={newQPrompt}
+                    onChange={(e) => setNewQPrompt(e.target.value)}
+                  />
+                </div>
+
+                {newQKind === 'SINGLE_CHOICE' && (
+                  <div className="admin-form-grid">
+                    {(['A', 'B', 'C', 'D'] as const).map((letter, idx) => (
+                      <div className="admin-field" key={letter}>
+                        <label>
+                          Phương án {letter}{' '}
+                          <input
+                            type="radio"
+                            name="singleCorrect"
+                            checked={newQCorrectOpt === letter}
+                            onChange={() => setNewQCorrectOpt(letter)}
+                          />{' '}
+                          Đáp án đúng
+                        </label>
+                        <input
+                          className="admin-input"
+                          required
+                          value={newQOptions[idx]}
+                          onChange={(e) => {
+                            const next = [...newQOptions];
+                            next[idx] = e.target.value;
+                            setNewQOptions(next);
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {newQKind === 'TRUE_FALSE' && (
+                  <div className="admin-form-grid">
+                    {(['a', 'b', 'c', 'd'] as const).map((letter, idx) => (
+                      <div className="admin-field" key={letter}>
+                        <label>
+                          Ý {letter}){' '}
+                          <input
+                            type="checkbox"
+                            checked={newQStmtAnswers[idx]}
+                            onChange={(e) => {
+                              const next = [...newQStmtAnswers];
+                              next[idx] = e.target.checked;
+                              setNewQStmtAnswers(next);
+                            }}
+                          />{' '}
+                          {newQStmtAnswers[idx] ? 'Đúng' : 'Sai'}
+                        </label>
+                        <input
+                          className="admin-input"
+                          required
+                          value={newQStatements[idx]}
+                          onChange={(e) => {
+                            const next = [...newQStatements];
+                            next[idx] = e.target.value;
+                            setNewQStatements(next);
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {newQKind === 'MATCHING' && (
+                  <div className="admin-form-grid">
+                    {[0, 1, 2, 3].map((idx) => (
+                      <div className="admin-field" key={idx}>
+                        <label>Vế trái {idx + 1} → Khớp phương án</label>
+                        <input
+                          className="admin-input"
+                          placeholder={`Nội dung vế trái ${idx + 1}`}
+                          required
+                          value={newQMatchItems[idx]}
+                          onChange={(e) => {
+                            const next = [...newQMatchItems];
+                            next[idx] = e.target.value;
+                            setNewQMatchItems(next);
+                          }}
+                        />
+                        <input
+                          className="admin-input"
+                          placeholder={`Phương án ${['A', 'B', 'C', 'D'][idx]}`}
+                          required
+                          value={newQOptions[idx]}
+                          onChange={(e) => {
+                            const next = [...newQOptions];
+                            next[idx] = e.target.value;
+                            setNewQOptions(next);
+                          }}
+                        />
+                        <select
+                          className="admin-select"
+                          value={newQMatchAnswers[idx]}
+                          onChange={(e) => {
+                            const next = [...newQMatchAnswers];
+                            next[idx] = e.target.value;
+                            setNewQMatchAnswers(next);
+                          }}
+                        >
+                          {['A', 'B', 'C', 'D'].map((opt) => (
+                            <option key={opt} value={opt}>
+                              Đáp án: {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(newQKind === 'SHORT_ANSWER' || newQKind === 'ESSAY') && (
+                  <div className="admin-form-grid">
+                    <div className="admin-field">
+                      <label>
+                        {newQKind === 'SHORT_ANSWER' ? 'Đáp án đúng' : 'Gợi ý chấm tự luận'}
+                      </label>
+                      <input
+                        className="admin-input"
+                        required={newQKind === 'SHORT_ANSWER'}
+                        value={newQShortAnswer}
+                        onChange={(e) => setNewQShortAnswer(e.target.value)}
+                      />
+                    </div>
+                    {newQKind === 'SHORT_ANSWER' && (
+                      <div className="admin-field">
+                        <label>Kiểu dữ liệu trả lời</label>
+                        <select
+                          className="admin-select"
+                          value={newQShortType}
+                          onChange={(e) => setNewQShortType(e.target.value as 'TEXT' | 'NUMBER')}
+                        >
+                          <option value="TEXT">Văn bản (TEXT)</option>
+                          <option value="NUMBER">Số (NUMBER)</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="admin-field admin-field-block">
+                  <label>Lời giải / Giải thích</label>
+                  <input
+                    className="admin-input"
+                    placeholder="Giải thích hiển thị sau khi thí sinh nộp bài..."
+                    value={newQExplanation}
+                    onChange={(e) => setNewQExplanation(e.target.value)}
+                  />
+                </div>
+
+                <div className="admin-submit-row">
+                  <button type="submit" className="button button-primary" disabled={busy}>
+                    <Plus size={16} /> Lưu câu hỏi vào Ngân hàng
+                  </button>
+                </div>
+              </form>
+            </div>
+          </details>
+
+          <details className="admin-disclosure">
+            <summary>
+              <span>+ Nhập hàng loạt câu hỏi (JSON Array)</span>
+              <span className="admin-tag">Tối đa 300 câu/lần</span>
+            </summary>
+            <div className="admin-disclosure-body">
+              <textarea
+                className="admin-textarea"
+                placeholder='Dán mảng JSON: [ { "typeCode": "VSAT", "subjectSlug": "toan", "kind": "SINGLE_CHOICE", ... } ]'
+                value={bulkQJson}
+                onChange={(e) => setBulkQJson(e.target.value)}
+              />
+              <div className="admin-submit-row">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={busy || !bulkQJson.trim()}
+                  onClick={() => void handleBulkImportQuestions()}
+                >
+                  <FileUp size={15} /> Nhập hàng loạt vào Ngân hàng
+                </button>
+              </div>
+            </div>
+          </details>
+
+          <section className="admin-panel">
+            <h2>Danh sách câu hỏi ({bankQuery.data?.total ?? 0})</h2>
+            <div className="admin-toolbar">
+              <select
+                className="admin-select"
+                value={bankSubject}
+                onChange={(e) => {
+                  setBankSubject(e.target.value);
+                  setBankPage(1);
+                }}
+              >
+                <option value="">Tất cả môn học</option>
+                {subjects.map((s) => (
+                  <option key={s.slug} value={s.slug}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="admin-select"
+                value={bankKind}
+                onChange={(e) => {
+                  setBankKind(e.target.value);
+                  setBankPage(1);
+                }}
+              >
+                <option value="">Tất cả dạng câu hỏi</option>
+                {ALL_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {KIND_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="admin-select"
+                value={bankDifficulty}
+                onChange={(e) => {
+                  setBankDifficulty(e.target.value);
+                  setBankPage(1);
+                }}
+              >
+                <option value="">Tất cả độ khó</option>
+                <option value="BASIC">Cơ bản</option>
+                <option value="MEDIUM">Trung bình</option>
+                <option value="ADVANCED">Nâng cao</option>
+              </select>
+              <input
+                className="admin-input"
+                placeholder="Tìm nội dung hoặc chủ đề..."
+                value={bankSearch}
+                onChange={(e) => {
+                  setBankSearch(e.target.value);
+                  setBankPage(1);
+                }}
+              />
+            </div>
+
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Nội dung</th>
+                    <th>Môn</th>
+                    <th>Dạng</th>
+                    <th>Độ khó</th>
+                    <th>Điểm</th>
+                    <th>Xóa</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(bankQuery.data?.items ?? []).map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <div>
+                          {item.prompt.text.length > 150
+                            ? `${item.prompt.text.slice(0, 150)}...`
+                            : item.prompt.text}
+                        </div>
+                        {item.topic && <span className="admin-subtext">Chủ đề: {item.topic}</span>}
+                      </td>
+                      <td>{item.subjectName}</td>
+                      <td>
+                        <span className="admin-tag">
+                          {KIND_LABELS[item.kind] ?? item.kind}
+                        </span>
+                      </td>
+                      <td>{item.difficulty}</td>
+                      <td>{item.maxPoints}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label="Xóa câu hỏi"
+                          disabled={busy}
+                          onClick={() => void handleDeleteQuestion(item.id)}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {bankTotalPages > 1 && (
+              <nav className="pagination" aria-label="Phân trang ngân hàng câu hỏi">
+                <button
+                  type="button"
+                  disabled={bankPage <= 1}
+                  onClick={() => setBankPage((p) => p - 1)}
+                  aria-label="Trang trước"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <span>
+                  Trang {bankPage} / {bankTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={bankPage >= bankTotalPages}
+                  onClick={() => setBankPage((p) => p + 1)}
+                  aria-label="Trang sau"
+                >
+                  <ArrowRight size={18} />
+                </button>
+              </nav>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* TAB 5: RANDOM EXAM GENERATOR */}
+      {tab === 'generator' && (
+        <section className="admin-panel">
+          <h2>Sinh đề thi ngẫu nhiên theo dạng câu hỏi</h2>
+          <p className="admin-lead">
+            Chọn môn học và thiết lập số lượng câu cho từng dạng. Hệ thống bốc ngẫu nhiên không
+            trùng lặp từ Ngân hàng câu hỏi và phát hành ngay đề thi hoàn chỉnh.
+          </p>
+          <form onSubmit={(e) => void handleGenerateExam(e)}>
+            <div className="admin-form-grid">
+              <div className="admin-field">
+                <label>Tên đề thi mới</label>
+                <input
+                  className="admin-input"
+                  required
+                  value={genTitle}
+                  onChange={(e) => setGenTitle(e.target.value)}
+                />
+              </div>
+              <div className="admin-field">
+                <label>Môn học</label>
+                <select
+                  className="admin-select"
+                  value={genSubject}
+                  onChange={(e) => setGenSubject(e.target.value)}
+                >
+                  {subjects.map((s) => (
+                    <option key={s.slug} value={s.slug}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="admin-field">
+                <label>Thời gian làm bài (phút)</label>
+                <input
+                  type="number"
+                  className="admin-input"
+                  min={5}
+                  max={300}
+                  value={genMinutes}
+                  onChange={(e) => setGenMinutes(Number(e.target.value))}
+                />
+              </div>
+              <div className="admin-field">
+                <label>Mức độ đề</label>
+                <select
+                  className="admin-select"
+                  value={genDifficulty}
+                  onChange={(e) =>
+                    setGenDifficulty(e.target.value as 'BASIC' | 'MEDIUM' | 'ADVANCED')
+                  }
+                >
+                  <option value="BASIC">Cơ bản</option>
+                  <option value="MEDIUM">Trung bình</option>
+                  <option value="ADVANCED">Nâng cao</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="admin-toolbar">
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                onClick={applyAvailablePreset}
+              >
+                Tự điền theo kho hiện có
+              </button>
+              <label className="admin-checkbox">
+                <input
+                  type="checkbox"
+                  checked={genPublished}
+                  onChange={(e) => setGenPublished(e.target.checked)}
+                />
+                Xuất bản đề ngay sau khi sinh
+              </label>
+            </div>
+
+            <h3>Ma trận dạng câu hỏi</h3>
+            <div className="admin-blueprint-head" aria-hidden="true">
+              <span>Dạng câu hỏi</span>
+              <span>Số câu</span>
+              <span>Độ khó</span>
+              <span>Lọc chủ đề</span>
+              <span>Trong kho</span>
+            </div>
+            {ALL_KINDS.map((kind) => {
+              const availableCount = avail[kind] ?? 0;
+              const rule = genBlueprint[kind];
+              return (
+                <div className="admin-blueprint-row" key={kind}>
+                  <div>
+                    <strong>{KIND_LABELS[kind]}</strong>
+                    <span className="admin-subtext">{kind}</span>
+                  </div>
+                  <div>
+                    <input
+                      type="number"
+                      aria-label={`Số câu dạng ${KIND_LABELS[kind]}`}
+                      className="admin-input"
+                      min={0}
+                      max={100}
+                      value={rule.count}
+                      onChange={(e) =>
+                        setGenBlueprint({
+                          ...genBlueprint,
+                          [kind]: { ...rule, count: Number(e.target.value) },
+                        })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <select
+                      aria-label={`Độ khó dạng ${KIND_LABELS[kind]}`}
+                      className="admin-select"
+                      value={rule.difficulty}
+                      onChange={(e) =>
+                        setGenBlueprint({
+                          ...genBlueprint,
+                          [kind]: {
+                            ...rule,
+                            difficulty: e.target.value as 'ALL' | 'BASIC' | 'MEDIUM' | 'ADVANCED',
+                          },
+                        })
+                      }
+                    >
+                      <option value="ALL">Mọi độ khó</option>
+                      <option value="BASIC">Cơ bản</option>
+                      <option value="MEDIUM">Trung bình</option>
+                      <option value="ADVANCED">Nâng cao</option>
+                    </select>
+                  </div>
+                  <div>
+                    <input
+                      aria-label={`Chủ đề dạng ${KIND_LABELS[kind]}`}
+                      className="admin-input"
+                      placeholder="Chủ đề (tuỳ chọn)"
+                      value={rule.topic}
+                      onChange={(e) =>
+                        setGenBlueprint({
+                          ...genBlueprint,
+                          [kind]: { ...rule, topic: e.target.value },
+                        })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <span
+                      className={`admin-tag ${
+                        rule.count > availableCount
+                          ? 'admin-tag-danger'
+                          : availableCount > 0
+                            ? 'admin-tag-success'
+                            : 'admin-tag-muted'
+                      }`}
+                    >
+                      Kho có: {availableCount}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="admin-blueprint-summary">
+              <div className="admin-actions-inline">
+                <strong>Tổng dự kiến: {totalGenQuestions} câu</strong>
+                <span className="admin-tag">{totalGenPoints} điểm</span>
+                {hasShortage && (
+                  <span className="admin-tag admin-tag-danger">
+                    Có dạng vượt quá số câu trong kho
+                  </span>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={busy || totalGenQuestions === 0 || hasShortage}
+              >
+                <Shuffle size={16} /> Sinh đề thi ngẫu nhiên
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* TAB 6: USERS & ACCESS CONTROL */}
+      {tab === 'users' && (
+        <>
+          <section className="admin-panel">
+            <h2>Phân quyền truy cập đề theo Khối & Lớp</h2>
+            <p className="admin-lead">
+              Mặc định học sinh mới import <strong>chưa có quyền vào phòng thi</strong>. Chọn
+              nhanh theo Khối, theo Lớp hoặc từng học sinh bên dưới để mở hoặc thu hồi quyền làm
+              đề.
+            </p>
+            <div className="admin-grade-grid">
+              {(usersQuery.data?.summary.grades ?? []).map((g) => (
+                <div className="admin-grade-card" key={g.grade}>
+                  <div className="admin-grade-top">
+                    <strong>Khối {g.grade}</strong>
+                    <span
+                      className={`admin-tag ${g.allowed > 0 ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                    >
+                      {g.allowed} / {g.total} HS được làm đề
+                    </span>
+                  </div>
+                  <div className="admin-actions-inline">
+                    <button
+                      type="button"
+                      className="button button-primary button-small"
+                      disabled={busy}
+                      onClick={() => void handleBulkAccess({ examAccess: true, grade: g.grade })}
+                    >
+                      Mở quyền Khối {g.grade}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      disabled={busy || g.allowed === 0}
+                      onClick={() => void handleBulkAccess({ examAccess: false, grade: g.grade })}
+                    >
+                      Thu hồi Khối {g.grade}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <h3>Chọn theo Lớp ({usersQuery.data?.summary.classes.length ?? 0} lớp)</h3>
+            <div className="admin-toolbar">
+              {(['', '10', '11', '12'] as const).map((g) => (
+                <button
+                  key={g || 'all'}
+                  type="button"
+                  className="admin-class-chip"
+                  aria-pressed={userGrade === g}
+                  onClick={() => {
+                    setUserGrade(g);
+                    setUserClass('');
+                    setUserPage(1);
+                  }}
+                >
+                  {g ? `Khối ${g}` : 'Tất cả khối'}
+                </button>
+              ))}
+              {userClass && (
+                <>
+                  <button
+                    type="button"
+                    className="button button-primary button-small"
+                    disabled={busy}
+                    onClick={() => void handleBulkAccess({ examAccess: true, className: userClass })}
+                  >
+                    Mở quyền cả lớp {userClass}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleBulkAccess({ examAccess: false, className: userClass })
+                    }
+                  >
+                    Thu hồi cả lớp {userClass}
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="admin-class-grid">
+              {(usersQuery.data?.summary.classes ?? [])
+                .filter((c) => !userGrade || String(c.grade) === userGrade)
+                .map((c) => (
+                  <button
+                    key={c.className}
+                    type="button"
+                    className={`admin-class-chip ${c.allowed > 0 ? 'admin-class-chip-allowed' : ''}`}
+                    aria-pressed={userClass === c.className}
+                    onClick={() => {
+                      setUserClass(userClass === c.className ? '' : c.className);
+                      setUserPage(1);
+                    }}
+                  >
+                    <strong>{c.className}</strong>
+                    <span>
+                      {c.allowed}/{c.total}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </section>
+
+          <details className="admin-disclosure">
+            <summary>
+              <span>+ Tạo tài khoản mới thủ công</span>
+              <span className="admin-tag">STUDENT / TEACHER / ADMIN</span>
+            </summary>
+            <div className="admin-disclosure-body">
+              <form onSubmit={(e) => void handleCreateUser(e)}>
+                <div className="admin-form-grid">
+                  <div className="admin-field">
+                    <label>Tên đăng nhập</label>
+                    <input
+                      className="admin-input"
+                      required
+                      placeholder="vd: hocsinh02"
+                      value={newUsername}
+                      onChange={(e) => setNewUsername(e.target.value)}
+                    />
+                  </div>
+                  <div className="admin-field">
+                    <label>Họ và tên</label>
+                    <input
+                      className="admin-input"
+                      required
+                      placeholder="Nguyễn Văn A"
+                      value={newFullName}
+                      onChange={(e) => setNewFullName(e.target.value)}
+                    />
+                  </div>
+                  <div className="admin-field">
+                    <label>Mật khẩu (tối thiểu 8 ký tự)</label>
+                    <input
+                      type="password"
+                      className="admin-input"
+                      required
+                      minLength={8}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                    />
+                  </div>
+                  <div className="admin-field">
+                    <label>Vai trò</label>
+                    <select
+                      className="admin-select"
+                      value={newRole}
+                      onChange={(e) =>
+                        setNewRole(e.target.value as 'STUDENT' | 'TEACHER' | 'ADMIN')
+                      }
+                    >
+                      <option value="STUDENT">Học sinh (STUDENT)</option>
+                      <option value="TEACHER">Giáo viên (TEACHER)</option>
+                      <option value="ADMIN">Quản trị viên (ADMIN)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="admin-submit-row">
+                  <button type="submit" className="button button-primary" disabled={busy}>
+                    <Plus size={16} /> Tạo tài khoản
+                  </button>
+                </div>
+              </form>
+            </div>
+          </details>
+
+          <section className="admin-panel">
+            <h2>
+              Danh sách tài khoản ({usersQuery.data?.total ?? 0})
+              {userClass ? ` · Lớp ${userClass}` : ''}
+            </h2>
+            <div className="admin-toolbar">
+              <input
+                className="admin-input"
+                placeholder="Tìm theo tên, lớp hoặc username..."
+                value={userSearch}
+                onChange={(e) => {
+                  setUserSearch(e.target.value);
+                  setUserPage(1);
+                }}
+              />
+              <select
+                className="admin-select"
+                value={userAccessFilter}
+                onChange={(e) => {
+                  setUserAccessFilter(e.target.value);
+                  setUserPage(1);
+                }}
+              >
+                <option value="">Mọi quyền làm đề</option>
+                <option value="true">Đã cấp quyền làm đề</option>
+                <option value="false">Chưa cấp quyền làm đề</option>
+              </select>
+            </div>
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Tài khoản</th>
+                    <th>Lớp / Vai trò</th>
+                    <th>Quyền làm đề</th>
+                    <th>Lượt thi</th>
+                    <th>Trạng thái</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(usersQuery.data?.items ?? []).map((u) => {
+                    const isStaff = u.roles.includes('ADMIN') || u.roles.includes('TEACHER');
+                    return (
+                      <tr key={u.id}>
+                        <td>
+                          <strong>{u.fullName}</strong>
+                          <span className="admin-subtext">{u.username}</span>
+                        </td>
+                        <td>
+                          <div className="admin-actions-inline">
+                            {u.className && <span className="admin-tag">{u.className}</span>}
+                            {u.roles.map((r) => (
+                              <span className="admin-tag admin-tag-muted" key={r}>
+                                {r}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td>
+                          {isStaff ? (
+                            <span className="admin-tag admin-tag-success">Toàn quyền</span>
+                          ) : (
+                            <span
+                              className={`admin-tag ${u.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                            >
+                              {u.examAccess ? 'Được làm đề' : 'Chưa cấp quyền'}
+                            </span>
+                          )}
+                        </td>
+                        <td>{u.attemptCount}</td>
+                        <td>
+                          <span
+                            className={`admin-tag ${u.active ? 'admin-tag-success' : 'admin-tag-danger'}`}
+                          >
+                            {u.active ? 'Hoạt động' : 'Đã khóa'}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="admin-actions-inline">
+                            {!isStaff && (
+                              <button
+                                type="button"
+                                className={`button button-small ${u.examAccess ? 'button-secondary' : 'button-primary'}`}
+                                disabled={busy}
+                                onClick={() => void handleToggleUserExamAccess(u)}
+                              >
+                                {u.examAccess ? 'Thu hồi đề' : 'Cấp quyền đề'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy || u.id === user.data?.id}
+                              onClick={() => void handleToggleUserActive(u)}
+                            >
+                              {u.active ? 'Khóa' : 'Mở khóa'}
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
+                              onClick={() => {
+                                setResetUserId(resetUserId === u.id ? null : u.id);
+                                setResetPasswordVal('');
+                              }}
+                            >
+                              <KeyRound size={14} /> Đổi MK
+                            </button>
+                          </div>
+                          {resetUserId === u.id && (
+                            <div className="admin-reset-row">
+                              <input
+                                type="password"
+                                className="admin-input"
+                                placeholder="Mật khẩu mới (≥8 ký tự)"
+                                value={resetPasswordVal}
+                                onChange={(e) => setResetPasswordVal(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="button button-primary button-small"
+                                disabled={busy}
+                                onClick={() => void handleResetPassword(u)}
+                              >
+                                Lưu
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {(usersQuery.data?.total ?? 0) > 25 && (
+              <nav className="pagination" aria-label="Phân trang danh sách tài khoản">
+                <button
+                  type="button"
+                  disabled={userPage <= 1}
+                  onClick={() => setUserPage((p) => p - 1)}
+                  aria-label="Trang trước"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <span>
+                  Trang {userPage} / {Math.ceil((usersQuery.data?.total ?? 0) / 25)}
+                </span>
+                <button
+                  type="button"
+                  disabled={userPage * 25 >= (usersQuery.data?.total ?? 0)}
+                  onClick={() => setUserPage((p) => p + 1)}
+                  aria-label="Trang sau"
+                >
+                  <ArrowRight size={18} />
+                </button>
+              </nav>
+            )}
+          </section>
+        </>
+      )}
+      </div>
+    </div>
+  );
+}
