@@ -1,4 +1,5 @@
 'use client';
+import { useEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useExamStore } from '@/stores/exam-store';
 import { answerState, progress } from '../../../../../../../../packages/exam-core/src/index.ts';
@@ -13,6 +14,11 @@ export function VSATFooter({ sync }: { sync: string }) {
   const attempt = useExamStore((s) => s.attempt),
     answers = useExamStore((s) => s.answers),
     current = useExamStore((s) => s.current);
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const active = navRef.current?.querySelector<HTMLElement>('.nav-question.current');
+    active?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+  }, [current]);
   if (!attempt) return null;
   const stats = progress(attempt.paper, answers);
   return (
@@ -24,7 +30,7 @@ export function VSATFooter({ sync }: { sync: string }) {
       >
         <ChevronLeft size={19} />
       </button>
-      <nav className="question-navigator" aria-label="Điều hướng câu hỏi">
+      <nav ref={navRef} className="question-navigator" aria-label="Điều hướng câu hỏi">
         {attempt.paper.questions.map((q) => {
           const answer = answers[q.id],
             state = answerState(q, answer);

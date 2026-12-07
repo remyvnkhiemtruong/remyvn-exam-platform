@@ -191,11 +191,12 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     if (this.sweeping) return;
     this.sweeping = true;
     try {
-      const expired = await this.db.examAttempt.findMany({
-        where: { status: 'IN_PROGRESS', deadline: { lte: new Date() } },
-        take: 100,
-        select: { id: true },
-      });
+      const expired = await this.db.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "ExamAttempt"
+        WHERE status = 'IN_PROGRESS' AND deadline <= NOW()
+        FOR UPDATE SKIP LOCKED
+        LIMIT 100
+      `;
       for (const row of expired)
         await this.db.$transaction(async (tx) => {
           await this.lock(tx, row.id);
@@ -253,6 +254,17 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         throw new ConflictException('Mã bắt đầu đã dùng cho một bài thi khác.');
       return { id: existing.id };
     }
+    const active = await this.db.examAttempt.findFirst({
+      where: {
+        userId,
+        status: 'IN_PROGRESS',
+        deadline: { gt: new Date() },
+        version: { examId },
+      },
+      orderBy: { startedAt: 'desc' },
+      select: { id: true },
+    });
+    if (active) return { id: active.id };
     const detail = await this.catalog.detail(examId);
     const version = await this.db.examVersion.findUniqueOrThrow({
       where: { id: detail.versionId },

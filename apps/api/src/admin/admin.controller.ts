@@ -28,7 +28,15 @@ const kindEnum = z.enum(['TRUE_FALSE', 'SINGLE_CHOICE', 'MATCHING', 'SHORT_ANSWE
 const richContentSchema = z.object({
   text: z.string().min(1).max(20000),
   formula: z.string().max(4000).optional(),
-  image: z.object({ src: z.string().max(1000), alt: z.string().max(500) }).optional(),
+  image: z
+    .object({
+      src: z
+        .string()
+        .max(1000)
+        .refine((s) => s.startsWith('/images/'), 'Đường dẫn ảnh phải bắt đầu bằng /images/'),
+      alt: z.string().max(500),
+    })
+    .optional(),
   table: z.array(z.array(z.string().max(500))).max(30).optional(),
 });
 

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable, UnauthorizedException, ForbiddenException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { DbService } from '../common/db.service.ts';
@@ -71,11 +72,13 @@ export class AuthService {
     req.user = publicUser(session.user);
     req.sessionId = session.id;
     req.csrfToken = session.csrfToken;
-    if (
-      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
-      req.header('x-csrf-token') !== session.csrfToken
-    )
-      throw new ForbiddenException('Phiên xác thực thao tác không hợp lệ.');
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const provided = req.header('x-csrf-token') ?? '';
+      const a = Buffer.from(provided);
+      const b = Buffer.from(session.csrfToken);
+      if (a.length !== b.length || !timingSafeEqual(a, b))
+        throw new ForbiddenException('Phiên xác thực thao tác không hợp lệ.');
+    }
     return true;
   }
   async logout(req: AuthRequest, res: Response) {
