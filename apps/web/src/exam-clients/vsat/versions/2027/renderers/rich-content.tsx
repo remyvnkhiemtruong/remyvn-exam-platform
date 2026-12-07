@@ -1,20 +1,27 @@
+import { useMemo } from 'react';
 import katex from 'katex';
 import type { RichContent as Content } from '@/lib/types';
 export function RichContent({ content }: { content: Content }) {
+  const formulaHtml = useMemo(
+    () =>
+      content.formula
+        ? katex.renderToString(content.formula, {
+            throwOnError: false,
+            trust: false,
+            strict: 'warn',
+            output: 'htmlAndMathml',
+          })
+        : null,
+    [content.formula],
+  );
   return (
     <>
       <span className="rich-text">{content.text}</span>
-      {content.formula && (
+      {formulaHtml && (
         <span
           className="formula"
-          dangerouslySetInnerHTML={{
-            __html: katex.renderToString(content.formula, {
-              throwOnError: false,
-              trust: false,
-              strict: 'warn',
-              output: 'htmlAndMathml',
-            }),
-          }}
+          style={{ display: 'block', overflowX: 'auto', maxWidth: '100%' }}
+          dangerouslySetInnerHTML={{ __html: formulaHtml }}
         />
       )}
       {content.image?.src.startsWith('/images/') && (

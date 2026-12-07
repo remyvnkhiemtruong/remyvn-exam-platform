@@ -321,11 +321,19 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     };
   }
   async get(id: string, userId: string): Promise<Attempt> {
-    const a = await this.db.$transaction(async (tx) => {
-      await this.lock(tx, id);
-      const a = await this.owned(tx, id, userId);
-      return this.synchronize(tx, a);
-    });
+    let a = await this.owned(this.db, id, userId);
+    const now = Date.now();
+    const needsSync =
+      a.status === 'IN_PROGRESS' &&
+      (a.deadline.getTime() <= now ||
+        (a.sectionDeadline !== null && a.sectionDeadline.getTime() <= now));
+    if (needsSync) {
+      a = await this.db.$transaction(async (tx) => {
+        await this.lock(tx, id);
+        const locked = await this.owned(tx, id, userId);
+        return this.synchronize(tx, locked);
+      });
+    }
     // Use the attempt's immutable snapshot, never the latest catalog version.
     const metadata = a.version.exam;
     const subject = await this.db.subject.findUniqueOrThrow({

@@ -232,6 +232,14 @@ export function useExamSession(
           if (useExamStore.getState().dirty.size) await flush();
           if (useExamStore.getState().dirty.size)
             throw new Error('Bài còn thay đổi chưa lưu. Vui lòng thử lại.');
+        } else if (!stopped.current) {
+          await persist().catch(() => undefined);
+          if (useExamStore.getState().dirty.size) {
+            await Promise.race([
+              flush(),
+              new Promise((resolve) => setTimeout(resolve, 2500)),
+            ]).catch(() => undefined);
+          }
         }
         submitKey.current ??= crypto.randomUUID();
         await api(`/attempts/${attemptId}/submit`, {

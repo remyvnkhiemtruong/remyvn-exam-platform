@@ -14,6 +14,7 @@ export async function createApp() {
   )
     throw new Error('Production requires HTTPS WEB_ORIGIN and DATABASE_URL.');
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.set('trust proxy', 1);
   app.useBodyParser('json', { limit: '5mb' });
   app.setGlobalPrefix('api/v1');
   app.use(

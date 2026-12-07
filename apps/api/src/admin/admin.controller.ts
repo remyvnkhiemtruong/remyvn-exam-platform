@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Inject,
   Param,
@@ -121,6 +122,12 @@ export class AdminController {
       })
       .strict()
       .parse(body);
+    if (
+      (input.roles.includes('ADMIN') || input.roles.includes('TEACHER')) &&
+      !req.user.roles.includes('ADMIN')
+    ) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền tạo tài khoản quản trị hoặc giáo viên.');
+    }
     return this.admin.createUser(req.user.id, input);
   }
 

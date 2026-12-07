@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { api } from '@/lib/api';
 import { useUser } from '@/components/providers';
 import { Failure } from '@/components/common';
+import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 import type { AnswerMap, AnswerKey, AnswerValue, Paper, Result } from '@/lib/types';
 import { formatTime } from '../../../../../packages/exam-core/src/index.ts';
 function displayAnswer(value: AnswerValue) {
@@ -155,7 +156,9 @@ export function Results({ attemptId }: { attemptId: string }) {
                 Câu {q.number} ·{' '}
                 {r.grade.questions.find((s) => s.questionId === q.id)?.points ?? 'Chờ chấm'}
               </h3>
-              <p>{q.prompt.text}</p>
+              <div className="review-prompt">
+                <RichContent content={q.prompt} />
+              </div>
               <p>Đáp án của bạn:</p>
               <pre>{displayAnswer(reviewData.data.answers[q.id]?.value ?? null)}</pre>
               {q.kind !== 'ESSAY' && (
