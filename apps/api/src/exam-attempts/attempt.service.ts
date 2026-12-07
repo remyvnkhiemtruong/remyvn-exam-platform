@@ -335,10 +335,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
   async get(id: string, userId: string): Promise<Attempt> {
     let a = await this.owned(this.db, id, userId);
     const now = Date.now();
-    const needsSync =
-      a.status === 'IN_PROGRESS' &&
-      (a.deadline.getTime() <= now ||
-        (a.sectionDeadline !== null && a.sectionDeadline.getTime() <= now));
+    const needsSync = a.status === 'IN_PROGRESS' && a.deadline.getTime() <= now;
     if (needsSync) {
       a = await this.db.$transaction(async (tx) => {
         await this.lock(tx, id);
