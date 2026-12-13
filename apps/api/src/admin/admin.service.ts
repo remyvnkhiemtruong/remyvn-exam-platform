@@ -178,6 +178,44 @@ function assertValidBankQuestion(input: BankQuestionInput, label = 'Câu hỏi')
 export class AdminService {
   constructor(@Inject(DbService) private db: DbService) {}
 
+  async listExamTypes() {
+    const rows = await this.db.examType.findMany({ orderBy: { code: 'asc' } });
+    return {
+      items: rows.map((r) => {
+        const m = (r.manifest ?? {}) as { name?: string; fullName?: string; slug?: string };
+        return {
+          code: r.code,
+          slug: m.slug ?? r.code.toLowerCase(),
+          name: m.name ?? r.code,
+          fullName: m.fullName ?? r.code,
+          status: r.status,
+        };
+      }),
+    };
+  }
+
+  async updateExamTypeStatus(actorId: string, code: string, status: 'ACTIVE' | 'DISABLED') {
+    const existing = await this.db.examType.findUnique({ where: { code } });
+    if (!existing) throw new NotFoundException(`Không tìm thấy kỳ thi ${code}.`);
+    const manifest = { ...((existing.manifest ?? {}) as Record<string, unknown>), status };
+    const updated = await this.db.$transaction(async (tx) => {
+      const row = await tx.examType.update({
+        where: { code },
+        data: { status, manifest: json(manifest) },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_EXAM_TYPE_UPDATED',
+          resourceId: code,
+          metadata: { code, status },
+        },
+      });
+      return row;
+    });
+    return { code: updated.code, status: updated.status };
+  }
+
   async overview() {
     const [
       totalUsers,

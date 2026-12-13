@@ -92,6 +92,27 @@ export class AdminController {
     return this.admin.overview();
   }
 
+  @Get('exam-types')
+  listExamTypes() {
+    return this.admin.listExamTypes();
+  }
+
+  @Patch('exam-types/:code')
+  updateExamTypeStatus(
+    @Req() req: AuthRequest,
+    @Param('code') code: string,
+    @Body() body: unknown,
+  ) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền bật/tắt kỳ thi.');
+    }
+    const input = z
+      .object({ status: z.enum(['ACTIVE', 'DISABLED']) })
+      .strict()
+      .parse(body);
+    return this.admin.updateExamTypeStatus(req.user.id, code.toUpperCase(), input.status);
+  }
+
   @Get('users')
   listUsers(
     @Query('q') q?: string,

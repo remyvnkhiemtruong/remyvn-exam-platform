@@ -25,6 +25,7 @@ import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { OnlineClassesPanel } from './online-classes-panel';
 import { ContestsPanel } from './contests-panel';
+import { ExamSettingsPanel } from './exam-settings-panel';
 import { Failure } from '@/components/common';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -43,6 +44,7 @@ type AdminTab =
   | 'contests'
   | 'exams'
   | 'online-classes'
+  | 'exam-settings'
   | 'import'
   | 'bank'
   | 'generator'
@@ -967,6 +969,10 @@ export function AdminDashboard() {
       title: 'Lớp học online',
       subtitle: 'Quản lý lịch Google Meet (tự mở khi đến giờ), phân quyền lớp và import link YouTube xem lại',
     },
+    'exam-settings': {
+      title: 'Cài đặt kỳ thi',
+      subtitle: 'Bật / tắt hiển thị từng kỳ thi (V-SAT, THPT, HSA, QDA, V-ACT, H-SCA) trên hệ thống',
+    },
     import: {
       title: 'Nhập đề thi',
       subtitle: 'Nhập đề thi JSON chuẩn 5 dạng V-SAT và tự động lưu vào Ngân hàng câu hỏi',
@@ -1008,6 +1014,7 @@ export function AdminDashboard() {
         { id: 'users', label: 'Tài khoản & Cấp quyền', icon: Users },
         { id: 'contests', label: 'Quản lý kỳ thi (VNOJ)', icon: BookOpen },
         { id: 'online-classes', label: 'Lớp học online', icon: BookOpen },
+        { id: 'exam-settings', label: 'Cài đặt kỳ thi', icon: BookOpen },
       ],
     },
   ];
@@ -2224,6 +2231,8 @@ export function AdminDashboard() {
       {tab === 'contests' && <ContestsPanel />}
 
       {tab === 'online-classes' && <OnlineClassesPanel />}
+
+      {tab === 'exam-settings' && <ExamSettingsPanel />}
 
       {tab === 'users' && (
         <>

@@ -3,12 +3,11 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { BookOpen, Menu, Moon, Sun, X, LogOut, ChevronDown, ArrowUpRight } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { site } from '@/lib/site';
 const navigation = [
-  ['/', 'Trang chủ'],
   ['/#exam-types', 'Kỳ thi'],
   ['/exams', 'Kho đề thi'],
   ['/online-class', 'Học online'],
@@ -18,6 +17,17 @@ export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
     user = useUser(),
     client = useQueryClient();
+  const activeExamsQuery = useQuery({
+    queryKey: ['active-exam-types'],
+    queryFn: () => api<Array<{ code: string; slug: string; name: string }>>('/exam-types'),
+    staleTime: 30000,
+  });
+  const activeExamMenu =
+    activeExamsQuery.data?.map((e) => [e.slug, e.name] as const) ??
+    ([
+      ['vsat', 'V-SAT'],
+      ['thpt', 'THPT'],
+    ] as const);
   const [menu, setMenu] = useState(false),
     [dark, setDark] = useState(false),
     [examsOpen, setExamsOpen] = useState(false),
@@ -107,14 +117,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                         Kỳ thi <ChevronDown size={14} />
                       </summary>
                       <div className="exam-menu-panel">
-                        {[
-                          ['vsat', 'V-SAT'],
-                          ['vact', 'V-ACT'],
-                          ['hsca', 'H-SCA'],
-                          ['thpt', 'THPT'],
-                          ['hsa', 'HSA'],
-                          ['qda', 'QDA'],
-                        ].map(([slug, name]) => (
+                        {activeExamMenu.map(([slug, name]) => (
                           <Link
                             key={slug}
                             href={`/${slug}`}
@@ -125,7 +128,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                             }}
                           >
                             <span>{name}</span>
-                            <small>Luyện thi</small>
+                            <small>Vào thi</small>
                           </Link>
                         ))}
                       </div>
