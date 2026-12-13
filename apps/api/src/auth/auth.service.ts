@@ -85,6 +85,7 @@ export class AuthService {
     return { user: publicUser(user), csrfToken: csrf };
   }
   private cookie(res: Response, raw: string) {
+    res.clearCookie('exam_session', { path: '/api' });
     res.cookie('exam_session', raw, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
