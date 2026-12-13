@@ -24,6 +24,7 @@ import {
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { OnlineClassesPanel } from './online-classes-panel';
+import { ContestsPanel } from './contests-panel';
 import { Failure } from '@/components/common';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -37,7 +38,15 @@ import {
 import type { QuestionKind, Subject } from '../../../../../packages/types/src/index';
 import './admin.css';
 
-type AdminTab = 'overview' | 'exams' | 'online-classes' | 'import' | 'bank' | 'generator' | 'users';
+type AdminTab =
+  | 'overview'
+  | 'contests'
+  | 'exams'
+  | 'online-classes'
+  | 'import'
+  | 'bank'
+  | 'generator'
+  | 'users';
 type ContinuousType = 'VSAT' | 'VACT' | 'HSCA' | 'THPT';
 
 const KIND_LABELS = QUESTION_KIND_LABELS;
@@ -945,6 +954,11 @@ export function AdminDashboard() {
       title: 'Tổng quan hệ thống',
       subtitle: 'Số liệu thực tế từ cơ sở dữ liệu nền tảng thi trực tuyến',
     },
+    contests: {
+      title: 'Quản lý kỳ thi (Chuẩn VNOJ)',
+      subtitle:
+        'Cấu hình cửa sổ thời gian (Window), mã truy cập riêng tư, đóng băng bảng xếp hạng và thi ảo sau kỳ thi',
+    },
     exams: {
       title: 'Quản lý đề thi',
       subtitle: 'Xuất bản, đặt mã kỳ thi, kết thúc kỳ thi và phân quyền theo khối/lớp',
@@ -992,6 +1006,7 @@ export function AdminDashboard() {
       label: 'HỌC SINH & PHÂN QUYỀN',
       items: [
         { id: 'users', label: 'Tài khoản & Cấp quyền', icon: Users },
+        { id: 'contests', label: 'Quản lý kỳ thi (VNOJ)', icon: BookOpen },
         { id: 'online-classes', label: 'Lớp học online', icon: BookOpen },
       ],
     },
@@ -2206,6 +2221,8 @@ export function AdminDashboard() {
       )}
 
       {/* TAB 6: USERS & ACCESS CONTROL */}
+      {tab === 'contests' && <ContestsPanel />}
+
       {tab === 'online-classes' && <OnlineClassesPanel />}
 
       {tab === 'users' && (

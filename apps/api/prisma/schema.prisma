@@ -201,3 +201,23 @@ model OnlineClass {
   updatedAt DateTime @updatedAt
   @@index([published,startsAt])
 }
+
+model Contest {
+  id String @id @default(uuid())
+  code String @unique
+  title String
+  description String @default("")
+  examId String?
+  startsAt DateTime
+  endsAt DateTime
+  timeLimitMinutes Int?
+  isPrivate Boolean @default(true)
+  accessCode String?
+  scoreboardVisibility String @default("FROZEN")
+  freezeBeforeEndMinutes Int @default(30)
+  allowVirtualAfterEnd Boolean @default(true)
+  published Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([published,startsAt,endsAt])
+}

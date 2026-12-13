@@ -1,0 +1,80 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
+import { AuthGuard } from '../auth/auth.guard.ts';
+import type { AuthRequest } from '../auth/auth.service.ts';
+import { AdminGuard } from '../admin/admin.guard.ts';
+import { ContestService } from './contest.service.ts';
+
+const contestSchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9_-]{3,40}$/, 'Mã kỳ thi gồm 3-40 ký tự chữ, số, dấu gạch ngang/dưới.'),
+    title: z.string().trim().min(3).max(200),
+    description: z.string().trim().max(2000).optional(),
+    examId: z.string().trim().max(100).nullable().optional(),
+    startsAt: z.string().datetime(),
+    endsAt: z.string().datetime(),
+    timeLimitMinutes: z.number().int().min(5).max(360).nullable().optional(),
+    isPrivate: z.boolean().default(true),
+    accessCode: z.string().trim().max(60).nullable().optional(),
+    scoreboardVisibility: z.enum(['VISIBLE', 'FROZEN', 'HIDDEN']).default('FROZEN'),
+    freezeBeforeEndMinutes: z.number().int().min(0).max(180).default(30),
+    allowVirtualAfterEnd: z.boolean().default(true),
+    published: z.boolean().default(true),
+  })
+  .strict();
+
+const updateContestSchema = contestSchema.partial();
+
+@ApiTags('Contests')
+@ApiCookieAuth('exam_session')
+@Controller()
+export class ContestController {
+  constructor(@Inject(ContestService) private contests: ContestService) {}
+
+  @UseGuards(AuthGuard)
+  @Get('contests')
+  listPublic() {
+    return this.contests.listPublic();
+  }
+
+  @UseGuards(AdminGuard)
+  @Get('admin/contests')
+  listForAdmin() {
+    return this.contests.listForAdmin();
+  }
+
+  @UseGuards(AdminGuard)
+  @Post('admin/contests')
+  create(@Req() req: AuthRequest, @Body() body: unknown) {
+    const input = contestSchema.parse(body);
+    return this.contests.create(req.user.id, input);
+  }
+
+  @UseGuards(AdminGuard)
+  @Patch('admin/contests/:id')
+  update(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = updateContestSchema.parse(body);
+    return this.contests.update(req.user.id, id, input);
+  }
+
+  @UseGuards(AdminGuard)
+  @Delete('admin/contests/:id')
+  remove(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.contests.remove(req.user.id, id);
+  }
+}

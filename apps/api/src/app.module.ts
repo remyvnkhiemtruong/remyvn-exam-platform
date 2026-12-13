@@ -15,6 +15,8 @@ import { AdminService } from './admin/admin.service.ts';
 import { AdminController } from './admin/admin.controller.ts';
 import { OnlineClassService } from './online-classes/online-class.service.ts';
 import { OnlineClassController } from './online-classes/online-class.controller.ts';
+import { ContestService } from './contests/contest.service.ts';
+import { ContestController } from './contests/contest.controller.ts';
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 240 }])],
   controllers: [
@@ -24,6 +26,7 @@ import { OnlineClassController } from './online-classes/online-class.controller.
     HealthController,
     AdminController,
     OnlineClassController,
+    ContestController,
   ],
   providers: [
     DbService,
@@ -34,6 +37,7 @@ import { OnlineClassController } from './online-classes/online-class.controller.
     AttemptService,
     AdminService,
     OnlineClassService,
+    ContestService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })
