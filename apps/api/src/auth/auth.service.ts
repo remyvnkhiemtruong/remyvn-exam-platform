@@ -20,6 +20,10 @@ export function publicUser(u: {
   mustChangePassword?: boolean;
   grade?: number | null;
   className?: string | null;
+  dateOfBirth?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  schoolName?: string | null;
 }): User {
   return {
     id: u.id,
@@ -30,6 +34,10 @@ export function publicUser(u: {
     mustChangePassword: u.mustChangePassword ?? false,
     grade: u.grade ?? null,
     className: u.className ?? null,
+    dateOfBirth: u.dateOfBirth ?? null,
+    phone: u.phone ?? null,
+    email: u.email ?? null,
+    schoolName: u.schoolName ?? null,
   };
 }
 @Injectable()

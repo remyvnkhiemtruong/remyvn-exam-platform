@@ -21,8 +21,10 @@ import {
   RefreshCw,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Trophy,
+  User as UserIcon,
   Users,
   X,
 } from 'lucide-react';
@@ -32,12 +34,16 @@ import { OnlineClassesPanel } from './online-classes-panel';
 import { ContestsPanel } from './contests-panel';
 import { ExamSettingsPanel } from './exam-settings-panel';
 import { EssayGradingModal } from './essay-grading-modal';
+import { StudentProfileModal } from './student-profile-modal';
+import { LatexToolbar, LatexLivePreview } from './latex-toolbar';
+import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 import { Failure } from '@/components/common';
 import {
   ATTEMPT_STATUS_LABELS,
   AUDIT_EVENT_LABELS,
   DIFFICULTY_LABELS,
   formatExamCode,
+  getSubjectMatrixPreset,
   MODE_LABELS,
   QUESTION_KIND_LABELS,
   ROLE_LABELS,
@@ -214,7 +220,7 @@ type AdminQuestionRow = {
   kind: QuestionKind;
   difficulty: string;
   topic: string;
-  prompt: { text: string };
+  prompt: { text: string; formula?: string; image?: { src: string; alt: string } };
   maxPoints: number;
   createdAt: string;
 };
@@ -227,9 +233,15 @@ type AdminUserRow = {
   active: boolean;
   grade: number | null;
   className: string | null;
+  dateOfBirth?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  schoolName?: string | null;
+  note?: string | null;
   examAccess: boolean;
   createdAt: string;
   attemptCount: number;
+  onlineClasses?: Array<{ id: string; title: string; subjectName: string; teacherName: string }>;
 };
 
 type UsersResponse = {
@@ -352,17 +364,38 @@ export function AdminDashboard() {
   const [userSearch, setUserSearch] = useState('');
   const [userGrade, setUserGrade] = useState('');
   const [userClass, setUserClass] = useState('');
+  const [userOnlineClassId, setUserOnlineClassId] = useState('');
   const [userAccessFilter, setUserAccessFilter] = useState('');
   const [userPage, setUserPage] = useState(1);
   const [resetUserId, setResetUserId] = useState<string | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
+
+  const adminOnlineClassesQuery = useQuery({
+    queryKey: ['admin-online-classes-filter'],
+    queryFn: () =>
+      api<{ items: Array<{ id: string; title: string; subjectName: string }> }>(
+        '/admin/online-classes',
+      ),
+    enabled: isAdmin && tab === 'users',
+  });
+
   const usersQuery = useQuery({
-    queryKey: ['admin-users', userSearch, userGrade, userClass, userAccessFilter, userPage],
+    queryKey: [
+      'admin-users',
+      userSearch,
+      userGrade,
+      userClass,
+      userOnlineClassId,
+      userAccessFilter,
+      userPage,
+    ],
     queryFn: () => {
       const sp = new URLSearchParams({ page: String(userPage), pageSize: '25' });
       if (userSearch.trim()) sp.set('q', userSearch.trim());
       if (userGrade) sp.set('grade', userGrade);
       if (userClass) sp.set('className', userClass);
+      if (userOnlineClassId) sp.set('onlineClassId', userOnlineClassId);
       if (userAccessFilter) sp.set('examAccess', userAccessFilter);
       return api<UsersResponse>(`/admin/users?${sp.toString()}`);
     },
@@ -414,6 +447,7 @@ export function AdminDashboard() {
   const [newQDifficulty, setNewQDifficulty] = useState<'BASIC' | 'STANDARD' | 'ADVANCED'>('STANDARD');
   const [newQTopic, setNewQTopic] = useState('');
   const [newQPrompt, setNewQPrompt] = useState('');
+  const [newQImageUrl, setNewQImageUrl] = useState('');
   const [newQPoints, setNewQPoints] = useState(6);
   const [newQExplanation, setNewQExplanation] = useState('');
   const [newQOptions, setNewQOptions] = useState(['', '', '', '']);
@@ -613,7 +647,10 @@ export function AdminDashboard() {
         kind: newQKind,
         difficulty: newQDifficulty,
         topic: newQTopic.trim(),
-        prompt: { text: newQPrompt.trim() },
+        prompt: {
+          text: newQPrompt.trim(),
+          ...(newQImageUrl ? { image: { src: newQImageUrl, alt: 'Hình minh họa câu hỏi' } } : {}),
+        },
         maxPoints: Number(newQPoints) || 6,
       };
 
@@ -652,6 +689,7 @@ export function AdminDashboard() {
       await api('/admin/questions', { method: 'POST', body: JSON.stringify(payload) });
       showMsg('success', 'Đã lưu câu hỏi mới vào Ngân hàng.');
       setNewQPrompt('');
+      setNewQImageUrl('');
       setNewQExplanation('');
       refreshAll();
     } catch (err) {
@@ -1744,8 +1782,9 @@ export function AdminDashboard() {
                     <label>Điểm tối đa</label>
                     <input
                       type="number"
+                      step="0.25"
                       className="admin-input"
-                      min={1}
+                      min={0.25}
                       max={150}
                       value={newQPoints}
                       onChange={(e) => setNewQPoints(Number(e.target.value))}
@@ -1754,14 +1793,70 @@ export function AdminDashboard() {
                 </div>
 
                 <div className="admin-field admin-field-block">
-                  <label>Nội dung câu hỏi</label>
+                  <label>Nội dung câu hỏi (Hỗ trợ LaTeX: $...$, $$...$$)</label>
+                  <LatexToolbar
+                    onInsert={(snippet) =>
+                      setNewQPrompt((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${snippet}`)
+                    }
+                  />
                   <textarea
                     className="admin-textarea admin-textarea-sm"
                     required
-                    placeholder="Nhập đề bài..."
+                    placeholder="Nhập đề bài... VD: Tính tích phân $\int_0^1 x^2\,dx$"
                     value={newQPrompt}
                     onChange={(e) => setNewQPrompt(e.target.value)}
                   />
+                  <div
+                    className="admin-actions-inline"
+                    style={{ marginTop: '8px', alignItems: 'center' }}
+                  >
+                    <label
+                      className="button button-secondary button-small"
+                      style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <FileUp size={14} /> Tải ảnh minh họa (PNG/JPG/WEBP)
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = async () => {
+                            try {
+                              setBusy(true);
+                              const res = await api<{ url: string }>('/admin/uploads/image', {
+                                method: 'POST',
+                                body: JSON.stringify({ dataUrl: String(reader.result) }),
+                              });
+                              setNewQImageUrl(res.url);
+                              showMsg('success', 'Đã tải ảnh minh họa câu hỏi thành công.');
+                            } catch (err) {
+                              showMsg(
+                                'error',
+                                err instanceof Error ? err.message : 'Tải ảnh thất bại.',
+                              );
+                            } finally {
+                              setBusy(false);
+                              e.target.value = '';
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                    </label>
+                    {newQImageUrl && (
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        onClick={() => setNewQImageUrl('')}
+                      >
+                        <X size={13} /> Gỡ ảnh
+                      </button>
+                    )}
+                  </div>
+                  <LatexLivePreview text={newQPrompt} imageSrc={newQImageUrl} />
                 </div>
 
                 {newQKind === 'SINGLE_CHOICE' && (
@@ -2018,10 +2113,16 @@ export function AdminDashboard() {
                   {(bankQuery.data?.items ?? []).map((item) => (
                     <tr key={item.id}>
                       <td>
-                        <div>
-                          {item.prompt.text.length > 150
-                            ? `${item.prompt.text.slice(0, 150)}...`
-                            : item.prompt.text}
+                        <div style={{ maxWidth: '420px', lineHeight: 1.55 }}>
+                          <RichContent
+                            content={{
+                              ...item.prompt,
+                              text:
+                                item.prompt.text.length > 220
+                                  ? `${item.prompt.text.slice(0, 220)}...`
+                                  : item.prompt.text,
+                            }}
+                          />
                         </div>
                         {item.topic && <span className="admin-subtext">Chủ đề: {item.topic}</span>}
                       </td>
@@ -2157,6 +2258,37 @@ export function AdminDashboard() {
                     </option>
                   ))}
                 </select>
+              </div>
+              <div className="admin-field">
+                <label>Quy chuẩn đề theo môn</label>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => {
+                    const preset = getSubjectMatrixPreset(genType, genSubject);
+                    setGenMinutes(preset.minutes);
+                    const nextBp: Record<
+                      QuestionKind,
+                      { count: number; difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED'; topic: string }
+                    > = {
+                      TRUE_FALSE: { count: 0, difficulty: 'ALL', topic: '' },
+                      SINGLE_CHOICE: { count: 0, difficulty: 'ALL', topic: '' },
+                      MATCHING: { count: 0, difficulty: 'ALL', topic: '' },
+                      SHORT_ANSWER: { count: 0, difficulty: 'ALL', topic: '' },
+                      ESSAY: { count: 0, difficulty: 'ALL', topic: '' },
+                    };
+                    for (const r of preset.rules) {
+                      nextBp[r.kind] = { count: r.count, difficulty: 'ALL', topic: '' };
+                    }
+                    setGenBlueprint(nextBp);
+                    showMsg('success', `Đã áp dụng: ${preset.standardNote}`);
+                  }}
+                >
+                  <Sparkles size={14} /> Áp dụng ma trận chuẩn
+                </button>
+                <span className="admin-subtext">
+                  {getSubjectMatrixPreset(genType, genSubject).standardNote}
+                </span>
               </div>
               <div className="admin-field">
                 <label>Thời gian làm bài (phút)</label>
@@ -2332,7 +2464,7 @@ export function AdminDashboard() {
                     <span
                       className={`admin-tag ${g.allowed > 0 ? 'admin-tag-success' : 'admin-tag-muted'}`}
                     >
-                      {g.allowed} / {g.total} HS được làm đề
+                      {g.allowed} / {g.total} học sinh được làm đề
                     </span>
                   </div>
                   <div className="admin-actions-inline">
@@ -2355,68 +2487,6 @@ export function AdminDashboard() {
                   </div>
                 </div>
               ))}
-            </div>
-
-            <h3>Chọn theo Lớp ({usersQuery.data?.summary.classes.length ?? 0} lớp)</h3>
-            <div className="admin-toolbar">
-              {(['', '10', '11', '12'] as const).map((g) => (
-                <button
-                  key={g || 'all'}
-                  type="button"
-                  className="admin-class-chip"
-                  aria-pressed={userGrade === g}
-                  onClick={() => {
-                    setUserGrade(g);
-                    setUserClass('');
-                    setUserPage(1);
-                  }}
-                >
-                  {g ? `Khối ${g}` : 'Tất cả khối'}
-                </button>
-              ))}
-              {userClass && (
-                <>
-                  <button
-                    type="button"
-                    className="button button-primary button-small"
-                    disabled={busy}
-                    onClick={() => void handleBulkAccess({ examAccess: true, className: userClass })}
-                  >
-                    Mở quyền cả lớp {userClass}
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-secondary button-small"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleBulkAccess({ examAccess: false, className: userClass })
-                    }
-                  >
-                    Thu hồi cả lớp {userClass}
-                  </button>
-                </>
-              )}
-            </div>
-            <div className="admin-class-grid">
-              {(usersQuery.data?.summary.classes ?? [])
-                .filter((c) => !userGrade || String(c.grade) === userGrade)
-                .map((c) => (
-                  <button
-                    key={c.className}
-                    type="button"
-                    className={`admin-class-chip ${c.allowed > 0 ? 'admin-class-chip-allowed' : ''}`}
-                    aria-pressed={userClass === c.className}
-                    onClick={() => {
-                      setUserClass(userClass === c.className ? '' : c.className);
-                      setUserPage(1);
-                    }}
-                  >
-                    <strong>{c.className}</strong>
-                    <span>
-                      {c.allowed}/{c.total}
-                    </span>
-                  </button>
-                ))}
             </div>
           </section>
 
@@ -2484,20 +2554,46 @@ export function AdminDashboard() {
           </details>
 
           <section className="admin-panel">
-            <h2>
-              Danh sách tài khoản ({usersQuery.data?.total ?? 0})
-              {userClass ? ` · Lớp ${userClass}` : ''}
-            </h2>
+            <h2>Danh sách học sinh & tài khoản ({usersQuery.data?.total ?? 0})</h2>
             <div className="admin-toolbar">
               <input
                 className="admin-input"
-                placeholder="Tìm theo tên, lớp hoặc tên đăng nhập..."
+                placeholder="Tìm tên, tài khoản, lớp, SĐT, email..."
                 value={userSearch}
                 onChange={(e) => {
                   setUserSearch(e.target.value);
                   setUserPage(1);
                 }}
               />
+              <select
+                className="admin-select"
+                value={userGrade}
+                onChange={(e) => {
+                  setUserGrade(e.target.value);
+                  setUserClass('');
+                  setUserPage(1);
+                }}
+              >
+                <option value="">Tất cả khối</option>
+                <option value="10">Khối 10</option>
+                <option value="11">Khối 11</option>
+                <option value="12">Khối 12</option>
+              </select>
+              <select
+                className="admin-select"
+                value={userOnlineClassId}
+                onChange={(e) => {
+                  setUserOnlineClassId(e.target.value);
+                  setUserPage(1);
+                }}
+              >
+                <option value="">Mọi lớp học trực tuyến</option>
+                {(adminOnlineClassesQuery.data?.items ?? []).map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.title} ({cls.subjectName})
+                  </option>
+                ))}
+              </select>
               <select
                 className="admin-select"
                 value={userAccessFilter}
@@ -2515,11 +2611,10 @@ export function AdminDashboard() {
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th>Tài khoản</th>
-                    <th>Lớp / Vai trò</th>
-                    <th>Quyền làm đề</th>
-                    <th>Lượt thi</th>
-                    <th>Trạng thái</th>
+                    <th>Thông tin học sinh</th>
+                    <th>Khối / Lớp & Liên hệ</th>
+                    <th>Lớp học trực tuyến</th>
+                    <th>Quyền & Trạng thái</th>
                     <th>Thao tác</th>
                   </tr>
                 </thead>
@@ -2531,38 +2626,67 @@ export function AdminDashboard() {
                         <td>
                           <strong>{u.fullName}</strong>
                           <span className="admin-subtext">{u.username}</span>
+                          {u.dateOfBirth && (
+                            <span className="admin-subtext">Ngày sinh: {u.dateOfBirth}</span>
+                          )}
                         </td>
                         <td>
                           <div className="admin-actions-inline">
+                            {u.grade && <span className="admin-tag">Khối {u.grade}</span>}
                             {u.className && <span className="admin-tag">{u.className}</span>}
-                            {u.roles.map((r) => (
-                              <span className="admin-tag admin-tag-muted" key={r}>
-                                {ROLE_LABELS[r] ?? r}
-                              </span>
-                            ))}
+                            {isStaff &&
+                              u.roles.map((r) => (
+                                <span className="admin-tag admin-tag-muted" key={r}>
+                                  {ROLE_LABELS[r] ?? r}
+                                </span>
+                              ))}
                           </div>
-                        </td>
-                        <td>
-                          {isStaff ? (
-                            <span className="admin-tag admin-tag-success">Toàn quyền</span>
-                          ) : (
-                            <span
-                              className={`admin-tag ${u.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
-                            >
-                              {u.examAccess ? 'Được làm đề' : 'Chưa cấp quyền'}
+                          {(u.phone || u.email) && (
+                            <span className="admin-subtext">
+                              {[u.phone, u.email].filter(Boolean).join(' · ')}
                             </span>
                           )}
                         </td>
-                        <td>{u.attemptCount}</td>
                         <td>
-                          <span
-                            className={`admin-tag ${u.active ? 'admin-tag-success' : 'admin-tag-danger'}`}
-                          >
-                            {u.active ? 'Hoạt động' : 'Đã khóa'}
-                          </span>
+                          {u.onlineClasses && u.onlineClasses.length > 0 ? (
+                            <div className="admin-actions-inline">
+                              {u.onlineClasses.map((cls) => (
+                                <span className="admin-tag admin-tag-success" key={cls.id}>
+                                  {cls.title}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="admin-subtext">Chưa ghi danh</span>
+                          )}
                         </td>
                         <td>
                           <div className="admin-actions-inline">
+                            {isStaff ? (
+                              <span className="admin-tag admin-tag-success">Toàn quyền</span>
+                            ) : (
+                              <span
+                                className={`admin-tag ${u.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                              >
+                                {u.examAccess ? 'Được làm đề' : 'Chưa cấp quyền'}
+                              </span>
+                            )}
+                            <span
+                              className={`admin-tag ${u.active ? 'admin-tag-success' : 'admin-tag-danger'}`}
+                            >
+                              {u.active ? 'Hoạt động' : 'Đã khóa'}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="admin-actions-inline">
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => setProfileUserId(u.id)}
+                            >
+                              <UserIcon size={14} /> Hồ sơ
+                            </button>
                             {!isStaff && (
                               <button
                                 type="button"
@@ -2655,6 +2779,13 @@ export function AdminDashboard() {
         onClose={() => setGradingAttemptId(null)}
         onGraded={() => {
           showMsg('success', 'Đã lưu điểm chấm tự luận thành công.');
+          refreshAll();
+        }}
+      />
+      <StudentProfileModal
+        userId={profileUserId}
+        onClose={() => setProfileUserId(null)}
+        onUpdated={() => {
           refreshAll();
         }}
       />

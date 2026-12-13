@@ -299,6 +299,7 @@ export class AdminService {
     q?: string;
     grade?: number;
     className?: string;
+    onlineClassId?: string;
     examAccess?: string;
     role?: string;
     page: number;
@@ -311,11 +312,16 @@ export class AdminService {
               { username: { contains: query.q, mode: 'insensitive' } },
               { fullName: { contains: query.q, mode: 'insensitive' } },
               { className: { contains: query.q, mode: 'insensitive' } },
+              { phone: { contains: query.q, mode: 'insensitive' } },
+              { email: { contains: query.q, mode: 'insensitive' } },
             ],
           }
         : {}),
       ...(query.grade ? { grade: query.grade } : {}),
-      ...(query.className ? { className: query.className } : {}),
+      ...(query.className ? { className: { equals: query.className, mode: 'insensitive' } } : {}),
+      ...(query.onlineClassId
+        ? { classMemberships: { some: { classId: query.onlineClassId } } }
+        : {}),
       ...(query.examAccess === 'true'
         ? { examAccess: true }
         : query.examAccess === 'false'
@@ -338,8 +344,20 @@ export class AdminService {
           active: true,
           grade: true,
           className: true,
+          dateOfBirth: true,
+          phone: true,
+          email: true,
+          schoolName: true,
+          note: true,
           examAccess: true,
           createdAt: true,
+          classMemberships: {
+            select: {
+              onlineClass: {
+                select: { id: true, title: true, subjectName: true, teacherName: true },
+              },
+            },
+          },
           _count: { select: { attempts: true } },
         },
       }),
@@ -386,9 +404,15 @@ export class AdminService {
         active: u.active,
         grade: u.grade,
         className: u.className,
+        dateOfBirth: u.dateOfBirth,
+        phone: u.phone,
+        email: u.email,
+        schoolName: u.schoolName,
+        note: u.note,
         examAccess: u.examAccess,
         createdAt: u.createdAt.toISOString(),
         attemptCount: u._count.attempts,
+        onlineClasses: u.classMemberships.map((m) => m.onlineClass),
       })),
       total,
       page: query.page,
@@ -404,6 +428,95 @@ export class AdminService {
     };
   }
 
+  async getUserProfile(id: string) {
+    const u = await this.db.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        roles: true,
+        active: true,
+        grade: true,
+        className: true,
+        dateOfBirth: true,
+        phone: true,
+        email: true,
+        schoolName: true,
+        note: true,
+        examAccess: true,
+        createdAt: true,
+        classMemberships: {
+          orderBy: { addedAt: 'desc' },
+          select: {
+            addedAt: true,
+            onlineClass: {
+              select: { id: true, title: true, subjectName: true, teacherName: true },
+            },
+          },
+        },
+        attempts: {
+          orderBy: { startedAt: 'desc' },
+          take: 15,
+          select: {
+            id: true,
+            status: true,
+            mode: true,
+            startedAt: true,
+            submittedAt: true,
+            grade: true,
+            version: {
+              select: {
+                maxPoints: true,
+                exam: { select: { id: true, title: true, typeCode: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!u) throw new NotFoundException('Không tìm thấy tài khoản.');
+    return {
+      id: u.id,
+      username: u.username,
+      fullName: u.fullName,
+      roles: u.roles,
+      active: u.active,
+      grade: u.grade,
+      className: u.className,
+      dateOfBirth: u.dateOfBirth,
+      phone: u.phone,
+      email: u.email,
+      schoolName: u.schoolName,
+      note: u.note,
+      examAccess: u.examAccess,
+      createdAt: u.createdAt.toISOString(),
+      onlineClasses: u.classMemberships.map((m) => ({
+        ...m.onlineClass,
+        addedAt: m.addedAt.toISOString(),
+      })),
+      attempts: u.attempts.map((a) => {
+        const g = (a.grade ?? null) as {
+          autoPoints?: number;
+          totalPoints?: number | null;
+          pendingManual?: boolean;
+        } | null;
+        return {
+          id: a.id,
+          examTitle: a.version.exam.title,
+          typeCode: a.version.exam.typeCode,
+          status: a.status,
+          mode: a.mode,
+          score: g ? (g.totalPoints ?? g.autoPoints ?? null) : null,
+          pendingManual: Boolean(g?.pendingManual),
+          maxPoints: a.version.maxPoints,
+          startedAt: a.startedAt.toISOString(),
+          submittedAt: a.submittedAt?.toISOString() ?? null,
+        };
+      }),
+    };
+  }
+
   async createUser(
     actorId: string,
     input: {
@@ -413,6 +526,11 @@ export class AdminService {
       roles: string[];
       grade?: number | null;
       className?: string | null;
+      dateOfBirth?: string | null;
+      phone?: string | null;
+      email?: string | null;
+      schoolName?: string | null;
+      note?: string | null;
       examAccess?: boolean;
     },
   ) {
@@ -428,6 +546,11 @@ export class AdminService {
           roles: input.roles,
           grade: input.grade ?? null,
           className: input.className?.trim() || null,
+          dateOfBirth: input.dateOfBirth?.trim() || null,
+          phone: input.phone?.trim() || null,
+          email: input.email?.trim() || null,
+          schoolName: input.schoolName?.trim() || null,
+          note: input.note?.trim() || null,
           examAccess: input.examAccess ?? !input.roles.includes('STUDENT'),
           active: true,
         },
@@ -465,6 +588,11 @@ export class AdminService {
       examAccess?: boolean;
       grade?: number | null;
       className?: string | null;
+      dateOfBirth?: string | null;
+      phone?: string | null;
+      email?: string | null;
+      schoolName?: string | null;
+      note?: string | null;
       password?: string;
     },
     actorRoles: string[] = ['ADMIN'],
@@ -497,6 +625,11 @@ export class AdminService {
     if (input.className !== undefined) {
       data.className = input.className?.trim() || null;
     }
+    if (input.dateOfBirth !== undefined) data.dateOfBirth = input.dateOfBirth?.trim() || null;
+    if (input.phone !== undefined) data.phone = input.phone?.trim() || null;
+    if (input.email !== undefined) data.email = input.email?.trim() || null;
+    if (input.schoolName !== undefined) data.schoolName = input.schoolName?.trim() || null;
+    if (input.note !== undefined) data.note = input.note?.trim() || null;
     if (input.password) {
       data.passwordHash = await hashPassword(input.password);
       data.mustChangePassword = true;

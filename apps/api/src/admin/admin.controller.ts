@@ -126,6 +126,7 @@ export class AdminController {
     @Query('q') q?: string,
     @Query('grade') grade?: string,
     @Query('className') className?: string,
+    @Query('onlineClassId') onlineClassId?: string,
     @Query('examAccess') examAccess?: string,
     @Query('role') role?: string,
     @Query('page') page?: string,
@@ -137,11 +138,17 @@ export class AdminController {
       q,
       grade: parsedGrade,
       className,
+      onlineClassId,
       examAccess,
       role,
       page: Math.max(1, Number(page) || 1),
       pageSize: Math.min(100, Math.max(1, Number(pageSize) || 25)),
     });
+  }
+
+  @Get('users/:id')
+  getUserProfile(@Param('id') id: string) {
+    return this.admin.getUserProfile(id);
   }
 
   @Post('users')
@@ -156,7 +163,12 @@ export class AdminController {
         password: z.string().min(8).max(128),
         roles: z.array(z.enum(['STUDENT', 'TEACHER', 'ADMIN'])).min(1).max(3),
         grade: z.number().int().min(10).max(12).nullable().optional(),
-        className: z.string().trim().max(20).nullable().optional(),
+        className: z.string().trim().max(30).nullable().optional(),
+        dateOfBirth: z.string().trim().max(30).nullable().optional(),
+        phone: z.string().trim().max(30).nullable().optional(),
+        email: z.string().trim().max(120).nullable().optional(),
+        schoolName: z.string().trim().max(160).nullable().optional(),
+        note: z.string().trim().max(500).nullable().optional(),
         examAccess: z.boolean().optional(),
       })
       .strict()
@@ -197,7 +209,12 @@ export class AdminController {
         active: z.boolean().optional(),
         examAccess: z.boolean().optional(),
         grade: z.number().int().min(10).max(12).nullable().optional(),
-        className: z.string().trim().max(20).nullable().optional(),
+        className: z.string().trim().max(30).nullable().optional(),
+        dateOfBirth: z.string().trim().max(30).nullable().optional(),
+        phone: z.string().trim().max(30).nullable().optional(),
+        email: z.string().trim().max(120).nullable().optional(),
+        schoolName: z.string().trim().max(160).nullable().optional(),
+        note: z.string().trim().max(500).nullable().optional(),
         password: z.string().min(8).max(128).optional(),
       })
       .strict()

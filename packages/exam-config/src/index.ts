@@ -313,3 +313,9 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   ADMIN_ONLINE_CLASS_MEMBERS_ADDED: 'Thêm học sinh vào lớp học',
   ADMIN_ONLINE_CLASS_MEMBER_REMOVED: 'Xóa học sinh khỏi lớp học',
 };
+
+export {
+  getSubjectMatrixPreset,
+  type SubjectMatrixPreset,
+  type SubjectMatrixRule,
+} from './blueprints.ts';

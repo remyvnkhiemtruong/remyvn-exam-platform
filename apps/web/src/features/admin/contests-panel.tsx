@@ -20,7 +20,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatExamCode } from '../../../../../packages/exam-config/src/index';
+import { formatExamCode, getSubjectMatrixPreset } from '../../../../../packages/exam-config/src/index';
 
 type AdminContest = {
   id: string;
@@ -258,45 +258,28 @@ export function ContestsPanel() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function applyCalibratedPreset(nextType: 'VSAT' | 'THPT', nextSlug: string) {
+    const preset = getSubjectMatrixPreset(nextType, nextSlug);
+    const byKind = new Map(preset.rules.map((r) => [r.kind, r.count]));
+    setCountTrueFalse(String(byKind.get('TRUE_FALSE') ?? 0));
+    setCountSingleChoice(String(byKind.get('SINGLE_CHOICE') ?? 0));
+    setCountMatching(String(byKind.get('MATCHING') ?? 0));
+    setCountShortAnswer(String(byKind.get('SHORT_ANSWER') ?? 0));
+    setCountEssay(String(byKind.get('ESSAY') ?? 0));
+    setTimeLimitMinutes(String(preset.minutes));
+  }
+
   function handleBankTypeChange(nextType: 'VSAT' | 'THPT') {
     setBankTypeCode(nextType);
     const list = SUBJECTS_BY_TYPE[nextType] ?? [];
-    setBankSubjectSlug(list[0]?.slug ?? 'ngu-van');
-    if (nextType === 'THPT') {
-      setCountTrueFalse('4');
-      setCountSingleChoice('12');
-      setCountMatching('0');
-      setCountShortAnswer('6');
-      setCountEssay('0');
-      setTimeLimitMinutes('50');
-    } else {
-      setCountTrueFalse('9');
-      setCountSingleChoice('6');
-      setCountMatching('1');
-      setCountShortAnswer('4');
-      setCountEssay('1');
-      setTimeLimitMinutes('90');
-    }
+    const firstSlug = list[0]?.slug ?? 'ngu-van';
+    setBankSubjectSlug(firstSlug);
+    applyCalibratedPreset(nextType, firstSlug);
   }
 
   function handleSubjectChange(nextSlug: string) {
     setBankSubjectSlug(nextSlug);
-    if (bankTypeCode === 'VSAT') {
-      if (nextSlug === 'ngu-van') {
-        setCountTrueFalse('9');
-        setCountSingleChoice('6');
-        setCountMatching('1');
-        setCountShortAnswer('4');
-        setCountEssay('1');
-      } else {
-        setCountTrueFalse('9');
-        setCountSingleChoice('6');
-        setCountMatching('5');
-        setCountShortAnswer('5');
-        setCountEssay('0');
-      }
-      setTimeLimitMinutes('90');
-    }
+    applyCalibratedPreset(bankTypeCode, nextSlug);
   }
 
   async function handleSubmit(e: FormEvent) {

@@ -15,6 +15,11 @@ model User {
   mustChangePassword Boolean @default(true)
   grade Int?
   className String?
+  dateOfBirth String?
+  phone String?
+  email String?
+  schoolName String?
+  note String?
   examAccess Boolean @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

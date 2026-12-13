@@ -134,6 +134,11 @@ export interface User {
   mustChangePassword?: boolean;
   grade?: number | null;
   className?: string | null;
+  dateOfBirth?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  schoolName?: string | null;
+  note?: string | null;
 }
 export interface Attempt {
   phase?: SectionPhase;

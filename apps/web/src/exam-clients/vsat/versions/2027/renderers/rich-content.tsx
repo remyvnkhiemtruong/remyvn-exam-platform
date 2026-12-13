@@ -78,7 +78,7 @@ export function RichContent({ content }: { content: Content }) {
   );
   return (
     <>
-      <span className="rich-text">
+      <span className="rich-text" style={{ whiteSpace: 'pre-line' }}>
         <MathText text={content.text ?? ''} />
       </span>
       {formulaHtml && (

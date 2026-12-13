@@ -27,18 +27,27 @@ export default function Student() {
       }>('/student/attempts'),
     enabled: !!user.data,
   });
+  const onlineClasses = useQuery({
+    queryKey: ['student-profile-classes'],
+    queryFn: () =>
+      api<{
+        permitted: boolean;
+        items: Array<{ id: string; title: string; subjectName: string; teacherName: string }>;
+      }>('/online-classes'),
+    enabled: !!user.data,
+  });
   return (
     <div className="container section student-dashboard">
       <div className="dashboard-heading">
         <div>
           <p className="eyebrow">
-            KHÔNG GIAN HỌC TẬP
+            HỒ SƠ HỌC SINH
             {user.data?.className ? ` · LỚP ${user.data.className}` : ''}
           </p>
-          <h1>{user.data?.fullName ?? 'Bài làm của tôi'}</h1>
+          <h1>{user.data?.fullName ?? 'Hồ sơ cá nhân'}</h1>
         </div>
-        <Link className="button button-secondary" href="/exams">
-          <BookOpen size={17} /> Chọn đề mới
+        <Link className="button button-secondary" href="/contests">
+          <BookOpen size={17} /> Xem lịch kỳ thi
         </Link>
       </div>
       {user.isPending ? (
@@ -57,6 +66,68 @@ export default function Student() {
         </div>
       ) : (
         <>
+          <section
+            style={{
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
+              borderRadius: '12px',
+              padding: '20px',
+              marginBottom: '20px',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+              gap: '12px 20px',
+            }}
+            aria-label="Thông tin học sinh"
+          >
+            <div>
+              <div className="portal-table-sub">Tên đăng nhập</div>
+              <strong>{user.data.username}</strong>
+            </div>
+            <div>
+              <div className="portal-table-sub">Khối / Lớp</div>
+              <strong>
+                {user.data.grade ? `Khối ${user.data.grade}` : '—'}
+                {user.data.className ? ` · ${user.data.className}` : ''}
+              </strong>
+            </div>
+            <div>
+              <div className="portal-table-sub">Ngày sinh</div>
+              <strong>{user.data.dateOfBirth || 'Chưa cập nhật'}</strong>
+            </div>
+            <div>
+              <div className="portal-table-sub">Số điện thoại</div>
+              <strong>{user.data.phone || 'Chưa cập nhật'}</strong>
+            </div>
+            <div>
+              <div className="portal-table-sub">Email</div>
+              <strong>{user.data.email || 'Chưa cập nhật'}</strong>
+            </div>
+            <div>
+              <div className="portal-table-sub">Trường học</div>
+              <strong>{user.data.schoolName || 'Chưa cập nhật'}</strong>
+            </div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <div className="portal-table-sub" style={{ marginBottom: '6px' }}>
+                Lớp học trực tuyến đang học
+              </div>
+              {onlineClasses.data?.items.length ? (
+                <div className="portal-table-badges">
+                  {onlineClasses.data.items.map((cls) => (
+                    <Link
+                      key={cls.id}
+                      href="/online-class"
+                      className="status-badge status-badge-progress"
+                    >
+                      {cls.title} ({cls.subjectName})
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <span className="portal-table-sub">Chưa ghi danh lớp học trực tuyến nào.</span>
+              )}
+            </div>
+          </section>
+
           {user.data.roles.includes('STUDENT') &&
             !user.data.roles.includes('ADMIN') &&
             !user.data.roles.includes('TEACHER') &&
@@ -64,11 +135,8 @@ export default function Student() {
               <div role="status" className="notice-warning">
                 <ShieldAlert size={20} />
                 <div>
-                  <strong>Tài khoản chưa được cấp quyền làm đề thi</strong>
-                  <p>
-                    Bạn đã đăng nhập thành công, nhưng tài khoản hiện chưa có quyền mở phòng thi.
-                    Vui lòng liên hệ giáo viên hoặc quản trị viên để được cấp quyền truy cập đề.
-                  </p>
+                  <strong>Tài khoản chưa được cấp quyền làm đề</strong>
+                  <p>Liên hệ giáo viên hoặc quản trị viên để được cấp quyền làm đề.</p>
                 </div>
               </div>
             )}

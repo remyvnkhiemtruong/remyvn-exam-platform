@@ -239,3 +239,167 @@ export const examBlueprints: Record<ExamBlueprint['code'], ExamBlueprint> = {
 export function getExamBlueprint(code: string): ExamBlueprint | undefined {
   return examBlueprints[code.toUpperCase() as ExamBlueprint['code']];
 }
+
+
+export interface SubjectMatrixRule {
+  kind: 'TRUE_FALSE' | 'SINGLE_CHOICE' | 'MATCHING' | 'SHORT_ANSWER' | 'ESSAY';
+  count: number;
+  pointsPerQuestion: number;
+  sectionTitle: string;
+}
+
+export interface SubjectMatrixPreset {
+  typeCode: string;
+  subjectSlug: string;
+  minutes: number;
+  maxPoints: number;
+  standardNote: string;
+  rules: SubjectMatrixRule[];
+}
+
+export function getSubjectMatrixPreset(typeCode: string, subjectSlug: string): SubjectMatrixPreset {
+  const code = typeCode.toUpperCase();
+  const slug = subjectSlug.toLowerCase();
+
+  if (code === 'THPT') {
+    if (slug.includes('toan')) {
+      return {
+        typeCode: 'THPT',
+        subjectSlug,
+        minutes: 90,
+        maxPoints: 10,
+        standardNote: 'Chuẩn THPT GDPT 2018 — Toán: 12 TN (3đ) + 4 Đúng/Sai (4đ) + 6 Trả lời ngắn (3đ), 90 phút.',
+        rules: [
+          { kind: 'SINGLE_CHOICE', count: 12, pointsPerQuestion: 0.25, sectionTitle: 'Phần I. Trắc nghiệm 4 lựa chọn' },
+          { kind: 'TRUE_FALSE', count: 4, pointsPerQuestion: 1, sectionTitle: 'Phần II. Trắc nghiệm Đúng / Sai' },
+          { kind: 'SHORT_ANSWER', count: 6, pointsPerQuestion: 0.5, sectionTitle: 'Phần III. Trả lời ngắn' },
+        ],
+      };
+    }
+    if (slug.includes('tieng-anh')) {
+      return {
+        typeCode: 'THPT',
+        subjectSlug,
+        minutes: 50,
+        maxPoints: 10,
+        standardNote: 'Chuẩn THPT GDPT 2018 — Tiếng Anh: 40 câu Trắc nghiệm 4 lựa chọn (10đ), 50 phút.',
+        rules: [
+          { kind: 'SINGLE_CHOICE', count: 40, pointsPerQuestion: 0.25, sectionTitle: 'Trắc nghiệm 4 lựa chọn' },
+        ],
+      };
+    }
+    if (slug.includes('lich-su')) {
+      return {
+        typeCode: 'THPT',
+        subjectSlug,
+        minutes: 50,
+        maxPoints: 10,
+        standardNote: 'Chuẩn THPT GDPT 2018 — Lịch sử: 24 TN (6đ) + 4 Đúng/Sai (4đ), 50 phút.',
+        rules: [
+          { kind: 'SINGLE_CHOICE', count: 24, pointsPerQuestion: 0.25, sectionTitle: 'Phần I. Trắc nghiệm 4 lựa chọn' },
+          { kind: 'TRUE_FALSE', count: 4, pointsPerQuestion: 1, sectionTitle: 'Phần II. Trắc nghiệm Đúng / Sai' },
+        ],
+      };
+    }
+    if (slug.includes('ngu-van')) {
+      return {
+        typeCode: 'THPT',
+        subjectSlug,
+        minutes: 120,
+        maxPoints: 10,
+        standardNote: 'Chuẩn THPT GDPT 2018 — Ngữ văn: Đọc hiểu & Viết tự luận (10đ), 120 phút.',
+        rules: [
+          { kind: 'ESSAY', count: 2, pointsPerQuestion: 5, sectionTitle: 'Tự luận (Đọc hiểu & Viết)' },
+        ],
+      };
+    }
+    return {
+      typeCode: 'THPT',
+      subjectSlug,
+      minutes: 50,
+      maxPoints: 10,
+      standardNote: 'Chuẩn THPT GDPT 2018 — KHTN/Địa lí: 18 TN (4,5đ) + 4 Đúng/Sai (4đ) + 6 Trả lời ngắn (1,5đ), 50 phút.',
+      rules: [
+        { kind: 'SINGLE_CHOICE', count: 18, pointsPerQuestion: 0.25, sectionTitle: 'Phần I. Trắc nghiệm 4 lựa chọn' },
+        { kind: 'TRUE_FALSE', count: 4, pointsPerQuestion: 1, sectionTitle: 'Phần II. Trắc nghiệm Đúng / Sai' },
+        { kind: 'SHORT_ANSWER', count: 6, pointsPerQuestion: 0.25, sectionTitle: 'Phần III. Trả lời ngắn' },
+      ],
+    };
+  }
+
+  if (code === 'VACT') {
+    return {
+      typeCode: 'VACT',
+      subjectSlug,
+      minutes: 150,
+      maxPoints: 1200,
+      standardNote: 'Chuẩn V-ACT ĐHQG TP.HCM: 120 câu Trắc nghiệm 4 lựa chọn (1.200đ), 150 phút.',
+      rules: [
+        { kind: 'SINGLE_CHOICE', count: 120, pointsPerQuestion: 10, sectionTitle: 'Trắc nghiệm 4 lựa chọn' },
+      ],
+    };
+  }
+
+  if (code === 'HSCA') {
+    if (slug.includes('ngu-van')) {
+      return {
+        typeCode: 'HSCA',
+        subjectSlug,
+        minutes: 90,
+        maxPoints: 10,
+        standardNote: 'Chuẩn H-SCA ĐHSP TP.HCM — Ngữ văn: 20 TN + 2 Tự luận (10đ), 90 phút.',
+        rules: [
+          { kind: 'SINGLE_CHOICE', count: 20, pointsPerQuestion: 0.2, sectionTitle: 'Phần I. Trắc nghiệm đọc hiểu' },
+          { kind: 'ESSAY', count: 2, pointsPerQuestion: 3, sectionTitle: 'Phần II. Viết tự luận' },
+        ],
+      };
+    }
+    return {
+      typeCode: 'HSCA',
+      subjectSlug,
+      minutes: 90,
+      maxPoints: 10,
+      standardNote: 'Chuẩn H-SCA ĐHSP TP.HCM: 20 TN (5đ) + 10 Đúng/Sai (2,5đ) + 10 Trả lời ngắn (2,5đ), 90 phút.',
+      rules: [
+        { kind: 'SINGLE_CHOICE', count: 20, pointsPerQuestion: 0.25, sectionTitle: 'Phần I. Trắc nghiệm 4 lựa chọn' },
+        { kind: 'TRUE_FALSE', count: 10, pointsPerQuestion: 0.25, sectionTitle: 'Phần II. Đúng / Sai' },
+        { kind: 'SHORT_ANSWER', count: 10, pointsPerQuestion: 0.25, sectionTitle: 'Phần III. Trả lời ngắn' },
+      ],
+    };
+  }
+
+  // Default: V-SAT
+  if (slug.includes('ngu-van')) {
+    return {
+      typeCode: 'VSAT',
+      subjectSlug,
+      minutes: 90,
+      maxPoints: 150,
+      standardNote: 'Chuẩn V-SAT Ngữ văn: 9 Đúng/Sai (54đ) + 6 TN (36đ) + 1 Ghép cặp (6đ) + 4 Trả lời ngắn (24đ) + 1 Tự luận (30đ) = 21 câu, 150đ, 90 phút.',
+      rules: [
+        { kind: 'TRUE_FALSE', count: 9, pointsPerQuestion: 6, sectionTitle: 'Phần I. Trắc nghiệm Đúng / Sai' },
+        { kind: 'SINGLE_CHOICE', count: 6, pointsPerQuestion: 6, sectionTitle: 'Phần II. Trắc nghiệm 4 lựa chọn' },
+        { kind: 'MATCHING', count: 1, pointsPerQuestion: 6, sectionTitle: 'Phần III. Câu hỏi ghép cặp' },
+        { kind: 'SHORT_ANSWER', count: 4, pointsPerQuestion: 6, sectionTitle: 'Phần IV. Trả lời ngắn' },
+        { kind: 'ESSAY', count: 1, pointsPerQuestion: 30, sectionTitle: 'Phần V. Tự luận' },
+      ],
+    };
+  }
+
+  const isMath = slug === 'toan' || slug.endsWith('-toan');
+  return {
+    typeCode: 'VSAT',
+    subjectSlug,
+    minutes: isMath ? 90 : 60,
+    maxPoints: 150,
+    standardNote: isMath
+      ? 'Chuẩn V-SAT Toán: 9 Đúng/Sai (54đ) + 6 TN (36đ) + 5 Ghép cặp (30đ) + 5 Trả lời ngắn (30đ) = 25 câu, 150đ, 90 phút.'
+      : 'Chuẩn V-SAT (Lý/Hóa/Sinh/Sử/Địa/Anh): 9 Đúng/Sai (54đ) + 6 TN (36đ) + 5 Ghép cặp (30đ) + 5 Trả lời ngắn (30đ) = 25 câu, 150đ, 60 phút.',
+    rules: [
+      { kind: 'TRUE_FALSE', count: 9, pointsPerQuestion: 6, sectionTitle: 'Phần I. Trắc nghiệm Đúng / Sai' },
+      { kind: 'SINGLE_CHOICE', count: 6, pointsPerQuestion: 6, sectionTitle: 'Phần II. Trắc nghiệm 4 lựa chọn' },
+      { kind: 'MATCHING', count: 5, pointsPerQuestion: 6, sectionTitle: 'Phần III. Câu hỏi ghép cặp' },
+      { kind: 'SHORT_ANSWER', count: 5, pointsPerQuestion: 6, sectionTitle: 'Phần IV. Trả lời ngắn' },
+    ],
+  };
+}
