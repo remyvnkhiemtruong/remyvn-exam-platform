@@ -17,7 +17,20 @@ import type { AuthRequest } from '../auth/auth.service.ts';
 import { AdminGuard } from '../admin/admin.guard.ts';
 import { OnlineClassService } from './online-class.service.ts';
 
-const createSchema = z
+const httpsUrl = z
+  .string()
+  .trim()
+  .url()
+  .max(500)
+  .refine((v) => {
+    try {
+      return new URL(v).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Đường dẫn phải sử dụng giao thức https://');
+
+const baseOnlineClassSchema = z
   .object({
     title: z.string().trim().min(3).max(200),
     subjectName: z.string().trim().min(2).max(100),
@@ -25,16 +38,23 @@ const createSchema = z
     description: z.string().trim().max(2000).optional(),
     startsAt: z.string().datetime(),
     endsAt: z.string().datetime(),
-    meetUrl: z.string().trim().url().max(500),
-    youtubeUrl: z.string().trim().url().max(500).nullable().optional(),
-    accessMode: z.enum(['OPEN_TO_ALLOWED', 'RESTRICTED']).default('OPEN_TO_ALLOWED'),
-    allowedGrades: z.array(z.number().int().min(10).max(12)).max(3).default([]),
-    allowedClasses: z.array(z.string().trim().min(1).max(20)).max(100).default([]),
-    published: z.boolean().default(true),
+    meetUrl: httpsUrl,
+    youtubeUrl: httpsUrl.nullable().optional(),
+    accessMode: z.enum(['OPEN_TO_ALLOWED', 'RESTRICTED']),
+    allowedGrades: z.array(z.number().int().min(10).max(12)).max(3),
+    allowedClasses: z.array(z.string().trim().min(1).max(20)).max(100),
+    published: z.boolean(),
   })
   .strict();
 
-const updateSchema = createSchema.partial();
+const createSchema = baseOnlineClassSchema.extend({
+  accessMode: z.enum(['OPEN_TO_ALLOWED', 'RESTRICTED']).default('OPEN_TO_ALLOWED'),
+  allowedGrades: z.array(z.number().int().min(10).max(12)).max(3).default([]),
+  allowedClasses: z.array(z.string().trim().min(1).max(20)).max(100).default([]),
+  published: z.boolean().default(true),
+});
+
+const updateSchema = baseOnlineClassSchema.partial().strict();
 
 @ApiTags('OnlineClasses')
 @ApiCookieAuth('exam_session')

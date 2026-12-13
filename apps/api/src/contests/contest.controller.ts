@@ -17,7 +17,7 @@ import type { AuthRequest } from '../auth/auth.service.ts';
 import { AdminGuard } from '../admin/admin.guard.ts';
 import { ContestService } from './contest.service.ts';
 
-const contestSchema = z
+const baseContestSchema = z
   .object({
     code: z
       .string()
@@ -29,17 +29,26 @@ const contestSchema = z
     startsAt: z.string().datetime(),
     endsAt: z.string().datetime(),
     timeLimitMinutes: z.number().int().min(5).max(360).nullable().optional(),
-    isPrivate: z.boolean().default(true),
+    isPrivate: z.boolean(),
     accessCode: z.string().trim().max(60).nullable().optional(),
-    scoreboardVisibility: z.enum(['VISIBLE', 'FROZEN', 'HIDDEN']).default('HIDDEN'),
-    scoreboardPublished: z.boolean().default(false),
-    freezeBeforeEndMinutes: z.number().int().min(0).max(180).default(30),
-    allowVirtualAfterEnd: z.boolean().default(true),
-    published: z.boolean().default(true),
+    scoreboardVisibility: z.enum(['VISIBLE', 'FROZEN', 'HIDDEN']),
+    scoreboardPublished: z.boolean(),
+    freezeBeforeEndMinutes: z.number().int().min(0).max(180),
+    allowVirtualAfterEnd: z.boolean(),
+    published: z.boolean(),
   })
   .strict();
 
-const updateContestSchema = contestSchema.partial();
+const createContestSchema = baseContestSchema.extend({
+  isPrivate: z.boolean().default(true),
+  scoreboardVisibility: z.enum(['VISIBLE', 'FROZEN', 'HIDDEN']).default('HIDDEN'),
+  scoreboardPublished: z.boolean().default(false),
+  freezeBeforeEndMinutes: z.number().int().min(0).max(180).default(30),
+  allowVirtualAfterEnd: z.boolean().default(true),
+  published: z.boolean().default(true),
+});
+
+const updateContestSchema = baseContestSchema.partial().strict();
 
 @ApiTags('Contests')
 @ApiCookieAuth('exam_session')
@@ -68,7 +77,7 @@ export class ContestController {
   @UseGuards(AdminGuard)
   @Post('admin/contests')
   create(@Req() req: AuthRequest, @Body() body: unknown) {
-    const input = contestSchema.parse(body);
+    const input = createContestSchema.parse(body);
     return this.contests.create(req.user.id, input);
   }
 

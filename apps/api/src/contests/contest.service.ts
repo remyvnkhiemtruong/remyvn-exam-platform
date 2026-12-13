@@ -188,6 +188,9 @@ export class ContestService {
     const now = Date.now();
     const status = contestStatus(c.startsAt, c.endsAt, now);
     const isStaff = actorRoles.includes('ADMIN') || actorRoles.includes('TEACHER');
+    if (!isStaff && !c.published) {
+      throw new NotFoundException('Không tìm thấy kỳ thi.');
+    }
     if (!isStaff && !(status === 'ENDED' && c.scoreboardPublished)) {
       throw new ForbiddenException(
         'Bảng xếp hạng chỉ được công bố sau khi kỳ thi kết thúc và được quản trị viên hoặc giáo viên cho phép.',

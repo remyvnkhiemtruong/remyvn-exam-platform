@@ -53,6 +53,10 @@ export function OnlineClassesPanel() {
       setNotice({ kind: 'error', text: 'Vui lòng chọn thời gian bắt đầu và kết thúc.' });
       return;
     }
+    if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) {
+      setNotice({ kind: 'error', text: 'Thời gian kết thúc phải sau thời gian bắt đầu.' });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -256,7 +260,7 @@ export function OnlineClassesPanel() {
               </label>
             </>
           )}
-          <label style={{ gridColumn: '1 / -1' }}>
+          <label className="admin-form-full">
             Mô tả nội dung
             <textarea
               className="admin-textarea"
@@ -266,7 +270,7 @@ export function OnlineClassesPanel() {
               placeholder="Nội dung buổi học, tài liệu cần chuẩn bị..."
             />
           </label>
-          <div style={{ gridColumn: '1 / -1' }}>
+          <div className="admin-form-full">
             <button type="submit" className="button button-primary" disabled={busy}>
               <Video size={16} aria-hidden="true" /> Lưu lịch học online
             </button>
@@ -289,6 +293,27 @@ export function OnlineClassesPanel() {
               </tr>
             </thead>
             <tbody>
+              {listQuery.isPending && (
+                <tr>
+                  <td colSpan={4} className="admin-table-empty">
+                    Đang tải danh sách lớp học...
+                  </td>
+                </tr>
+              )}
+              {listQuery.error && (
+                <tr>
+                  <td colSpan={4} className="admin-table-empty">
+                    Không tải được danh sách lớp học.{' '}
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => void listQuery.refetch()}
+                    >
+                      Thử lại
+                    </button>
+                  </td>
+                </tr>
+              )}
               {listQuery.data?.items.map((item) => (
                 <tr key={item.id}>
                   <td>
@@ -307,11 +332,7 @@ export function OnlineClassesPanel() {
                     <div className="admin-actions-inline">
                       <span
                         className={`admin-tag ${
-                          item.status === 'LIVE'
-                            ? 'admin-tag-success'
-                            : item.status === 'ENDED'
-                              ? 'admin-tag-muted'
-                              : 'admin-tag-muted'
+                          item.status === 'LIVE' ? 'admin-tag-success' : 'admin-tag-muted'
                         }`}
                       >
                         {item.status === 'LIVE'
@@ -355,9 +376,9 @@ export function OnlineClassesPanel() {
                   </td>
                 </tr>
               ))}
-              {!listQuery.isPending && !listQuery.data?.items.length && (
+              {!listQuery.isPending && !listQuery.error && !listQuery.data?.items.length && (
                 <tr>
-                  <td colSpan={4} style={{ textAlign: 'center', padding: '24px' }}>
+                  <td colSpan={4} className="admin-table-empty">
                     Chưa có lịch học online nào.
                   </td>
                 </tr>

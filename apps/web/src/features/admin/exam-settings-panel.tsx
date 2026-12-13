@@ -76,6 +76,27 @@ export function ExamSettingsPanel() {
               </tr>
             </thead>
             <tbody>
+              {query.isPending && (
+                <tr>
+                  <td colSpan={4} className="admin-table-empty">
+                    Đang tải cấu hình kỳ thi...
+                  </td>
+                </tr>
+              )}
+              {query.error && (
+                <tr>
+                  <td colSpan={4} className="admin-table-empty">
+                    Không tải được cấu hình kỳ thi.{' '}
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => void query.refetch()}
+                    >
+                      Thử lại
+                    </button>
+                  </td>
+                </tr>
+              )}
               {query.data?.items.map((item) => {
                 const active = item.status === 'ACTIVE';
                 return (
