@@ -65,7 +65,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
       setError(e instanceof Error ? e.message : 'Không thể đăng xuất.');
     }
   }
-  if (pathname === '/login') {
+  if (pathname === '/login' || pathname.includes('/results/')) {
     return (
       <div className="portal-shell">
         <main id="main" tabIndex={-1}>

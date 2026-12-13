@@ -1,7 +1,14 @@
 'use client';
-import type { AnswerValue, Passage, Question } from '@/lib/types';
+import type { AnswerValue, Passage, Question, RichContent as RichContentData } from '@/lib/types';
 import { wordCount } from '../../../../../../../../packages/exam-core/src/index.ts';
 import { RichContent } from './rich-content';
+
+function stripLeadingPrefix(content: RichContentData, pattern: RegExp): RichContentData {
+  if (content.text && pattern.test(content.text)) {
+    return { ...content, text: content.text.replace(pattern, '') };
+  }
+  return content;
+}
 export interface RendererProps {
   question: Question;
   value: AnswerValue;
@@ -43,7 +50,7 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
               ))}
               <td>
                 <strong>{i + 1}. </strong>
-                <RichContent content={statement} />
+                <RichContent content={stripLeadingPrefix(statement, /^\s*\d+[.)]\s+/)} />
               </td>
             </tr>
           ))}
@@ -67,7 +74,7 @@ export function VSATSingleChoice({ question: q, value, onChange, disabled }: Ren
           />
           <span>
             <strong>{o.id}. </strong>
-            <RichContent content={o.content} />
+            <RichContent content={stripLeadingPrefix(o.content, /^\s*[A-Da-d][.)]\s+/)} />
           </span>
         </label>
       ))}
