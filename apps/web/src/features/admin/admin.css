@@ -833,3 +833,70 @@
   padding: 24px;
   color: var(--muted);
 }
+
+
+/* ==========================================================================
+   Clean 2-Column Admin Panel Layout (Contests, Online Classes, Exam Settings)
+   ========================================================================== */
+.admin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.admin-section .admin-card {
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-xs);
+}
+.admin-section .admin-card-head {
+  margin-bottom: 20px;
+}
+.admin-section .admin-card-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.admin-section .admin-card-head p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.admin-section .admin-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 20px;
+  align-items: start;
+}
+.admin-section .admin-form-grid > label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+}
+.admin-section .admin-form-grid > label.admin-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  font-weight: 500;
+}
+.admin-section .admin-input,
+.admin-section .admin-select,
+.admin-section .admin-textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+@media (max-width: 768px) {
+  .admin-section .admin-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
