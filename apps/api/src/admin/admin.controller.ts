@@ -33,7 +33,10 @@ const richContentSchema = z.object({
       src: z
         .string()
         .max(1000)
-        .refine((s) => s.startsWith('/images/'), 'Đường dẫn ảnh phải bắt đầu bằng /images/'),
+        .refine(
+          (s) => s.startsWith('/images/') || s.startsWith('/api/v1/uploads/'),
+          'Đường dẫn ảnh phải bắt đầu bằng /images/ hoặc /api/v1/uploads/',
+        ),
       alt: z.string().max(500),
     })
     .optional(),

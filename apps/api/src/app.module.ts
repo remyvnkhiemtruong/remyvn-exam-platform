@@ -17,6 +17,7 @@ import { OnlineClassService } from './online-classes/online-class.service.ts';
 import { OnlineClassController } from './online-classes/online-class.controller.ts';
 import { ContestService } from './contests/contest.service.ts';
 import { ContestController } from './contests/contest.controller.ts';
+import { UploadController } from './uploads/upload.controller.ts';
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 240 }])],
   controllers: [
@@ -27,6 +28,7 @@ import { ContestController } from './contests/contest.controller.ts';
     AdminController,
     OnlineClassController,
     ContestController,
+    UploadController,
   ],
   providers: [
     DbService,
