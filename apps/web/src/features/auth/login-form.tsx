@@ -42,7 +42,7 @@ export function LoginForm() {
   return (
     <form className="login-panel" onSubmit={handleSubmit(submit)}>
       <span className="login-icon">
-        <LockKeyhole size={27} />
+        <LockKeyhole size={27} aria-hidden="true" />
       </span>
       <h1>Đăng nhập</h1>
       <p className="login-description">Mở bài làm và kết quả cá nhân.</p>
@@ -81,7 +81,7 @@ export function LoginForm() {
             aria-pressed={showPassword}
             onClick={() => setShowPassword(!showPassword)}
           >
-            {showPassword ? <EyeOff size={19} /> : <Eye size={19} />}
+            {showPassword ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}
           </button>
         </span>
         {errors.password && (
@@ -91,11 +91,11 @@ export function LoginForm() {
         )}
       </label>
       {error && (
-        <p role="alert" className="field-error">
-          {error}
-        </p>
+        <div role="alert" className="notice error">
+          <p>{error}</p>
+        </div>
       )}
-      <Button disabled={isSubmitting} type="submit">
+      <Button disabled={isSubmitting} aria-busy={isSubmitting} type="submit">
         {isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
       </Button>
       <p className="login-note">Quên mật khẩu? Liên hệ quản trị viên.</p>

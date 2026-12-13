@@ -73,10 +73,14 @@ export function Catalog({
         </div>
         <details className="advanced-filters">
           <summary>
-            <SlidersHorizontal size={17} /> Lọc theo năm, loại đề và độ khó
+            <SlidersHorizontal size={17} aria-hidden="true" /> Lọc theo năm, loại đề và độ khó
+            {[filters.year, filters.kind, filters.difficulty].filter(Boolean).length > 0 && (
+              <span className="status-badge status-badge-progress">
+                {[filters.year, filters.kind, filters.difficulty].filter(Boolean).length}
+              </span>
+            )}
           </summary>
           <div className="filter-row">
-            <SlidersHorizontal size={17} />
             {!subject && subjects.length > 0 && (
               <label>
                 Môn học
@@ -161,12 +165,14 @@ export function Catalog({
         ) : null}
       </div>
       {result.isPending && (
-        <div className="catalog-loading" role="status">
-          Đang tìm đề phù hợp…
+        <div className="skeleton-list" role="status" aria-busy="true" aria-label="Đang tìm đề phù hợp">
+          <div className="skeleton-row" />
+          <div className="skeleton-row" />
+          <div className="skeleton-row" />
         </div>
       )}
       {result.isError ? (
-        <Failure message={result.error.message} />
+        <Failure message={result.error.message} onRetry={() => void result.refetch()} />
       ) : result.data?.items.length ? (
         <div className="exam-list">
           {result.data.items.map((e) => (
@@ -174,17 +180,49 @@ export function Catalog({
           ))}
         </div>
       ) : (
-        !result.isPending && <Empty />
+        !result.isPending && (
+          <Empty
+            action={
+              Object.entries(filters).some(([k, v]) => k !== 'sort' && k !== 'subject' && v) ||
+              (!subject && filters.subject) ? (
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => {
+                    setSearch('');
+                    setFilters({
+                      q: '',
+                      subject: subject?.slug ?? '',
+                      year: '',
+                      kind: '',
+                      difficulty: '',
+                      sort: 'newest',
+                    });
+                    setPage(1);
+                  }}
+                >
+                  Xóa bộ lọc
+                </button>
+              ) : undefined
+            }
+          />
+        )
       )}
       {result.data && result.data.total > 8 && (
         <nav className="pagination" aria-label="Phân trang">
-          <button disabled={page === 1} onClick={() => setPage(page - 1)} aria-label="Trang trước">
-            <ArrowLeft size={18} />
+          <button
+            type="button"
+            disabled={page === 1}
+            onClick={() => setPage(page - 1)}
+            aria-label="Trang trước"
+          >
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
           <span>
             Trang {page} / {Math.ceil(result.data.total / 8)}
           </span>
           <button
+            type="button"
             disabled={page * 8 >= result.data.total}
             onClick={() => setPage(page + 1)}
             aria-label="Trang sau"

@@ -1257,3 +1257,279 @@ html {
     display: none;
   }
 }
+
+
+/* ==========================================================================
+   Unified Anti-Slop & Design-System Cohesion Layer (2026 Audit)
+   ========================================================================== */
+
+/* 1. Expanded tabular numerals for all metrics, counts, timestamps, and exam meta */
+.portal-shell :is(strong, td, dd, .dashboard-summary strong, .exam-meta, .catalog-count, .pagination span, .attempt-item p) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 2. Skip-to-content accessibility link */
+.portal-shell .skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 200;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: var(--shadow-sm);
+  transition: top var(--transition-fast);
+}
+.portal-shell .skip-link:focus-visible {
+  top: 12px;
+}
+
+/* 3. Eliminate nav hover layout shift & add crisp focus/active states */
+.portal-shell .site-nav > a:hover {
+  font-weight: 500;
+  color: var(--primary);
+}
+.portal-shell .site-header-alert {
+  margin: 0;
+  padding: 10px 24px;
+  background: var(--portal-error-bg);
+  color: var(--portal-error);
+  border-top: 1px solid var(--portal-error-border);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+/* 4. Fix heading hierarchy & smooth responsive H1 */
+.portal-shell .portal-hero-copy h1 {
+  font-size: clamp(28px, 3.2vw, 42px);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.portal-shell .portal-exam-card h3 {
+  font-size: 24px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.portal-shell .portal-exam-card + .portal-exam-card {
+  border-left: 1px solid var(--border);
+}
+.portal-shell .portal-exam-card > a {
+  transition: color var(--transition-fast), gap var(--transition-fast);
+}
+.portal-shell .portal-exam-card > a:hover {
+  color: var(--primary-hover);
+  gap: 10px;
+}
+
+/* 5. Band separation & Login panel depth */
+.portal-shell .portal-papers-band {
+  background: var(--surface-muted);
+}
+.portal-shell .login-page {
+  background: var(--background);
+}
+.portal-shell .login-panel {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius-card);
+}
+.portal-shell .login-panel input {
+  border-radius: var(--radius-sm);
+}
+
+/* 6. Semantic warning & error notices (Light + Dark safe) */
+.portal-shell .notice-warning {
+  background: var(--portal-warning-bg);
+  border: 1px solid var(--portal-warning-border);
+  color: var(--text);
+  border-radius: var(--radius-md);
+}
+.portal-shell .notice-warning svg {
+  color: var(--portal-warning);
+}
+.portal-shell .notice.error {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--portal-error-bg);
+  border: 1px solid var(--portal-error-border);
+  color: var(--portal-error);
+  border-radius: var(--radius-md);
+}
+.portal-shell .notice.error p {
+  color: var(--text);
+  margin: 4px 0 8px;
+}
+.portal-shell .notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* 7. Exam catalog & row polish */
+.portal-shell .exam-row {
+  padding: 18px 16px;
+  border-radius: var(--radius-md);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.portal-shell .exam-row:hover {
+  background: var(--surface);
+}
+.portal-shell .exam-row .eyebrow {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+.portal-shell .exam-row h3 {
+  font-size: 16px;
+  line-height: 1.45;
+}
+.portal-shell .exam-meta {
+  font-size: 13px;
+  color: var(--muted);
+}
+.portal-shell .search-box {
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+.portal-shell .search-box:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--soft-blue);
+}
+.portal-shell .search-box input {
+  font-size: 14px;
+}
+.portal-shell .search-box button {
+  font-size: 13px;
+  border-radius: var(--radius-sm);
+  min-height: 38px;
+}
+
+/* 8. Interactive states on buttons, tabs, links, and filters */
+.portal-shell .button {
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform 100ms ease;
+}
+.portal-shell .button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.portal-shell .button-primary {
+  color: var(--on-primary);
+}
+.portal-shell .dashboard-filters button {
+  cursor: pointer;
+  border-radius: var(--radius-md);
+  font-weight: 500;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.portal-shell .dashboard-filters button:hover {
+  background: var(--surface-muted);
+  border-color: var(--primary);
+}
+.portal-shell .portal-exam-tabs a,
+.portal-shell .portal-paper-heading a,
+.portal-shell .footer-top nav a {
+  transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
+}
+.portal-shell .portal-exam-tabs a:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.portal-shell .portal-exam-tabs a[aria-current],
+.portal-shell .portal-exam-tabs a[aria-current]:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+.portal-shell .portal-paper-heading a:hover,
+.portal-shell .footer-top nav a:hover {
+  color: var(--primary);
+}
+
+/* 9. Composed empty state, status badges & skeleton loaders */
+.portal-shell .empty {
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-card);
+  padding: 40px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.portal-shell .empty svg {
+  color: var(--muted);
+}
+.portal-shell .empty-action {
+  margin-top: 8px;
+}
+.portal-shell .status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+}
+.portal-shell .status-badge-progress {
+  background: var(--soft-blue);
+  color: var(--primary);
+}
+.portal-shell .status-badge-done {
+  background: var(--portal-success-bg);
+  color: var(--portal-success);
+}
+.portal-shell .skeleton-list {
+  display: grid;
+  gap: 12px;
+}
+.portal-shell .skeleton-row {
+  height: 84px;
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes portal-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+  .portal-shell .skeleton-row {
+    animation: portal-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+/* 10. Replace Bootstrap-3 light-only hardcoded colors in .sectioned-entry */
+.portal-shell .sectioned-entry {
+  font-family: 'Be Vietnam Pro', Inter, system-ui, -apple-system, sans-serif;
+  color: var(--text);
+}
+.portal-shell .sectioned-entry .entry-summary,
+.portal-shell .sectioned-entry .start-panel,
+.portal-shell .sectioned-entry .entry-structure article {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+.portal-shell .sectioned-entry .start-panel h2 {
+  background: var(--soft-blue);
+  color: var(--primary);
+  border-color: var(--border);
+}
+.portal-shell .sectioned-entry .prose {
+  font: inherit;
+  color: var(--text);
+}
+.portal-shell .sectioned-entry .prose > h2:first-child {
+  font-family: inherit;
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}

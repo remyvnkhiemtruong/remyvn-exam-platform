@@ -772,3 +772,55 @@
     width: 100%;
   }
 }
+
+
+/* ==========================================================================
+   Unified Admin Dashboard Polish Layer (2026 Audit)
+   ========================================================================== */
+.admin-stat-card strong {
+  font-size: 1.75rem;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.admin-tag-success,
+.admin-notice-success,
+.admin-class-chip-allowed {
+  background: var(--portal-success-bg);
+  border-color: var(--portal-success-border);
+  color: var(--portal-success);
+}
+.admin-tag-danger,
+.admin-notice-error {
+  background: var(--portal-error-bg);
+  border-color: var(--portal-error-border);
+  color: var(--portal-error);
+}
+.admin-table tbody tr {
+  transition: background var(--transition-fast);
+}
+.admin-table tbody tr:hover {
+  background: var(--surface-muted);
+}
+.admin-disclosure summary {
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.admin-disclosure summary:hover {
+  background: var(--surface-muted);
+}
+.admin-nav-btn:active,
+.admin-class-chip:active {
+  transform: translateY(1px);
+}
+.admin-input:focus,
+.admin-select:focus,
+.admin-textarea:focus {
+  outline: none;
+  box-shadow: none;
+}
+.admin-input:focus-visible,
+.admin-select:focus-visible,
+.admin-textarea:focus-visible {
+  outline: 2px solid var(--portal-focus);
+  outline-offset: 2px;
+}

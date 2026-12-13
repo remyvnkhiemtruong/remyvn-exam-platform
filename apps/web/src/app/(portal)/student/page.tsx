@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
-import { Failure } from '@/components/common';
+import { Empty, Failure } from '@/components/common';
 import { useState } from 'react';
 import { ArrowRight, BookOpen, Clock3, CheckCircle2, ShieldAlert } from 'lucide-react';
 import {
@@ -107,6 +107,7 @@ export default function Student() {
               ].map(([value, label]) => (
                 <button
                   key={value}
+                  type="button"
                   aria-pressed={filter === value}
                   onClick={() => setFilter(value!)}
                 >
@@ -116,9 +117,12 @@ export default function Student() {
             </nav>
           </div>
           {attempts.error ? (
-            <Failure message={attempts.error.message} />
+            <Failure message={attempts.error.message} onRetry={() => void attempts.refetch()} />
           ) : attempts.isPending ? (
-            <p>Đang tải bài làm...</p>
+            <div className="skeleton-list" role="status" aria-label="Đang tải bài làm">
+              <div className="skeleton-row" />
+              <div className="skeleton-row" />
+            </div>
           ) : attempts.data?.items.length ? (
             attempts.data.items
               .filter(
@@ -132,8 +136,14 @@ export default function Student() {
                     <h3>{a.title}</h3>
                     <p>
                       {formatExamCode(a.typeCode)} ·{' '}
-                      {new Date(a.startedAt).toLocaleString('vi-VN')} ·{' '}
-                      {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                      {new Date(a.startedAt).toLocaleString('vi-VN')}{' '}
+                      <span
+                        className={`status-badge ${
+                          a.status === 'IN_PROGRESS' ? 'status-badge-progress' : 'status-badge-done'
+                        }`}
+                      >
+                        {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                      </span>
                     </p>
                   </div>
                   <Link
@@ -141,18 +151,20 @@ export default function Student() {
                     href={`/${(a.typeCode ?? 'VSAT').toLowerCase()}/${a.status === 'IN_PROGRESS' ? 'exam-room' : 'results'}/${a.id}`}
                   >
                     {a.status === 'IN_PROGRESS' ? 'Tiếp tục làm bài' : 'Xem kết quả'}
-                    <ArrowRight size={16} />
+                    <ArrowRight size={16} aria-hidden="true" />
                   </Link>
                 </article>
               ))
           ) : (
-            <div className="empty">
-              <h3>Bạn chưa làm bài nào</h3>
-              <p>Chọn một đề để bắt đầu lượt luyện tập đầu tiên.</p>
-              <Link className="button button-primary" href="/exams">
-                Khám phá kho đề
-              </Link>
-            </div>
+            <Empty
+              title="Bạn chưa làm bài nào"
+              description="Chọn một đề để bắt đầu lượt luyện tập đầu tiên."
+              action={
+                <Link className="button button-primary" href="/exams">
+                  Khám phá kho đề
+                </Link>
+              }
+            />
           )}
           {attempts.data?.items.length &&
           !attempts.data.items.some(
@@ -160,7 +172,19 @@ export default function Student() {
               filter === 'ALL' ||
               (filter === 'FINISHED' ? a.status !== 'IN_PROGRESS' : a.status === filter),
           ) ? (
-            <p className="empty">Chưa có bài làm ở trạng thái này.</p>
+            <Empty
+              title="Chưa có bài làm ở trạng thái này"
+              description="Chuyển bộ lọc để xem toàn bộ lịch sử làm bài."
+              action={
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => setFilter('ALL')}
+                >
+                  Xem tất cả
+                </button>
+              }
+            />
           ) : null}
         </>
       )}

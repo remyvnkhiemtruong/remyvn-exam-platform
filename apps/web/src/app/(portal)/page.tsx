@@ -62,7 +62,7 @@ export default async function Home() {
               width={1400}
               height={754}
               sizes="(max-width: 800px) 100vw, 52vw"
-              preload
+              priority
             />
             <figcaption>Giao diện thực tế của hệ thống · nội dung làm quen</figcaption>
           </figure>

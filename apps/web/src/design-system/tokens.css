@@ -2,24 +2,37 @@
   --background: #f8fafc;
   --surface: #ffffff;
   --surface-muted: #f1f5f9;
+  --surface-elevated: #ffffff;
   --text: #0f172a;
   --muted: #64748b;
   --border: #e2e8f0;
   --primary: #1e3a5f;
   --primary-hover: #162d4a;
+  --on-primary: #ffffff;
   --soft-blue: #eff6ff;
+  --radius-sm: 8px;
   --radius: 10px;
+  --radius-md: 10px;
   --radius-card: 16px;
+  --radius-pill: 999px;
   --header-height: 60px;
+  --transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-sm: 0 4px 16px rgba(30, 58, 95, 0.07);
   --portal-success: #047857;
+  --portal-success-bg: #ecfdf5;
+  --portal-success-border: #a7f3d0;
+  --portal-warning: #b45309;
+  --portal-warning-bg: #fffbeb;
+  --portal-warning-border: #fde68a;
   --portal-error: #b91c1c;
+  --portal-error-bg: #fef2f2;
+  --portal-error-border: #fecaca;
   --portal-focus: #1e3a5f;
   color: var(--text);
   background: var(--background);
   font:
-    14.5px/1.65 'Be Vietnam Pro',
+    15px/1.6 'Be Vietnam Pro',
     Inter,
     system-ui,
     -apple-system,
@@ -31,16 +44,25 @@
   --background: #020617;
   --surface: #0f172a;
   --surface-muted: #1e293b;
+  --surface-elevated: #1e293b;
   --text: #f1f5f9;
   --muted: #94a3b8;
-  --border: #1e293b;
+  --border: #263449;
   --primary: #38bdf8;
   --primary-hover: #7dd3fc;
+  --on-primary: #020617;
   --soft-blue: rgba(56, 189, 248, 0.12);
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-sm: 0 6px 20px rgba(0, 0, 0, 0.4);
   --portal-success: #34d399;
+  --portal-success-bg: rgba(52, 211, 153, 0.12);
+  --portal-success-border: rgba(52, 211, 153, 0.28);
+  --portal-warning: #fbbf24;
+  --portal-warning-bg: rgba(251, 191, 36, 0.12);
+  --portal-warning-border: rgba(251, 191, 36, 0.3);
   --portal-error: #f87171;
+  --portal-error-bg: rgba(248, 113, 113, 0.12);
+  --portal-error-border: rgba(248, 113, 113, 0.3);
   --portal-focus: #38bdf8;
   color-scheme: dark;
 }

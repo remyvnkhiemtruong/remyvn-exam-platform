@@ -178,7 +178,11 @@ export function SiteShell({ children }: { children: ReactNode }) {
             )}
           </div>
         </div>
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <p role="alert" className="site-header-alert">
+            {error}
+          </p>
+        )}
       </header>
       <main id="main" tabIndex={-1}>
         {children}
@@ -187,7 +191,9 @@ export function SiteShell({ children }: { children: ReactNode }) {
         <div className="container footer-top">
           <div>
             <Link className="brand" href="/">
-              <BookOpen size={22} />
+              <span className="brand-icon" aria-hidden="true">
+                <BookOpen size={18} />
+              </span>
               {site.name}
             </Link>
             <p>Luyện thi và làm quen với phòng thi trên máy tính.</p>
