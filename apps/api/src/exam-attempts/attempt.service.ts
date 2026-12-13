@@ -257,6 +257,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     const active = await this.db.examAttempt.findFirst({
       where: {
         userId,
+        mode,
         status: 'IN_PROGRESS',
         deadline: { gt: new Date() },
         version: { examId },

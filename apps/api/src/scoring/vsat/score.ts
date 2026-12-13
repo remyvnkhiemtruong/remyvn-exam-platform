@@ -25,6 +25,16 @@ export function gradePaper(
     const solution = key[q.id];
     const answered = answerState(q, answers[q.id]) !== 'EMPTY';
     let points: number | null = 0;
+    if (q.isPilot) {
+      return {
+        questionId: q.id,
+        section: q.section,
+        points: 0,
+        maxPoints: 0,
+        correct: null,
+        answered,
+      };
+    }
     if (q.kind === 'ESSAY') points = null;
     else if (solution && value !== null) {
       if (q.kind === 'TRUE_FALSE' && Array.isArray(value) && Array.isArray(solution.value)) {
@@ -69,7 +79,7 @@ export function gradePaper(
   return {
     autoPoints,
     totalPoints: pendingManual ? null : autoPoints,
-    maxPoints: round2(paper.questions.reduce((s, q) => s + q.maxPoints, 0)),
+    maxPoints: round2(paper.questions.reduce((s, q) => s + (q.isPilot ? 0 : q.maxPoints), 0)),
     pendingManual,
     questions,
     sections: sectionTotals({ questions }, paper),

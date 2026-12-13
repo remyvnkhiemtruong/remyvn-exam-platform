@@ -20,6 +20,7 @@ export interface Question {
   items?: RichContent[];
   input?: { kind: 'TEXT' | 'NUMBER'; maxLength: number };
   maxPoints: number;
+  isPilot?: boolean;
 }
 export interface Passage {
   id: string;

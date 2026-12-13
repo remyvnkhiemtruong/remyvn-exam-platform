@@ -1,6 +1,9 @@
 import { notFound } from 'next/navigation';
-import { HsaQdaExamRenderer } from '@/exam-clients/sectioned/versions/2025/Room';
-import { VSATExamRoom } from '@/exam-clients/vsat/versions/2027/VSATExamRoom';
+import { HSAExamClient } from '@/exam-clients/hsa/HSAExamClient';
+import { QDAExamClient } from '@/exam-clients/qda/QDAExamClient';
+import { VACTPracticeClient } from '@/exam-clients/vact/VACTPracticeClient';
+import { HSCAExamClient } from '@/exam-clients/hsca/HSCAExamClient';
+import { THPTPracticeClient } from '@/exam-clients/thpt/THPTPracticeClient';
 
 export default async function Page({
   params,
@@ -9,23 +12,10 @@ export default async function Page({
 }) {
   const { examCode, attemptId } = await params;
   const low = examCode.toLowerCase();
-  if (low === 'hsa' || low === 'qda') {
-    return (
-      <HsaQdaExamRenderer
-        key={`${low}:${attemptId}`}
-        attemptId={attemptId}
-        code={low === 'hsa' ? 'HSA' : 'QDA'}
-      />
-    );
-  }
-  if (low === 'vact' || low === 'hsca' || low === 'thpt') {
-    return (
-      <VSATExamRoom
-        key={`${low}:${attemptId}`}
-        attemptId={attemptId}
-        examCode={low.toUpperCase() as 'VACT' | 'HSCA' | 'THPT'}
-      />
-    );
-  }
+  if (low === 'hsa') return <HSAExamClient attemptId={attemptId} />;
+  if (low === 'qda') return <QDAExamClient attemptId={attemptId} />;
+  if (low === 'vact') return <VACTPracticeClient attemptId={attemptId} />;
+  if (low === 'hsca') return <HSCAExamClient attemptId={attemptId} />;
+  if (low === 'thpt') return <THPTPracticeClient attemptId={attemptId} />;
   notFound();
 }

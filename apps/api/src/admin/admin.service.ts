@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -414,11 +415,26 @@ export class AdminService {
       className?: string | null;
       password?: string;
     },
+    actorRoles: string[] = ['ADMIN'],
   ) {
     const existing = await this.db.user.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy tài khoản.');
+    const actorIsAdmin = actorRoles.includes('ADMIN');
+    if (!actorIsAdmin) {
+      if (input.roles !== undefined) {
+        throw new ForbiddenException('Chỉ quản trị viên mới có quyền thay đổi vai trò tài khoản.');
+      }
+      if (existing.roles.includes('ADMIN') || existing.roles.includes('TEACHER')) {
+        throw new ForbiddenException(
+          'Giáo viên không có quyền chỉnh sửa tài khoản quản trị viên hoặc giáo viên khác.',
+        );
+      }
+    }
     if (id === actorId && input.active === false) {
       throw new BadRequestException('Không thể tự khóa tài khoản đang đăng nhập.');
+    }
+    if (id === actorId && input.roles !== undefined && existing.roles.includes('ADMIN') && !input.roles.includes('ADMIN')) {
+      throw new BadRequestException('Không thể tự gỡ quyền quản trị viên của chính mình.');
     }
     const data: Prisma.UserUpdateInput = {};
     if (input.fullName !== undefined) data.fullName = input.fullName;

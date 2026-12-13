@@ -167,3 +167,61 @@ export function sectionTotals(grade: Pick<Grade, 'questions'>, paper: Paper): Gr
     pendingManual: grade.questions.some((q) => q.section === s.id && q.points === null),
   }));
 }
+
+export interface PaperIntegrityResult {
+  valid: boolean;
+  errors: string[];
+  computedMaxPoints: number;
+  sectionPoints: Record<number, number>;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Validates that question points, section totals, and declared exam maxPoints are consistent. */
+export function validatePaperIntegrity(
+  paper: Paper,
+  declaredMaxPoints?: number,
+): PaperIntegrityResult {
+  const errors: string[] = [];
+  const seenIds = new Set<string>();
+  const seenNumbers = new Set<number>();
+  const sectionPoints: Record<number, number> = {};
+
+  for (const s of paper.sections) {
+    sectionPoints[s.id] = 0;
+  }
+
+  let computedMaxPoints = 0;
+  for (const q of paper.questions) {
+    if (seenIds.has(q.id)) errors.push(`Trùng mã câu hỏi: ${q.id}`);
+    seenIds.add(q.id);
+    if (seenNumbers.has(q.number)) errors.push(`Trùng số thứ tự câu hỏi: ${q.number}`);
+    seenNumbers.add(q.number);
+    if (q.maxPoints < 0) errors.push(`Câu ${q.id} có điểm tối đa âm (${q.maxPoints}).`);
+    if (q.isPilot) continue;
+    computedMaxPoints = round2(computedMaxPoints + q.maxPoints);
+    sectionPoints[q.section] = round2((sectionPoints[q.section] ?? 0) + q.maxPoints);
+  }
+
+  for (const s of paper.sections) {
+    const actual = sectionPoints[s.id] ?? 0;
+    if (Math.abs(actual - s.maxPoints) > 1e-6) {
+      errors.push(
+        `Phần ${s.id} ("${s.title}") khai báo ${s.maxPoints} điểm nhưng tổng điểm câu hỏi là ${actual}.`,
+      );
+    }
+  }
+
+  if (declaredMaxPoints !== undefined && Math.abs(computedMaxPoints - declaredMaxPoints) > 1e-6) {
+    errors.push(
+      `Đề thi khai báo tổng ${declaredMaxPoints} điểm nhưng tổng điểm câu hỏi là ${computedMaxPoints}.`,
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    computedMaxPoints,
+    sectionPoints,
+  };
+}

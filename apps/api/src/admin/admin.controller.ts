@@ -168,7 +168,10 @@ export class AdminController {
       })
       .strict()
       .parse(body);
-    return this.admin.updateUser(req.user.id, id, input);
+    if (input.roles !== undefined && !req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền thay đổi vai trò tài khoản.');
+    }
+    return this.admin.updateUser(req.user.id, id, input, req.user.roles);
   }
 
   @Get('exams/:id/access')

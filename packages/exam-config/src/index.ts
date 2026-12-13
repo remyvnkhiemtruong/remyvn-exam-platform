@@ -1,4 +1,6 @@
 import type { ExamType, QuestionKind, ScoringRule, Subject } from '../../types/src/index.ts';
+export { examBlueprints, getExamBlueprint } from './blueprints.ts';
+export type { ExamBlueprint, ExamSectionBlueprint } from './blueprints.ts';
 
 function makeSubjects(
   rows: [string, string, number, number, number, string][],
@@ -100,8 +102,18 @@ export const thptChoiceScoring: ScoringRule = {
   essay: 6,
 };
 
+export const sectionedScoring: ScoringRule = {
+  id: 'sectioned-raw-one-point-v1',
+  trueFalse: [0, 0.25, 0.5, 0.75, 1],
+  matchingItem: 0.25,
+  singleChoice: 1,
+  shortAnswer: 1,
+  essay: 0,
+};
+
 export function getScoringRuleForExam(typeCode: string, subjectSlug?: string): ScoringRule {
   const code = typeCode.toUpperCase();
+  if (code === 'HSA' || code === 'QDA') return sectionedScoring;
   if (code === 'VACT') return vactScoring;
   if (code === 'HSCA') return hscaScoring;
   if (code === 'THPT') {

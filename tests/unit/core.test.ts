@@ -22,11 +22,11 @@ import { makePaper } from '../../apps/api/prisma/fixtures.ts';
 import { gradePaper } from '../../apps/api/src/scoring/vsat/score.ts';
 import type { AnswerMap, Question } from '../../packages/types/src/index.ts';
 const math = makePaper(subjects[0]!);
-test('registry activates V-SAT, HSA and QDA, resolves code and slug, has eight distinct subjects', () => {
+test('registry activates all six exams, resolves code and slug, has eight distinct V-SAT subjects', () => {
   assert.equal(registry.length, 6);
   assert.deepEqual(
     registry.filter((e) => e.status === 'ACTIVE').map((e) => e.code),
-    ['VSAT', 'HSA', 'QDA'],
+    ['VSAT', 'VACT', 'HSCA', 'THPT', 'HSA', 'QDA'],
   );
   assert.equal(getExamType('vsat')?.subjects.length, 8);
   assert.equal(getExamType('missing'), undefined);
