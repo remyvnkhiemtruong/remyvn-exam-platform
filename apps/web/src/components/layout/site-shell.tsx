@@ -7,9 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { site } from '@/lib/site';
-const navigation = [
-  ['/#exam-types', 'Kỳ thi'],
-];
+const navigation = [['/contests', 'Kỳ thi']];
 export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
     user = useUser(),

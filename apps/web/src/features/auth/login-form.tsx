@@ -38,7 +38,7 @@ export function LoginForm() {
         location.assign('/admin');
       } else {
         location.assign(
-          next?.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/vsat',
+          next?.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/contests',
         );
       }
     } catch (e) {
