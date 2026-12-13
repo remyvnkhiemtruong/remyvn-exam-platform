@@ -15,6 +15,8 @@ const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/meetings.space.created',
+  'https://www.googleapis.com/auth/meetings.space.settings',
 ].join(' ');
 
 function getGoogleConfig() {
@@ -472,6 +474,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
       session.meetUrl;
 
+    // Best-effort: try enabling auto-recording via Google Meet REST API v2
+    const autoRecordingEnabled = await this.tryEnableMeetAutoRecording(accessToken, meetUrl);
+
     await this.db.$transaction(async (tx) => {
       await tx.onlineClassSession.update({
         where: { id: sessionId },
@@ -486,6 +491,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             classId,
             googleEventId: data.id,
             invitedCount: emails.length,
+            autoRecordingEnabled,
             automated: actorId === null,
           },
         },
@@ -497,7 +503,46 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       googleEventId: data.id,
       invitedCount: emails.length,
       missingEmailCount,
+      autoRecordingEnabled,
     };
+  }
+
+  private async tryEnableMeetAutoRecording(accessToken: string, meetUrl: string): Promise<boolean> {
+    try {
+      const codeMatch = /meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i.exec(meetUrl);
+      if (!codeMatch) return false;
+      const meetingCode = codeMatch[1]!.toLowerCase();
+      const getRes = await fetch(
+        `https://meet.googleapis.com/v2/spaces/${encodeURIComponent(meetingCode)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (!getRes.ok) return false;
+      const space = (await getRes.json()) as { name?: string };
+      if (!space.name) return false;
+
+      const patchRes = await fetch(
+        `https://meet.googleapis.com/v2/${space.name}?updateMask=config.artifactConfig.recordingConfig.autoRecordingGeneration`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            config: {
+              artifactConfig: {
+                recordingConfig: {
+                  autoRecordingGeneration: 'ON',
+                },
+              },
+            },
+          }),
+        },
+      );
+      return patchRes.ok;
+    } catch {
+      return false;
+    }
   }
 
   async syncDriveRecordingForSession(

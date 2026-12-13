@@ -745,16 +745,20 @@ export function OnlineClassesPanel() {
         googleEventId: string;
         invitedCount: number;
         missingEmailCount: number;
+        autoRecordingEnabled?: boolean;
       }>(`/admin/online-classes/${clsId}/sessions/${session.id}/google-meet`, {
         method: 'POST',
       });
+      const recNote = res.autoRecordingEnabled
+        ? ' Đã bật tự động ghi hình Meet.'
+        : ' (Hãy bấm nút Ghi lại khi vào phòng Meet nếu tài khoản chưa hỗ trợ tự ghi).';
       const warn =
         res.missingEmailCount > 0
           ? ` Lưu ý: có ${res.missingEmailCount} học sinh chưa cập nhật email trong hồ sơ.`
           : '';
       setNotice({
         kind: 'success',
-        text: `Đã tạo/đồng bộ Google Meet cho "${session.title}" và gửi lời mời đến ${res.invitedCount} email học sinh.${warn}`,
+        text: `Đã tạo/đồng bộ Google Meet cho "${session.title}" và gửi lời mời đến ${res.invitedCount} email.${recNote}${warn}`,
       });
       refresh();
     } catch (err) {
