@@ -91,11 +91,7 @@ export default function ContestsPage() {
           marginBottom: '24px',
         }}
       >
-        <PageHeading
-          eyebrow="LỊCH THI & PHÒNG THI"
-          title="Kỳ thi"
-          description="Danh sách các kỳ thi đang diễn ra, sắp diễn ra và đã kết thúc."
-        />
+        <PageHeading eyebrow="LỊCH THI & PHÒNG THI" title="Kỳ thi" />
         {user.data && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <label
@@ -128,8 +124,7 @@ export default function ContestsPage() {
                 }}
               />
               <input
-                className="admin-input"
-                style={{ paddingLeft: '32px', width: '240px' }}
+                className="portal-search-input"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Tìm tên hoặc mã kỳ thi..."
@@ -176,8 +171,8 @@ export default function ContestsPage() {
               Đang diễn ra ({running.length})
             </h2>
             {running.length ? (
-              <div className="admin-table-wrap">
-                <table className="admin-table">
+              <div className="portal-table-wrap">
+                <table className="portal-table">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
@@ -191,7 +186,7 @@ export default function ContestsPage() {
                       <tr key={c.id}>
                         <td>
                           <strong>{c.title}</strong>
-                          <div className="admin-sub">Mã: {c.code}</div>
+                          <div className="portal-table-sub">Mã: {c.code}</div>
                         </td>
                         <td>
                           <div>
@@ -199,11 +194,11 @@ export default function ContestsPage() {
                             {new Date(c.endsAt).toLocaleString('vi-VN')}
                           </div>
                           {c.timeLimitMinutes && (
-                            <div className="admin-sub">{c.timeLimitMinutes} phút làm bài</div>
+                            <div className="portal-table-sub">{c.timeLimitMinutes} phút làm bài</div>
                           )}
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
+                          <div className="portal-table-badges">
                             <span className="status-badge status-badge-progress">Đang diễn ra</span>
                             {c.isPrivate && <span className="status-badge">Riêng tư</span>}
                             {c.requiresAccessCode && (
@@ -222,7 +217,7 @@ export default function ContestsPage() {
                               Vào thi <ArrowRight size={14} aria-hidden="true" />
                             </Link>
                           ) : (
-                            <span className="admin-sub">Chưa gắn đề</span>
+                            <span className="portal-table-sub">Chưa gắn đề</span>
                           )}
                         </td>
                       </tr>
@@ -241,8 +236,8 @@ export default function ContestsPage() {
               Sắp diễn ra ({upcoming.length})
             </h2>
             {upcoming.length ? (
-              <div className="admin-table-wrap">
-                <table className="admin-table">
+              <div className="portal-table-wrap">
+                <table className="portal-table">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
@@ -256,7 +251,7 @@ export default function ContestsPage() {
                       <tr key={c.id}>
                         <td>
                           <strong>{c.title}</strong>
-                          <div className="admin-sub">Mã: {c.code}</div>
+                          <div className="portal-table-sub">Mã: {c.code}</div>
                         </td>
                         <td>
                           <div>
@@ -264,11 +259,11 @@ export default function ContestsPage() {
                             {new Date(c.startsAt).toLocaleString('vi-VN')}
                           </div>
                           {c.timeLimitMinutes && (
-                            <div className="admin-sub">{c.timeLimitMinutes} phút làm bài</div>
+                            <div className="portal-table-sub">{c.timeLimitMinutes} phút làm bài</div>
                           )}
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
+                          <div className="portal-table-badges">
                             {c.isPrivate && <span className="status-badge">Riêng tư</span>}
                             {c.requiresAccessCode && (
                               <span className="status-badge">
@@ -296,8 +291,8 @@ export default function ContestsPage() {
               <h2 style={{ marginBottom: '12px', fontSize: '1.15rem' }}>
                 Đã kết thúc ({ended.length})
               </h2>
-              <div className="admin-table-wrap">
-                <table className="admin-table">
+              <div className="portal-table-wrap">
+                <table className="portal-table">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
@@ -311,11 +306,11 @@ export default function ContestsPage() {
                       <tr key={c.id}>
                         <td>
                           <strong>{c.title}</strong>
-                          <div className="admin-sub">Mã: {c.code}</div>
+                          <div className="portal-table-sub">Mã: {c.code}</div>
                         </td>
                         <td>
                           <div>{new Date(c.startsAt).toLocaleString('vi-VN')}</div>
-                          <div className="admin-sub">
+                          <div className="portal-table-sub">
                             Kết thúc: {new Date(c.endsAt).toLocaleString('vi-VN')}
                           </div>
                         </td>
@@ -324,7 +319,7 @@ export default function ContestsPage() {
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           <div
-                            className="admin-actions-inline"
+                            className="portal-table-badges"
                             style={{ justifyContent: 'flex-end' }}
                           >
                             {c.virtualAvailable && c.examId && (
@@ -415,8 +410,8 @@ export default function ContestsPage() {
             ) : !scoreboardQuery.data?.entries.length ? (
               <p className="detail-mode-note">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
             ) : (
-              <div className="admin-table-wrap">
-                <table className="admin-table">
+              <div className="portal-table-wrap">
+                <table className="portal-table">
                   <thead>
                     <tr>
                       <th>Hạng</th>
@@ -434,7 +429,7 @@ export default function ContestsPage() {
                         </td>
                         <td>
                           <strong>{row.fullName}</strong>
-                          <div className="admin-sub">{row.username}</div>
+                          <div className="portal-table-sub">{row.username}</div>
                         </td>
                         <td>{row.className || '—'}</td>
                         <td>

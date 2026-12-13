@@ -95,11 +95,7 @@ export default function OnlineClassPage() {
 
   return (
     <div className="container section">
-      <PageHeading
-        eyebrow="LỚP HỌC TRỰC TUYẾN"
-        title="Lớp học online"
-        description="Danh sách lớp học bạn được cấp quyền, lịch học Google Meet, video xem lại bài giảng và các kỳ thi gán riêng cho lớp."
-      />
+      <PageHeading eyebrow="LỚP HỌC TRỰC TUYẾN" title="Lớp học online" />
 
       {user.isPending ? (
         <div className="skeleton-list" role="status" aria-label="Đang kiểm tra tài khoản">
@@ -146,8 +142,8 @@ export default function OnlineClassPage() {
             <h2 style={{ marginBottom: '12px', fontSize: '1.15rem' }}>
               Danh sách lớp của bạn ({items.length})
             </h2>
-            <div className="admin-table-wrap">
-              <table className="admin-table">
+            <div className="portal-table-wrap">
+              <table className="portal-table">
                 <thead>
                   <tr>
                     <th>Lớp học</th>
@@ -170,14 +166,13 @@ export default function OnlineClassPage() {
                       >
                         <td>
                           <strong>{cls.title}</strong>
-                          {cls.description && <div className="admin-sub">{cls.description}</div>}
                         </td>
                         <td>
                           <div>{cls.subjectName}</div>
-                          <div className="admin-sub">{cls.teacherName}</div>
+                          <div className="portal-table-sub">{cls.teacherName}</div>
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
+                          <div className="portal-table-badges">
                             <span className="status-badge">
                               <Calendar size={12} aria-hidden="true" />{' '}
                               {cls.sessions.length || 1} buổi học
@@ -247,8 +242,8 @@ export default function OnlineClassPage() {
               </div>
 
               {activeTab === 'schedule' ? (
-                <div className="admin-table-wrap">
-                  <table className="admin-table">
+                <div className="portal-table-wrap">
+                  <table className="portal-table">
                     <thead>
                       <tr>
                         <th>Buổi học</th>
@@ -262,16 +257,13 @@ export default function OnlineClassPage() {
                         <tr key={item.id}>
                           <td>
                             <strong>{item.title}</strong>
-                            {item.description && (
-                              <div className="admin-sub">{item.description}</div>
-                            )}
                           </td>
                           <td>
                             <div>
                               <Clock3 size={13} aria-hidden="true" />{' '}
                               {new Date(item.startsAt).toLocaleString('vi-VN')}
                             </div>
-                            <div className="admin-sub">
+                            <div className="portal-table-sub">
                               đến{' '}
                               {new Date(item.endsAt).toLocaleTimeString('vi-VN', {
                                 hour: '2-digit',
@@ -309,10 +301,10 @@ export default function OnlineClassPage() {
                                   <ExternalLink size={13} aria-hidden="true" />
                                 </a>
                               ) : (
-                                <span className="admin-sub">Chờ link Google Meet</span>
+                                <span className="portal-table-sub">Chờ link Google Meet</span>
                               )
                             ) : item.status === 'UPCOMING' ? (
-                              <span className="admin-sub">Mở trước giờ học 10 phút</span>
+                              <span className="portal-table-sub">Mở trước giờ học 10 phút</span>
                             ) : item.youtubeUrl ? (
                               <a
                                 href={item.youtubeUrl}
@@ -323,7 +315,7 @@ export default function OnlineClassPage() {
                                 <PlayCircle size={14} aria-hidden="true" /> Xem lại YouTube
                               </a>
                             ) : (
-                              <span className="admin-sub">Chưa có video xem lại</span>
+                              <span className="portal-table-sub">Chưa có video xem lại</span>
                             )}
                           </td>
                         </tr>
@@ -338,8 +330,8 @@ export default function OnlineClassPage() {
                   description="Khi giáo viên gán kỳ thi cho lớp học, danh sách kỳ thi sẽ hiển thị tại đây."
                 />
               ) : (
-                <div className="admin-table-wrap">
-                  <table className="admin-table">
+                <div className="portal-table-wrap">
+                  <table className="portal-table">
                     <thead>
                       <tr>
                         <th>Kỳ thi</th>
@@ -353,11 +345,11 @@ export default function OnlineClassPage() {
                         <tr key={ct.id}>
                           <td>
                             <strong>{ct.title}</strong>
-                            <div className="admin-sub">Mã: {ct.code}</div>
+                            <div className="portal-table-sub">Mã: {ct.code}</div>
                           </td>
                           <td>
                             <div>{new Date(ct.startsAt).toLocaleString('vi-VN')}</div>
-                            <div className="admin-sub">
+                            <div className="portal-table-sub">
                               đến {new Date(ct.endsAt).toLocaleString('vi-VN')}
                               {ct.timeLimitMinutes ? ` · ${ct.timeLimitMinutes} phút` : ''}
                             </div>
@@ -388,7 +380,7 @@ export default function OnlineClassPage() {
                                 <Trophy size={14} aria-hidden="true" /> Vào phòng thi
                               </Link>
                             ) : ct.status === 'UPCOMING' ? (
-                              <span className="admin-sub">Chờ đến giờ mở</span>
+                              <span className="portal-table-sub">Chờ đến giờ mở</span>
                             ) : (
                               <Link href="/contests" className="button button-secondary button-small">
                                 <Trophy size={14} aria-hidden="true" /> Xem kết quả / BXH
