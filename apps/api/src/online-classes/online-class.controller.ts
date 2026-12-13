@@ -56,6 +56,25 @@ const createSchema = baseOnlineClassSchema.extend({
 
 const updateSchema = baseOnlineClassSchema.partial().strict();
 
+const sessionSchema = z
+  .object({
+    title: z.string().trim().min(3).max(200),
+    description: z.string().trim().max(2000).optional(),
+    startsAt: z.string().datetime(),
+    endsAt: z.string().datetime(),
+    meetUrl: httpsUrl,
+    youtubeUrl: httpsUrl.nullable().optional(),
+  })
+  .strict();
+
+const updateSessionSchema = sessionSchema.partial().strict();
+
+const assignContestSchema = z
+  .object({
+    contestId: z.string().uuid(),
+  })
+  .strict();
+
 @ApiTags('OnlineClasses')
 @ApiCookieAuth('exam_session')
 @Controller()
@@ -92,5 +111,51 @@ export class OnlineClassController {
   @Delete('admin/online-classes/:id')
   remove(@Req() req: AuthRequest, @Param('id') id: string) {
     return this.service.remove(req.user.id, id);
+  }
+
+  @UseGuards(AdminGuard)
+  @Post('admin/online-classes/:id/sessions')
+  createSession(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = sessionSchema.parse(body);
+    return this.service.createSession(req.user.id, id, input);
+  }
+
+  @UseGuards(AdminGuard)
+  @Patch('admin/online-classes/:id/sessions/:sessionId')
+  updateSession(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Param('sessionId') sessionId: string,
+    @Body() body: unknown,
+  ) {
+    const input = updateSessionSchema.parse(body);
+    return this.service.updateSession(req.user.id, id, sessionId, input);
+  }
+
+  @UseGuards(AdminGuard)
+  @Delete('admin/online-classes/:id/sessions/:sessionId')
+  removeSession(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.service.removeSession(req.user.id, id, sessionId);
+  }
+
+  @UseGuards(AdminGuard)
+  @Post('admin/online-classes/:id/contests')
+  assignContest(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const { contestId } = assignContestSchema.parse(body);
+    return this.service.assignContest(req.user.id, id, contestId);
+  }
+
+  @UseGuards(AdminGuard)
+  @Delete('admin/online-classes/:id/contests/:contestId')
+  unassignContest(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Param('contestId') contestId: string,
+  ) {
+    return this.service.unassignContest(req.user.id, id, contestId);
   }
 }

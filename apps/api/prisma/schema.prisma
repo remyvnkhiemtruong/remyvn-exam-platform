@@ -198,9 +198,26 @@ model OnlineClass {
   allowedGrades Int[] @default([])
   allowedClasses String[] @default([])
   published Boolean @default(true)
+  sessions OnlineClassSession[]
+  contests Contest[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt])
+}
+
+model OnlineClassSession {
+  id String @id @default(uuid())
+  classId String
+  onlineClass OnlineClass @relation(fields:[classId],references:[id],onDelete:Cascade)
+  title String
+  description String @default("")
+  startsAt DateTime
+  endsAt DateTime
+  meetUrl String
+  youtubeUrl String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([classId,startsAt])
 }
 
 model Contest {
@@ -209,6 +226,8 @@ model Contest {
   title String
   description String @default("")
   examId String?
+  onlineClassId String?
+  onlineClass OnlineClass? @relation(fields:[onlineClassId],references:[id],onDelete:SetNull)
   startsAt DateTime
   endsAt DateTime
   timeLimitMinutes Int?
@@ -222,4 +241,5 @@ model Contest {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt,endsAt])
+  @@index([onlineClassId])
 }

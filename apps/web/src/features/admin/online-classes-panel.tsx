@@ -14,8 +14,33 @@ import {
   ExternalLink,
   Pencil,
   X,
+  Calendar,
+  Trophy,
+  BookOpen,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+
+type AdminClassSession = {
+  id: string;
+  title: string;
+  description: string;
+  startsAt: string;
+  endsAt: string;
+  meetUrl: string;
+  youtubeUrl: string | null;
+  status: 'UPCOMING' | 'LIVE' | 'ENDED';
+};
+
+type AdminClassContest = {
+  id: string;
+  code: string;
+  title: string;
+  examId: string | null;
+  startsAt: string;
+  endsAt: string;
+  timeLimitMinutes: number | null;
+  status: 'UPCOMING' | 'RUNNING' | 'ENDED';
+};
 
 type AdminOnlineClass = {
   id: string;
@@ -32,6 +57,16 @@ type AdminOnlineClass = {
   allowedClasses: string[];
   published: boolean;
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
+  sessions: AdminClassSession[];
+  contests: AdminClassContest[];
+};
+
+type ContestOption = {
+  id: string;
+  code: string;
+  title: string;
+  startsAt: string;
+  endsAt: string;
 };
 
 function toLocalInput(iso: string): string {
@@ -45,16 +80,18 @@ export function OnlineClassesPanel() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
-  // Filters
+  // Filters & selected class detail
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED'>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<'sessions' | 'contests'>('sessions');
 
-  // Inline YouTube editor
+  // Inline YouTube editor for sessions
   const [youtubeEditId, setYoutubeEditId] = useState<string | null>(null);
   const [youtubeDraft, setYoutubeDraft] = useState('');
 
-  // Create / Edit form state
+  // Create / Edit Class form state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [subjectName, setSubjectName] = useState('Ngữ văn');
@@ -67,9 +104,24 @@ export function OnlineClassesPanel() {
   const [allowedGrades, setAllowedGrades] = useState('');
   const [allowedClasses, setAllowedClasses] = useState('');
 
+  // Add Session form state
+  const [sessionTitle, setSessionTitle] = useState('');
+  const [sessionStartsAt, setSessionStartsAt] = useState('');
+  const [sessionEndsAt, setSessionEndsAt] = useState('');
+  const [sessionMeetUrl, setSessionMeetUrl] = useState('');
+  const [sessionDesc, setSessionDesc] = useState('');
+
+  // Assign Contest state
+  const [assignContestId, setAssignContestId] = useState('');
+
   const listQuery = useQuery({
     queryKey: ['admin-online-classes'],
     queryFn: () => api<{ items: AdminOnlineClass[] }>('/admin/online-classes'),
+  });
+
+  const contestsQuery = useQuery({
+    queryKey: ['admin-contests-for-class'],
+    queryFn: () => api<{ items: ContestOption[] }>('/admin/contests'),
   });
 
   function refresh() {
@@ -145,48 +197,146 @@ export function OnlineClassesPanel() {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
-        setNotice({ kind: 'success', text: `Đã cập nhật buổi học "${payload.title}".` });
+        setNotice({ kind: 'success', text: `Đã cập nhật lớp học "${payload.title}".` });
       } else {
         await api('/admin/online-classes', {
           method: 'POST',
           body: JSON.stringify({ ...payload, published: true }),
         });
-        setNotice({ kind: 'success', text: `Đã tạo lịch học online "${payload.title}".` });
+        setNotice({ kind: 'success', text: `Đã tạo lớp học online "${payload.title}".` });
       }
       resetForm();
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Lưu lịch học online thất bại.',
+        text: err instanceof Error ? err.message : 'Lưu lớp học online thất bại.',
       });
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleSaveYoutube(item: AdminOnlineClass) {
+  async function handleAddSession(e: FormEvent, cls: AdminOnlineClass) {
+    e.preventDefault();
+    if (!sessionStartsAt || !sessionEndsAt) {
+      setNotice({ kind: 'error', text: 'Vui lòng chọn giờ bắt đầu và kết thúc buổi học.' });
+      return;
+    }
+    if (new Date(sessionEndsAt).getTime() <= new Date(sessionStartsAt).getTime()) {
+      setNotice({ kind: 'error', text: 'Giờ kết thúc phải sau giờ bắt đầu.' });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/online-classes/${cls.id}/sessions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: sessionTitle.trim(),
+          description: sessionDesc.trim(),
+          startsAt: new Date(sessionStartsAt).toISOString(),
+          endsAt: new Date(sessionEndsAt).toISOString(),
+          meetUrl: (sessionMeetUrl.trim() || cls.meetUrl).trim(),
+        }),
+      });
+      setSessionTitle('');
+      setSessionStartsAt('');
+      setSessionEndsAt('');
+      setSessionMeetUrl('');
+      setSessionDesc('');
+      setNotice({ kind: 'success', text: `Đã thêm buổi học vào "${cls.title}".` });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Thêm buổi học thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveSessionYoutube(clsId: string, session: AdminClassSession) {
     setBusy(true);
     setNotice(null);
     try {
       const url = youtubeDraft.trim() || null;
-      await api(`/admin/online-classes/${item.id}`, {
+      await api(`/admin/online-classes/${clsId}/sessions/${session.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ youtubeUrl: url }),
       });
+      setYoutubeEditId(null);
+      setYoutubeDraft('');
       setNotice({
         kind: 'success',
         text: url
-          ? `Đã lưu link YouTube xem lại cho "${item.title}".`
-          : `Đã gỡ link YouTube cho "${item.title}".`,
+          ? `Đã lưu link YouTube cho "${session.title}".`
+          : `Đã gỡ link YouTube cho "${session.title}".`,
       });
-      setYoutubeEditId(null);
-      setYoutubeDraft('');
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Cập nhật link YouTube thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteSession(clsId: string, session: AdminClassSession) {
+    if (!window.confirm(`Xóa buổi học "${session.title}"?`)) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/online-classes/${clsId}/sessions/${session.id}`, { method: 'DELETE' });
+      setNotice({ kind: 'success', text: `Đã xóa buổi học "${session.title}".` });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Xóa buổi học thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAssignContest(cls: AdminOnlineClass) {
+    if (!assignContestId) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/online-classes/${cls.id}/contests`, {
+        method: 'POST',
+        body: JSON.stringify({ contestId: assignContestId }),
+      });
+      setAssignContestId('');
+      setNotice({ kind: 'success', text: `Đã gán kỳ thi vào "${cls.title}".` });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gán kỳ thi thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUnassignContest(cls: AdminOnlineClass, contest: AdminClassContest) {
+    if (!window.confirm(`Gỡ kỳ thi "${contest.title}" khỏi lớp "${cls.title}"?`)) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/online-classes/${cls.id}/contests/${contest.id}`, { method: 'DELETE' });
+      setNotice({ kind: 'success', text: `Đã gỡ kỳ thi "${contest.title}" khỏi lớp.` });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gỡ kỳ thi thất bại.',
       });
     } finally {
       setBusy(false);
@@ -203,7 +353,7 @@ export function OnlineClassesPanel() {
       });
       setNotice({
         kind: 'success',
-        text: `Đã ${!item.published ? 'hiển thị' : 'ẩn'} buổi học "${item.title}".`,
+        text: `Đã ${!item.published ? 'hiển thị' : 'ẩn'} lớp "${item.title}".`,
       });
       refresh();
     } catch (err) {
@@ -217,28 +367,29 @@ export function OnlineClassesPanel() {
   }
 
   async function handleDelete(item: AdminOnlineClass) {
-    if (!window.confirm(`Xóa buổi học "${item.title}"?`)) return;
+    if (!window.confirm(`Xóa lớp học "${item.title}" cùng toàn bộ lịch học của lớp?`)) return;
     setBusy(true);
     setNotice(null);
     try {
       await api(`/admin/online-classes/${item.id}`, { method: 'DELETE' });
-      setNotice({ kind: 'success', text: `Đã xóa buổi học "${item.title}".` });
+      setNotice({ kind: 'success', text: `Đã xóa lớp học "${item.title}".` });
       if (editingId === item.id) resetForm();
+      if (selectedClassId === item.id) setSelectedClassId(null);
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Xóa buổi học thất bại.',
+        text: err instanceof Error ? err.message : 'Xóa lớp học thất bại.',
       });
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleCopyMeet(item: AdminOnlineClass) {
+  async function handleCopyUrl(id: string, url: string) {
     try {
-      await navigator.clipboard.writeText(item.meetUrl);
-      setCopiedId(item.id);
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2000);
     } catch {
       setNotice({ kind: 'error', text: 'Không sao chép được link Google Meet.' });
@@ -259,9 +410,16 @@ export function OnlineClassesPanel() {
     return true;
   });
 
-  const liveCount = allItems.filter((i) => i.status === 'LIVE').length;
-  const upcomingCount = allItems.filter((i) => i.status === 'UPCOMING').length;
-  const replayCount = allItems.filter((i) => Boolean(i.youtubeUrl)).length;
+  const selectedClass = allItems.find((c) => c.id === selectedClassId) ?? allItems[0] ?? null;
+  const totalSessions = allItems.reduce((sum, c) => sum + c.sessions.length, 0);
+  const totalAssignedContests = allItems.reduce((sum, c) => sum + c.contests.length, 0);
+  const liveCount = allItems.filter(
+    (c) => c.status === 'LIVE' || c.sessions.some((s) => s.status === 'LIVE'),
+  ).length;
+
+  const availableContests = (contestsQuery.data?.items ?? []).filter(
+    (ct) => !selectedClass?.contests.some((assigned) => assigned.id === ct.id),
+  );
 
   return (
     <div className="admin-section">
@@ -276,20 +434,20 @@ export function OnlineClassesPanel() {
 
       <div className="admin-stats-grid">
         <div className="admin-stat-card">
-          <span>Tổng buổi học</span>
+          <span>Tổng lớp học</span>
           <strong>{allItems.length}</strong>
+        </div>
+        <div className="admin-stat-card">
+          <span>Lịch học đã tạo</span>
+          <strong>{totalSessions}</strong>
         </div>
         <div className="admin-stat-card">
           <span>Đang diễn ra (LIVE)</span>
           <strong>{liveCount}</strong>
         </div>
         <div className="admin-stat-card">
-          <span>Sắp diễn ra</span>
-          <strong>{upcomingCount}</strong>
-        </div>
-        <div className="admin-stat-card">
-          <span>Có video xem lại</span>
-          <strong>{replayCount}</strong>
+          <span>Kỳ thi đã gán</span>
+          <strong>{totalAssignedContests}</strong>
         </div>
       </div>
 
@@ -297,21 +455,22 @@ export function OnlineClassesPanel() {
         <div className="admin-card-head">
           <h2>
             <PlusCircle size={18} aria-hidden="true" />{' '}
-            {editingId ? 'Chỉnh sửa buổi học online' : 'Tạo lịch học online (Google Meet)'}
+            {editingId ? 'Chỉnh sửa lớp học online' : 'Tạo lớp học online mới'}
           </h2>
           <p>
-            Link Google Meet chỉ tự động hiển thị cho học sinh được cấp quyền trước giờ học 10 phút.
+            Quản lý lớp học, phân quyền theo khối/lớp, sau đó thêm lịch học và gán kỳ thi trực tiếp
+            cho từng lớp bên dưới.
           </p>
         </div>
         <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
           <label>
-            Tiêu đề buổi học *
+            Tên lớp học *
             <input
               className="admin-input"
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="VD: Lớp Văn thầy Bảo — Nghị luận xã hội"
+              placeholder="VD: Lớp Văn thầy Bảo"
             />
           </label>
           <label>
@@ -334,7 +493,7 @@ export function OnlineClassesPanel() {
             />
           </label>
           <label>
-            Link Google Meet (https://) *
+            Link Google Meet mặc định (https://) *
             <input
               className="admin-input"
               type="url"
@@ -345,7 +504,7 @@ export function OnlineClassesPanel() {
             />
           </label>
           <label>
-            Giờ bắt đầu *
+            Ngày khai giảng / Bắt đầu *
             <input
               className="admin-input"
               type="datetime-local"
@@ -355,7 +514,7 @@ export function OnlineClassesPanel() {
             />
           </label>
           <label>
-            Giờ kết thúc *
+            Ngày kết thúc *
             <input
               className="admin-input"
               type="datetime-local"
@@ -398,19 +557,19 @@ export function OnlineClassesPanel() {
             </>
           )}
           <label className="admin-form-full">
-            Mô tả nội dung
+            Mô tả lớp học
             <textarea
               className="admin-textarea"
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Nội dung buổi học, tài liệu cần chuẩn bị..."
+              placeholder="Mục tiêu khóa học, giáo trình, lưu ý cho học sinh..."
             />
           </label>
           <div className="admin-form-full admin-actions-inline">
             <button type="submit" className="button button-primary" disabled={busy}>
-              <Video size={16} aria-hidden="true" />{' '}
-              {editingId ? 'Lưu thay đổi' : 'Lưu lịch học online'}
+              <BookOpen size={16} aria-hidden="true" />{' '}
+              {editingId ? 'Lưu thay đổi lớp học' : 'Tạo lớp học online'}
             </button>
             {editingId && (
               <button
@@ -456,9 +615,9 @@ export function OnlineClassesPanel() {
           <table className="admin-table">
             <thead>
               <tr>
-                <th>Buổi học</th>
-                <th>Thời gian</th>
-                <th>Trạng thái & Phân quyền</th>
+                <th>Lớp học</th>
+                <th>Lịch học & Kỳ thi</th>
+                <th>Phân quyền</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
@@ -484,153 +643,93 @@ export function OnlineClassesPanel() {
                   </td>
                 </tr>
               )}
-              {filteredItems.map((item) => (
-                <tr key={item.id}>
-                  <td>
-                    <strong>{item.title}</strong>
-                    <div className="admin-sub">
-                      {item.subjectName} · {item.teacherName}
-                    </div>
-                    {youtubeEditId === item.id && (
-                      <div className="admin-actions-inline" style={{ marginTop: '8px' }}>
-                        <input
-                          className="admin-input"
-                          type="url"
-                          value={youtubeDraft}
-                          onChange={(e) => setYoutubeDraft(e.target.value)}
-                          placeholder="https://www.youtube.com/watch?v=..."
-                        />
+              {filteredItems.map((item) => {
+                const isSelected = selectedClass?.id === item.id;
+                return (
+                  <tr
+                    key={item.id}
+                    style={isSelected ? { background: 'var(--surface-subtle, #f8fafc)' } : undefined}
+                  >
+                    <td>
+                      <strong>{item.title}</strong>
+                      <div className="admin-sub">
+                        {item.subjectName} · {item.teacherName}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="admin-actions-inline">
+                        <span className="admin-tag admin-tag-muted">
+                          <Calendar size={12} aria-hidden="true" /> {item.sessions.length} buổi học
+                        </span>
+                        <span className="admin-tag admin-tag-success">
+                          <Trophy size={12} aria-hidden="true" /> {item.contests.length} kỳ thi
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="admin-actions-inline">
+                        {!item.published && (
+                          <span className="admin-tag admin-tag-danger">Đang ẩn</span>
+                        )}
+                        <span
+                          className={`admin-tag ${item.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
+                        >
+                          {item.accessMode === 'RESTRICTED'
+                            ? `Giới hạn (${[...item.allowedGrades.map((g) => `K${g}`), ...item.allowedClasses].join(', ') || 'Chưa chọn'})`
+                            : 'Học sinh được phép'}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="admin-actions-inline">
                         <button
                           type="button"
-                          className="button button-primary button-small"
-                          disabled={busy}
-                          onClick={() => void handleSaveYoutube(item)}
+                          className={`button button-small ${isSelected ? 'button-primary' : 'button-secondary'}`}
+                          onClick={() => setSelectedClassId(item.id)}
                         >
-                          Lưu
+                          Quản lý lớp
                         </button>
                         <button
                           type="button"
                           className="button button-secondary button-small"
-                          onClick={() => setYoutubeEditId(null)}
+                          disabled={busy}
+                          onClick={() => startEdit(item)}
                         >
-                          Hủy
+                          <Pencil size={14} aria-hidden="true" /> Sửa
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          disabled={busy}
+                          onClick={() => void handleTogglePublished(item)}
+                        >
+                          {item.published ? (
+                            <>
+                              <EyeOff size={14} aria-hidden="true" /> Ẩn
+                            </>
+                          ) : (
+                            <>
+                              <Eye size={14} aria-hidden="true" /> Hiện
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          disabled={busy}
+                          onClick={() => void handleDelete(item)}
+                        >
+                          <Trash2 size={14} aria-hidden="true" /> Xóa
                         </button>
                       </div>
-                    )}
-                  </td>
-                  <td>
-                    <div>{new Date(item.startsAt).toLocaleString('vi-VN')}</div>
-                    <div className="admin-sub">
-                      đến{' '}
-                      {new Date(item.endsAt).toLocaleTimeString('vi-VN', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="admin-actions-inline">
-                      <span
-                        className={`admin-tag ${
-                          item.status === 'LIVE' ? 'admin-tag-success' : 'admin-tag-muted'
-                        }`}
-                      >
-                        {item.status === 'LIVE'
-                          ? 'Đang học'
-                          : item.status === 'ENDED'
-                            ? 'Đã kết thúc'
-                            : 'Sắp diễn ra'}
-                      </span>
-                      {!item.published && <span className="admin-tag admin-tag-danger">Đang ẩn</span>}
-                      <span
-                        className={`admin-tag ${item.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
-                      >
-                        {item.accessMode === 'RESTRICTED'
-                          ? `Giới hạn (${[...item.allowedGrades.map((g) => `K${g}`), ...item.allowedClasses].join(', ') || 'Chưa chọn'})`
-                          : 'Học sinh được phép'}
-                      </span>
-                      {item.youtubeUrl && (
-                        <span className="admin-tag admin-tag-success">Đã có YouTube</span>
-                      )}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="admin-actions-inline">
-                      <a
-                        href={item.meetUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="button button-secondary button-small"
-                      >
-                        <ExternalLink size={14} aria-hidden="true" /> Meet
-                      </a>
-                      <button
-                        type="button"
-                        className="button button-secondary button-small"
-                        onClick={() => void handleCopyMeet(item)}
-                      >
-                        {copiedId === item.id ? (
-                          <>
-                            <Check size={14} aria-hidden="true" /> Đã chép
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={14} aria-hidden="true" /> Copy Meet
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-secondary button-small"
-                        disabled={busy}
-                        onClick={() => {
-                          setYoutubeEditId(item.id);
-                          setYoutubeDraft(item.youtubeUrl ?? '');
-                        }}
-                      >
-                        <Youtube size={14} aria-hidden="true" />{' '}
-                        {item.youtubeUrl ? 'Sửa YouTube' : 'Import YouTube'}
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-secondary button-small"
-                        disabled={busy}
-                        onClick={() => startEdit(item)}
-                      >
-                        <Pencil size={14} aria-hidden="true" /> Sửa
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-secondary button-small"
-                        disabled={busy}
-                        onClick={() => void handleTogglePublished(item)}
-                      >
-                        {item.published ? (
-                          <>
-                            <EyeOff size={14} aria-hidden="true" /> Ẩn
-                          </>
-                        ) : (
-                          <>
-                            <Eye size={14} aria-hidden="true" /> Hiện
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-secondary button-small"
-                        disabled={busy}
-                        onClick={() => void handleDelete(item)}
-                      >
-                        <Trash2 size={14} aria-hidden="true" /> Xóa
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                );
+              })}
               {!listQuery.isPending && !listQuery.error && !filteredItems.length && (
                 <tr>
                   <td colSpan={4} className="admin-table-empty">
-                    Chưa có lịch học online phù hợp.
+                    Chưa có lớp học online phù hợp.
                   </td>
                 </tr>
               )}
@@ -638,6 +737,319 @@ export function OnlineClassesPanel() {
           </table>
         </div>
       </section>
+
+      {selectedClass && (
+        <section className="admin-card">
+          <div className="admin-card-head">
+            <h2>
+              Chi tiết lớp: {selectedClass.title}{' '}
+              <span className="admin-sub" style={{ fontWeight: 400 }}>
+                ({selectedClass.subjectName} · {selectedClass.teacherName})
+              </span>
+            </h2>
+            <div className="admin-actions-inline" style={{ marginTop: '12px' }}>
+              <button
+                type="button"
+                className={`button button-small ${detailTab === 'sessions' ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setDetailTab('sessions')}
+              >
+                <Calendar size={14} aria-hidden="true" /> Lịch học của lớp (
+                {selectedClass.sessions.length})
+              </button>
+              <button
+                type="button"
+                className={`button button-small ${detailTab === 'contests' ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setDetailTab('contests')}
+              >
+                <Trophy size={14} aria-hidden="true" /> Kỳ thi gán cho lớp (
+                {selectedClass.contests.length})
+              </button>
+            </div>
+          </div>
+
+          {detailTab === 'sessions' ? (
+            <div>
+              <form
+                className="admin-form-grid"
+                style={{ marginBottom: '20px' }}
+                onSubmit={(e) => void handleAddSession(e, selectedClass)}
+              >
+                <label>
+                  Tên buổi học *
+                  <input
+                    className="admin-input"
+                    required
+                    value={sessionTitle}
+                    onChange={(e) => setSessionTitle(e.target.value)}
+                    placeholder="VD: Buổi 1 — Đọc hiểu văn bản thông tin"
+                  />
+                </label>
+                <label>
+                  Link Google Meet (để trống sẽ dùng link mặc định của lớp)
+                  <input
+                    className="admin-input"
+                    type="url"
+                    value={sessionMeetUrl}
+                    onChange={(e) => setSessionMeetUrl(e.target.value)}
+                    placeholder={selectedClass.meetUrl}
+                  />
+                </label>
+                <label>
+                  Giờ bắt đầu *
+                  <input
+                    className="admin-input"
+                    type="datetime-local"
+                    required
+                    value={sessionStartsAt}
+                    onChange={(e) => setSessionStartsAt(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Giờ kết thúc *
+                  <input
+                    className="admin-input"
+                    type="datetime-local"
+                    required
+                    value={sessionEndsAt}
+                    onChange={(e) => setSessionEndsAt(e.target.value)}
+                  />
+                </label>
+                <label className="admin-form-full">
+                  Nội dung / Tài liệu buổi học
+                  <input
+                    className="admin-input"
+                    value={sessionDesc}
+                    onChange={(e) => setSessionDesc(e.target.value)}
+                    placeholder="Ghi chú nội dung buổi học..."
+                  />
+                </label>
+                <div className="admin-form-full">
+                  <button type="submit" className="button button-primary button-small" disabled={busy}>
+                    <Video size={14} aria-hidden="true" /> Thêm buổi học vào lịch
+                  </button>
+                </div>
+              </form>
+
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Buổi học</th>
+                      <th>Thời gian</th>
+                      <th>Trạng thái</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedClass.sessions.map((s) => (
+                      <tr key={s.id}>
+                        <td>
+                          <strong>{s.title}</strong>
+                          {s.description && <div className="admin-sub">{s.description}</div>}
+                          {youtubeEditId === s.id && (
+                            <div className="admin-actions-inline" style={{ marginTop: '8px' }}>
+                              <input
+                                className="admin-input"
+                                type="url"
+                                value={youtubeDraft}
+                                onChange={(e) => setYoutubeDraft(e.target.value)}
+                                placeholder="https://www.youtube.com/watch?v=..."
+                              />
+                              <button
+                                type="button"
+                                className="button button-primary button-small"
+                                disabled={busy}
+                                onClick={() => void handleSaveSessionYoutube(selectedClass.id, s)}
+                              >
+                                Lưu
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                onClick={() => setYoutubeEditId(null)}
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <div>{new Date(s.startsAt).toLocaleString('vi-VN')}</div>
+                          <div className="admin-sub">
+                            đến{' '}
+                            {new Date(s.endsAt).toLocaleTimeString('vi-VN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="admin-actions-inline">
+                            <span
+                              className={`admin-tag ${
+                                s.status === 'LIVE' ? 'admin-tag-success' : 'admin-tag-muted'
+                              }`}
+                            >
+                              {s.status === 'LIVE'
+                                ? 'Đang học'
+                                : s.status === 'ENDED'
+                                  ? 'Đã kết thúc'
+                                  : 'Sắp diễn ra'}
+                            </span>
+                            {s.youtubeUrl && (
+                              <span className="admin-tag admin-tag-success">Có YouTube</span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="admin-actions-inline">
+                            <a
+                              href={s.meetUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="button button-secondary button-small"
+                            >
+                              <ExternalLink size={14} aria-hidden="true" /> Meet
+                            </a>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => void handleCopyUrl(s.id, s.meetUrl)}
+                            >
+                              {copiedId === s.id ? (
+                                <>
+                                  <Check size={14} aria-hidden="true" /> Đã chép
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={14} aria-hidden="true" /> Copy
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
+                              onClick={() => {
+                                setYoutubeEditId(s.id);
+                                setYoutubeDraft(s.youtubeUrl ?? '');
+                              }}
+                            >
+                              <Youtube size={14} aria-hidden="true" />{' '}
+                              {s.youtubeUrl ? 'Sửa YT' : 'Import YT'}
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
+                              onClick={() => void handleDeleteSession(selectedClass.id, s)}
+                            >
+                              <Trash2 size={14} aria-hidden="true" /> Xóa
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {!selectedClass.sessions.length && (
+                      <tr>
+                        <td colSpan={4} className="admin-table-empty">
+                          Chưa có buổi học nào trong lịch của lớp này. Hãy thêm buổi học đầu tiên ở
+                          trên.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div className="admin-actions-inline" style={{ marginBottom: '16px' }}>
+                <select
+                  className="admin-select"
+                  style={{ maxWidth: '380px' }}
+                  value={assignContestId}
+                  onChange={(e) => setAssignContestId(e.target.value)}
+                >
+                  <option value="">-- Chọn kỳ thi (VNOJ) để gán cho lớp --</option>
+                  {availableContests.map((ct) => (
+                    <option key={ct.id} value={ct.id}>
+                      [{ct.code}] {ct.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="button button-primary button-small"
+                  disabled={busy || !assignContestId}
+                  onClick={() => void handleAssignContest(selectedClass)}
+                >
+                  <Trophy size={14} aria-hidden="true" /> Gán kỳ thi vào lớp
+                </button>
+              </div>
+
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Mã & Tên kỳ thi</th>
+                      <th>Khung giờ</th>
+                      <th>Trạng thái</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedClass.contests.map((ct) => (
+                      <tr key={ct.id}>
+                        <td>
+                          <strong>{ct.title}</strong>
+                          <div className="admin-sub">Mã: {ct.code}</div>
+                        </td>
+                        <td>
+                          <div>{new Date(ct.startsAt).toLocaleString('vi-VN')}</div>
+                          <div className="admin-sub">
+                            đến {new Date(ct.endsAt).toLocaleString('vi-VN')}
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`admin-tag ${
+                              ct.status === 'RUNNING' ? 'admin-tag-success' : 'admin-tag-muted'
+                            }`}
+                          >
+                            {ct.status === 'RUNNING'
+                              ? 'Đang diễn ra'
+                              : ct.status === 'ENDED'
+                                ? 'Đã kết thúc'
+                                : 'Sắp diễn ra'}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void handleUnassignContest(selectedClass, ct)}
+                          >
+                            <Trash2 size={14} aria-hidden="true" /> Gỡ khỏi lớp
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {!selectedClass.contests.length && (
+                      <tr>
+                        <td colSpan={4} className="admin-table-empty">
+                          Chưa có kỳ thi nào được gán cho lớp này.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
