@@ -2,7 +2,19 @@
 
 import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Video, Youtube, Trash2, PlusCircle } from 'lucide-react';
+import {
+  Video,
+  Youtube,
+  Trash2,
+  PlusCircle,
+  Copy,
+  Check,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  Pencil,
+  X,
+} from 'lucide-react';
 import { api } from '@/lib/api';
 
 type AdminOnlineClass = {
@@ -22,13 +34,30 @@ type AdminOnlineClass = {
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
 };
 
+function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function OnlineClassesPanel() {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
+  // Filters
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED'>('ALL');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Inline YouTube editor
+  const [youtubeEditId, setYoutubeEditId] = useState<string | null>(null);
+  const [youtubeDraft, setYoutubeDraft] = useState('');
+
+  // Create / Edit form state
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
-  const [subjectName, setSubjectName] = useState('Toán');
+  const [subjectName, setSubjectName] = useState('Ngữ văn');
   const [teacherName, setTeacherName] = useState('');
   const [description, setDescription] = useState('');
   const [startsAt, setStartsAt] = useState('');
@@ -47,7 +76,36 @@ export function OnlineClassesPanel() {
     void queryClient.invalidateQueries({ queryKey: ['admin-online-classes'] });
   }
 
-  async function handleCreate(e: FormEvent) {
+  function resetForm() {
+    setEditingId(null);
+    setTitle('');
+    setSubjectName('Ngữ văn');
+    setTeacherName('');
+    setDescription('');
+    setStartsAt('');
+    setEndsAt('');
+    setMeetUrl('');
+    setAccessMode('OPEN_TO_ALLOWED');
+    setAllowedGrades('');
+    setAllowedClasses('');
+  }
+
+  function startEdit(item: AdminOnlineClass) {
+    setEditingId(item.id);
+    setTitle(item.title);
+    setSubjectName(item.subjectName);
+    setTeacherName(item.teacherName);
+    setDescription(item.description);
+    setStartsAt(toLocalInput(item.startsAt));
+    setEndsAt(toLocalInput(item.endsAt));
+    setMeetUrl(item.meetUrl);
+    setAccessMode(item.accessMode);
+    setAllowedGrades(item.allowedGrades.join(', '));
+    setAllowedClasses(item.allowedClasses.join(', '));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!startsAt || !endsAt) {
       setNotice({ kind: 'error', text: 'Vui lòng chọn thời gian bắt đầu và kết thúc.' });
@@ -69,61 +127,89 @@ export function OnlineClassesPanel() {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
 
-      await api('/admin/online-classes', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: title.trim(),
-          subjectName: subjectName.trim(),
-          teacherName: teacherName.trim(),
-          description: description.trim(),
-          startsAt: new Date(startsAt).toISOString(),
-          endsAt: new Date(endsAt).toISOString(),
-          meetUrl: meetUrl.trim(),
-          accessMode,
-          allowedGrades: grades,
-          allowedClasses: classes,
-          published: true,
-        }),
-      });
-      setTitle('');
-      setDescription('');
-      setMeetUrl('');
-      setNotice({ kind: 'success', text: 'Đã tạo lịch học online mới.' });
+      const payload = {
+        title: title.trim(),
+        subjectName: subjectName.trim(),
+        teacherName: teacherName.trim(),
+        description: description.trim(),
+        startsAt: new Date(startsAt).toISOString(),
+        endsAt: new Date(endsAt).toISOString(),
+        meetUrl: meetUrl.trim(),
+        accessMode,
+        allowedGrades: grades,
+        allowedClasses: classes,
+      };
+
+      if (editingId) {
+        await api(`/admin/online-classes/${editingId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        setNotice({ kind: 'success', text: `Đã cập nhật buổi học "${payload.title}".` });
+      } else {
+        await api('/admin/online-classes', {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, published: true }),
+        });
+        setNotice({ kind: 'success', text: `Đã tạo lịch học online "${payload.title}".` });
+      }
+      resetForm();
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Không tạo được lịch học online.',
+        text: err instanceof Error ? err.message : 'Lưu lịch học online thất bại.',
       });
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleImportYoutube(item: AdminOnlineClass) {
-    const url = window.prompt(
-      `Nhập link YouTube xem lại cho buổi học "${item.title}" (để trống để xóa):`,
-      item.youtubeUrl ?? '',
-    );
-    if (url === null) return;
+  async function handleSaveYoutube(item: AdminOnlineClass) {
     setBusy(true);
     setNotice(null);
     try {
+      const url = youtubeDraft.trim() || null;
       await api(`/admin/online-classes/${item.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ youtubeUrl: url.trim() || null }),
+        body: JSON.stringify({ youtubeUrl: url }),
       });
       setNotice({
         kind: 'success',
-        text: url.trim()
-          ? `Đã cập nhật link YouTube xem lại cho "${item.title}".`
+        text: url
+          ? `Đã lưu link YouTube xem lại cho "${item.title}".`
           : `Đã gỡ link YouTube cho "${item.title}".`,
       });
+      setYoutubeEditId(null);
+      setYoutubeDraft('');
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Cập nhật link YouTube thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTogglePublished(item: AdminOnlineClass) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/online-classes/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ published: !item.published }),
+      });
+      setNotice({
+        kind: 'success',
+        text: `Đã ${!item.published ? 'hiển thị' : 'ẩn'} buổi học "${item.title}".`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Cập nhật trạng thái hiển thị thất bại.',
       });
     } finally {
       setBusy(false);
@@ -137,6 +223,7 @@ export function OnlineClassesPanel() {
     try {
       await api(`/admin/online-classes/${item.id}`, { method: 'DELETE' });
       setNotice({ kind: 'success', text: `Đã xóa buổi học "${item.title}".` });
+      if (editingId === item.id) resetForm();
       refresh();
     } catch (err) {
       setNotice({
@@ -147,6 +234,34 @@ export function OnlineClassesPanel() {
       setBusy(false);
     }
   }
+
+  async function handleCopyMeet(item: AdminOnlineClass) {
+    try {
+      await navigator.clipboard.writeText(item.meetUrl);
+      setCopiedId(item.id);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      setNotice({ kind: 'error', text: 'Không sao chép được link Google Meet.' });
+    }
+  }
+
+  const allItems = listQuery.data?.items ?? [];
+  const filteredItems = allItems.filter((item) => {
+    if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.subjectName.toLowerCase().includes(q) ||
+        item.teacherName.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const liveCount = allItems.filter((i) => i.status === 'LIVE').length;
+  const upcomingCount = allItems.filter((i) => i.status === 'UPCOMING').length;
+  const replayCount = allItems.filter((i) => Boolean(i.youtubeUrl)).length;
 
   return (
     <div className="admin-section">
@@ -159,14 +274,36 @@ export function OnlineClassesPanel() {
         </div>
       )}
 
+      <div className="admin-stats-grid">
+        <div className="admin-stat-card">
+          <span>Tổng buổi học</span>
+          <strong>{allItems.length}</strong>
+        </div>
+        <div className="admin-stat-card">
+          <span>Đang diễn ra (LIVE)</span>
+          <strong>{liveCount}</strong>
+        </div>
+        <div className="admin-stat-card">
+          <span>Sắp diễn ra</span>
+          <strong>{upcomingCount}</strong>
+        </div>
+        <div className="admin-stat-card">
+          <span>Có video xem lại</span>
+          <strong>{replayCount}</strong>
+        </div>
+      </div>
+
       <section className="admin-card">
         <div className="admin-card-head">
           <h2>
-            <PlusCircle size={18} aria-hidden="true" /> Tạo lịch học online (Google Meet)
+            <PlusCircle size={18} aria-hidden="true" />{' '}
+            {editingId ? 'Chỉnh sửa buổi học online' : 'Tạo lịch học online (Google Meet)'}
           </h2>
-          <p>Link Google Meet chỉ tự động hiển thị cho học sinh được cấp quyền khi đến giờ học.</p>
+          <p>
+            Link Google Meet chỉ tự động hiển thị cho học sinh được cấp quyền trước giờ học 10 phút.
+          </p>
         </div>
-        <form className="admin-form-grid" onSubmit={(e) => void handleCreate(e)}>
+        <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
           <label>
             Tiêu đề buổi học *
             <input
@@ -174,7 +311,7 @@ export function OnlineClassesPanel() {
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="VD: Ôn tập Hàm số & Tích phân V-SAT"
+              placeholder="VD: Lớp Văn thầy Bảo — Nghị luận xã hội"
             />
           </label>
           <label>
@@ -197,7 +334,7 @@ export function OnlineClassesPanel() {
             />
           </label>
           <label>
-            Link Google Meet *
+            Link Google Meet (https://) *
             <input
               className="admin-input"
               type="url"
@@ -270,17 +407,50 @@ export function OnlineClassesPanel() {
               placeholder="Nội dung buổi học, tài liệu cần chuẩn bị..."
             />
           </label>
-          <div className="admin-form-full">
+          <div className="admin-form-full admin-actions-inline">
             <button type="submit" className="button button-primary" disabled={busy}>
-              <Video size={16} aria-hidden="true" /> Lưu lịch học online
+              <Video size={16} aria-hidden="true" />{' '}
+              {editingId ? 'Lưu thay đổi' : 'Lưu lịch học online'}
             </button>
+            {editingId && (
+              <button
+                type="button"
+                className="button button-secondary"
+                disabled={busy}
+                onClick={resetForm}
+              >
+                <X size={16} aria-hidden="true" /> Hủy chỉnh sửa
+              </button>
+            )}
           </div>
         </form>
       </section>
 
       <section className="admin-card">
         <div className="admin-card-head">
-          <h2>Danh sách lớp học online ({listQuery.data?.items.length ?? 0})</h2>
+          <h2>Danh sách lớp học online ({filteredItems.length})</h2>
+          <div className="admin-actions-inline" style={{ marginTop: '12px' }}>
+            <input
+              className="admin-input"
+              style={{ maxWidth: '280px' }}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm tên lớp, môn học, giảng viên..."
+            />
+            <select
+              className="admin-select"
+              style={{ maxWidth: '180px' }}
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED')
+              }
+            >
+              <option value="ALL">Tất cả trạng thái</option>
+              <option value="LIVE">Đang học (LIVE)</option>
+              <option value="UPCOMING">Sắp diễn ra</option>
+              <option value="ENDED">Đã kết thúc</option>
+            </select>
+          </div>
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -314,18 +484,48 @@ export function OnlineClassesPanel() {
                   </td>
                 </tr>
               )}
-              {listQuery.data?.items.map((item) => (
+              {filteredItems.map((item) => (
                 <tr key={item.id}>
                   <td>
                     <strong>{item.title}</strong>
                     <div className="admin-sub">
                       {item.subjectName} · {item.teacherName}
                     </div>
+                    {youtubeEditId === item.id && (
+                      <div className="admin-actions-inline" style={{ marginTop: '8px' }}>
+                        <input
+                          className="admin-input"
+                          type="url"
+                          value={youtubeDraft}
+                          onChange={(e) => setYoutubeDraft(e.target.value)}
+                          placeholder="https://www.youtube.com/watch?v=..."
+                        />
+                        <button
+                          type="button"
+                          className="button button-primary button-small"
+                          disabled={busy}
+                          onClick={() => void handleSaveYoutube(item)}
+                        >
+                          Lưu
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => setYoutubeEditId(null)}
+                        >
+                          Hủy
+                        </button>
+                      </div>
+                    )}
                   </td>
                   <td>
                     <div>{new Date(item.startsAt).toLocaleString('vi-VN')}</div>
                     <div className="admin-sub">
-                      đến {new Date(item.endsAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                      đến{' '}
+                      {new Date(item.endsAt).toLocaleTimeString('vi-VN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
                     </div>
                   </td>
                   <td>
@@ -341,6 +541,7 @@ export function OnlineClassesPanel() {
                             ? 'Đã kết thúc'
                             : 'Sắp diễn ra'}
                       </span>
+                      {!item.published && <span className="admin-tag admin-tag-danger">Đang ẩn</span>}
                       <span
                         className={`admin-tag ${item.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
                       >
@@ -355,14 +556,64 @@ export function OnlineClassesPanel() {
                   </td>
                   <td>
                     <div className="admin-actions-inline">
+                      <a
+                        href={item.meetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="button button-secondary button-small"
+                      >
+                        <ExternalLink size={14} aria-hidden="true" /> Meet
+                      </a>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        onClick={() => void handleCopyMeet(item)}
+                      >
+                        {copiedId === item.id ? (
+                          <>
+                            <Check size={14} aria-hidden="true" /> Đã chép
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={14} aria-hidden="true" /> Copy Meet
+                          </>
+                        )}
+                      </button>
                       <button
                         type="button"
                         className="button button-secondary button-small"
                         disabled={busy}
-                        onClick={() => void handleImportYoutube(item)}
+                        onClick={() => {
+                          setYoutubeEditId(item.id);
+                          setYoutubeDraft(item.youtubeUrl ?? '');
+                        }}
                       >
                         <Youtube size={14} aria-hidden="true" />{' '}
-                        {item.youtubeUrl ? 'Đổi link YouTube' : 'Import YouTube'}
+                        {item.youtubeUrl ? 'Sửa YouTube' : 'Import YouTube'}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        disabled={busy}
+                        onClick={() => startEdit(item)}
+                      >
+                        <Pencil size={14} aria-hidden="true" /> Sửa
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        disabled={busy}
+                        onClick={() => void handleTogglePublished(item)}
+                      >
+                        {item.published ? (
+                          <>
+                            <EyeOff size={14} aria-hidden="true" /> Ẩn
+                          </>
+                        ) : (
+                          <>
+                            <Eye size={14} aria-hidden="true" /> Hiện
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"
@@ -376,10 +627,10 @@ export function OnlineClassesPanel() {
                   </td>
                 </tr>
               ))}
-              {!listQuery.isPending && !listQuery.error && !listQuery.data?.items.length && (
+              {!listQuery.isPending && !listQuery.error && !filteredItems.length && (
                 <tr>
                   <td colSpan={4} className="admin-table-empty">
-                    Chưa có lịch học online nào.
+                    Chưa có lịch học online phù hợp.
                   </td>
                 </tr>
               )}
