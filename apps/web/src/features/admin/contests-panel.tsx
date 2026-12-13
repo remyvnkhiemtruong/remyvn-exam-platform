@@ -33,6 +33,7 @@ export function ContestsPanel() {
 
   const [code, setCode] = useState('');
   const [title, setTitle] = useState('');
+  const [examId, setExamId] = useState('');
   const [description, setDescription] = useState('');
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState('');
@@ -48,6 +49,12 @@ export function ContestsPanel() {
   const listQuery = useQuery({
     queryKey: ['admin-contests'],
     queryFn: () => api<{ items: AdminContest[] }>('/admin/contests'),
+  });
+
+  const examsQuery = useQuery({
+    queryKey: ['admin-exams-options'],
+    queryFn: () =>
+      api<{ items: Array<{ id: string; title: string; typeCode: string }> }>('/admin/exams'),
   });
 
   function refresh() {
@@ -72,6 +79,7 @@ export function ContestsPanel() {
         body: JSON.stringify({
           code: code.trim().toUpperCase(),
           title: title.trim(),
+          examId: examId || null,
           description: description.trim(),
           startsAt: new Date(startsAt).toISOString(),
           endsAt: new Date(endsAt).toISOString(),
@@ -86,6 +94,7 @@ export function ContestsPanel() {
       });
       setCode('');
       setTitle('');
+      setExamId('');
       setDescription('');
       setAccessCode('');
       setNotice({ kind: 'success', text: 'Đã tạo kỳ thi theo quy tắc VNOJ thành công.' });
@@ -242,6 +251,21 @@ export function ContestsPanel() {
               onChange={(e) => setTitle(e.target.value)}
               placeholder="VD: Kỳ thi thử V-SAT Đợt 1 - 2026"
             />
+          </label>
+          <label>
+            Đề thi áp dụng
+            <select
+              className="admin-select"
+              value={examId}
+              onChange={(e) => setExamId(e.target.value)}
+            >
+              <option value="">-- Chưa gắn đề thi --</option>
+              {examsQuery.data?.items.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  [{ex.typeCode}] {ex.title}
+                </option>
+              ))}
+            </select>
           </label>
           <label>
             Mở cửa sổ kỳ thi (Starts At) *

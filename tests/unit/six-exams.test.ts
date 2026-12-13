@@ -98,3 +98,82 @@ test('all seeded papers in newExamPapers pass validatePaperIntegrity', () => {
     );
   }
 });
+
+
+test('validatePaperIntegrity rejects duplicate IDs, duplicate numbers, negative points, and mismatches', () => {
+  const basePaper: Paper = {
+    sections: [{ id: 1, title: 'Phần 1', instruction: '', maxPoints: 2 }],
+    passages: [],
+    questions: [
+      {
+        id: 'q1',
+        number: 1,
+        section: 1,
+        kind: 'SINGLE_CHOICE',
+        prompt: { text: 'Q1' },
+        options: [{ id: 'A', content: { text: 'A' } }],
+        maxPoints: 1,
+      },
+      {
+        id: 'q1',
+        number: 1,
+        section: 1,
+        kind: 'SINGLE_CHOICE',
+        prompt: { text: 'Q2' },
+        options: [{ id: 'A', content: { text: 'A' } }],
+        maxPoints: -1,
+      },
+    ],
+  };
+  const check = validatePaperIntegrity(basePaper, 10);
+  assert.equal(check.valid, false);
+  assert.ok(check.errors.some((e) => e.includes('Trùng mã câu hỏi')));
+  assert.ok(check.errors.some((e) => e.includes('Trùng số thứ tự câu hỏi')));
+  assert.ok(check.errors.some((e) => e.includes('điểm tối đa âm')));
+  assert.ok(check.errors.some((e) => e.includes('khai báo tổng 10 điểm')));
+});
+
+test('gradePaper handles THPT TRUE_FALSE tiered scoring and ESSAY pendingManual', () => {
+  const paper: Paper = {
+    sections: [
+      { id: 1, title: 'Đúng/Sai', instruction: '', maxPoints: 1 },
+      { id: 2, title: 'Tự luận', instruction: '', maxPoints: 6 },
+    ],
+    passages: [],
+    questions: [
+      {
+        id: 'tf1',
+        number: 1,
+        section: 1,
+        kind: 'TRUE_FALSE',
+        prompt: { text: 'TF' },
+        statements: [{ text: 'a' }, { text: 'b' }, { text: 'c' }, { text: 'd' }],
+        maxPoints: 1,
+      },
+      {
+        id: 'es1',
+        number: 2,
+        section: 2,
+        kind: 'ESSAY',
+        prompt: { text: 'Essay' },
+        maxPoints: 6,
+      },
+    ],
+  };
+  const grade = gradePaper(
+    paper,
+    {
+      tf1: { value: [true, false, true, false], explanation: '' },
+      es1: { value: '', explanation: '' },
+    },
+    {
+      tf1: { value: [true, false, true, true], flagged: false }, // 3/4 correct => 0.5
+      es1: { value: 'Bài làm tự luận', flagged: false },
+    },
+    getScoringRuleForExam('THPT', 'thpt-ngu-van'),
+  );
+  assert.equal(grade.autoPoints, 0.5);
+  assert.equal(grade.pendingManual, true);
+  assert.equal(grade.totalPoints, null);
+  assert.equal(grade.questions[1]?.points, null);
+});
