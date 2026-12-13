@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
-import { BookOpen, Menu, Moon, Sun, X, LogOut, ChevronDown, ArrowUpRight } from 'lucide-react';
+import { BookOpen, Menu, Moon, Sun, X, LogOut, ChevronDown } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
@@ -209,52 +209,6 @@ export function SiteShell({ children }: { children: ReactNode }) {
         {children}
       </main>
       {user.data && <FirstLoginPasswordModal user={user.data} />}
-      <footer className="site-footer">
-        <div className="container footer-top">
-          <div>
-            <Link className="brand" href={isStaff ? '/admin' : '/contests'}>
-              <span className="brand-icon" aria-hidden="true">
-                <BookOpen size={18} />
-              </span>
-              {site.name}
-            </Link>
-            <p>Luyện thi và làm quen với phòng thi trên máy tính.</p>
-            <p className="footer-reference-note">Nền tảng mô phỏng độc lập.</p>
-          </div>
-          <nav className="footer-exams" aria-label="Kỳ thi ở cuối trang">
-            <strong>Kỳ thi</strong>
-            <Link href="/vsat">
-              V-SAT <ArrowUpRight size={14} />
-            </Link>
-            <Link href="/vact">
-              V-ACT <ArrowUpRight size={14} />
-            </Link>
-            <Link href="/hsca">
-              H-SCA <ArrowUpRight size={14} />
-            </Link>
-            <Link href="/thpt">
-              THPT <ArrowUpRight size={14} />
-            </Link>
-            <Link href="/hsa">
-              HSA <ArrowUpRight size={14} />
-            </Link>
-            <Link href="/qda">
-              QDA <ArrowUpRight size={14} />
-            </Link>
-          </nav>
-          <nav className="footer-links" aria-label="Thông tin hỗ trợ">
-            <strong>Thông tin & hỗ trợ</strong>
-            <Link href="/about">Giới thiệu</Link>
-            <Link href="/help">Hướng dẫn</Link>
-            <Link href="/policy">Quy định</Link>
-            {site.email && <a href={`mailto:${site.email}`}>Liên hệ</a>}
-          </nav>
-        </div>
-        <div className="container footer-bottom">
-          <span>© {new Date().getFullYear()} Luyện thi</span>
-          <span>Phát triển bởi Trương Minh Khiêm.</span>
-        </div>
-      </footer>
     </div>
   );
 }
