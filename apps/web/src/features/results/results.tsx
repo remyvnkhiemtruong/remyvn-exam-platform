@@ -70,8 +70,8 @@ export function Results({ attemptId }: { attemptId: string }) {
     <div className="container section narrow">
       <section className="vsat-result-card" aria-label="Thông tin thí sinh và điểm thi">
         <h2>Thông tin thí sinh</h2>
-        <p className="vsat-result-meta">Số báo danh: {user.data.username}</p>
-        <p className="vsat-result-meta">Môn thi: {r.exam.subjectName}</p>
+        <p className="vsat-result-meta">Tên đăng nhập: {user.data.username}</p>
+        <p className="vsat-result-meta">Họ và tên: {user.data.fullName}</p>
         <div className="vsat-result-score">Điểm thi: {displayScore} điểm</div>
         {r.grade.pendingManual && (
           <p className="vsat-result-note">
