@@ -258,7 +258,7 @@ export class AdminController {
         kind: examKindEnum.default('PRACTICE'),
         difficulty: difficultyEnum.default('STANDARD'),
         minutes: z.number().int().min(5).max(300).default(90),
-        published: z.boolean().default(true),
+        published: z.boolean().default(false),
         source: z.string().max(500).optional(),
         description: z.string().max(2000).optional(),
         reviewPolicy: reviewPolicyEnum.optional(),
@@ -317,7 +317,7 @@ export class AdminController {
         year: z.number().int().min(2020).max(2035).default(2026),
         difficulty: difficultyEnum.default('STANDARD'),
         minutes: z.number().int().min(5).max(300).default(90),
-        published: z.boolean().default(true),
+        published: z.boolean().default(false),
         description: z.string().max(2000).optional(),
         blueprint: z
           .array(
