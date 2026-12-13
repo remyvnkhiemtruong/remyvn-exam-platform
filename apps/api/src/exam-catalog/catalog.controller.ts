@@ -1,11 +1,15 @@
-import { Controller, Get, Inject, Param, Query } from '@nestjs/common';
+import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
 import { ApiTags, ApiQuery } from '@nestjs/swagger';
 import { z } from 'zod';
+import { AuthService, type AuthRequest } from '../auth/auth.service.ts';
 import { CatalogService } from './catalog.service.ts';
 @ApiTags('Catalog')
 @Controller()
 export class CatalogController {
-  constructor(@Inject(CatalogService) private catalog: CatalogService) {}
+  constructor(
+    @Inject(CatalogService) private catalog: CatalogService,
+    @Inject(AuthService) private auth: AuthService,
+  ) {}
   @Get('exam-types') types() {
     return this.catalog.types();
   }
@@ -35,7 +39,15 @@ export class CatalogController {
         .parse(query),
     );
   }
-  @Get('exams/:id') detail(@Param('id') id: string) {
-    return this.catalog.detail(id);
+  @Get('exams/:id')
+  async detail(@Param('id') id: string, @Req() req: AuthRequest) {
+    let isStaff = false;
+    try {
+      await this.auth.authenticate(req);
+      isStaff = Boolean(req.user?.roles.includes('ADMIN') || req.user?.roles.includes('TEACHER'));
+    } catch {
+      isStaff = false;
+    }
+    return this.catalog.detail(id, isStaff);
   }
 }

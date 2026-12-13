@@ -164,7 +164,7 @@ export class CatalogService {
       pageSize: query.pageSize,
     };
   }
-  async detail(id: string) {
+  async detail(id: string, isStaff = false) {
     const exam = await this.db.exam.findFirst({
       where: { id, type: { status: 'ACTIVE' } },
       select: { ...visibleSelect, published: true },
@@ -202,22 +202,24 @@ export class CatalogService {
         select: { id: true, timeLimitMinutes: true },
       }),
     ]);
-    if (upcomingContest && !runningContest) {
+    if (!isStaff && upcomingContest && !runningContest) {
       throw new NotFoundException('Đề thi gắn với kỳ thi chưa đến giờ mở.');
     }
-    if (!exam.published && !runningContest && !virtualContest) {
+    if (!isStaff && !exam.published && !runningContest && !virtualContest) {
       throw new NotFoundException('Đề thi đang nằm trong kho nội bộ và chưa đến giờ mở kỳ thi.');
     }
     const base = summarize(exam);
     const activeContest = runningContest ?? virtualContest;
-    const requiresAccessCode = Boolean(
-      exam.accessCode?.trim() || runningContest?.accessCode?.trim(),
-    );
-    const modes: Array<'SIMULATION' | 'PRACTICE'> = runningContest
-      ? ['SIMULATION']
-      : virtualContest
-        ? ['SIMULATION', 'PRACTICE']
-        : base.modes;
+    const requiresAccessCode = isStaff
+      ? false
+      : Boolean(exam.accessCode?.trim() || runningContest?.accessCode?.trim());
+    const modes: Array<'SIMULATION' | 'PRACTICE'> = isStaff
+      ? ['SIMULATION', 'PRACTICE']
+      : runningContest
+        ? ['SIMULATION']
+        : virtualContest
+          ? ['SIMULATION', 'PRACTICE']
+          : base.modes;
     return {
       ...base,
       minutes: activeContest?.timeLimitMinutes ?? base.minutes,
