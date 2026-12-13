@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -18,6 +19,7 @@ export interface CreateContestInput {
   isPrivate?: boolean;
   accessCode?: string | null;
   scoreboardVisibility?: 'VISIBLE' | 'FROZEN' | 'HIDDEN';
+  scoreboardPublished?: boolean;
   freezeBeforeEndMinutes?: number;
   allowVirtualAfterEnd?: boolean;
   published?: boolean;
@@ -78,6 +80,8 @@ export class ContestService {
           isPrivate: c.isPrivate,
           requiresAccessCode: Boolean(c.accessCode?.trim()),
           scoreboardVisibility: c.scoreboardVisibility,
+          scoreboardPublished: c.scoreboardPublished,
+          scoreboardAvailable: status === 'ENDED' && c.scoreboardPublished,
           freezeBeforeEndMinutes: c.freezeBeforeEndMinutes,
           allowVirtualAfterEnd: c.allowVirtualAfterEnd,
           status,
@@ -108,7 +112,8 @@ export class ContestService {
           timeLimitMinutes: input.timeLimitMinutes ?? null,
           isPrivate: input.isPrivate ?? true,
           accessCode: input.accessCode?.trim() ? input.accessCode.trim().toUpperCase() : null,
-          scoreboardVisibility: input.scoreboardVisibility ?? 'FROZEN',
+          scoreboardVisibility: input.scoreboardVisibility ?? 'HIDDEN',
+          scoreboardPublished: false,
           freezeBeforeEndMinutes: input.freezeBeforeEndMinutes ?? 30,
           allowVirtualAfterEnd: input.allowVirtualAfterEnd ?? true,
           published: input.published ?? true,
@@ -152,6 +157,9 @@ export class ContestService {
           ...(input.scoreboardVisibility !== undefined
             ? { scoreboardVisibility: input.scoreboardVisibility }
             : {}),
+          ...(input.scoreboardPublished !== undefined
+            ? { scoreboardPublished: input.scoreboardPublished }
+            : {}),
           ...(input.freezeBeforeEndMinutes !== undefined
             ? { freezeBeforeEndMinutes: input.freezeBeforeEndMinutes }
             : {}),
@@ -172,6 +180,61 @@ export class ContestService {
       return row;
     });
     return updated;
+  }
+
+  async scoreboard(contestId: string, actorRoles: string[]) {
+    const c = await this.db.contest.findUnique({ where: { id: contestId } });
+    if (!c) throw new NotFoundException('Không tìm thấy kỳ thi.');
+    const now = Date.now();
+    const status = contestStatus(c.startsAt, c.endsAt, now);
+    const isStaff = actorRoles.includes('ADMIN') || actorRoles.includes('TEACHER');
+    if (!isStaff && !(status === 'ENDED' && c.scoreboardPublished)) {
+      throw new ForbiddenException(
+        'Bảng xếp hạng chỉ được công bố sau khi kỳ thi kết thúc và được quản trị viên hoặc giáo viên cho phép.',
+      );
+    }
+    if (!c.examId) {
+      return {
+        contestId: c.id,
+        title: c.title,
+        status,
+        scoreboardPublished: c.scoreboardPublished,
+        entries: [],
+      };
+    }
+    const attempts = await this.db.examAttempt.findMany({
+      where: {
+        version: { examId: c.examId },
+        status: { in: ['SUBMITTED', 'EXPIRED'] },
+      },
+      include: { user: { select: { username: true, fullName: true, className: true } } },
+    });
+    const entries = attempts
+      .map((a) => {
+        const g = (a.grade ?? {}) as { totalPoints?: number | null; autoPoints?: number; maxPoints?: number };
+        const score = g.totalPoints ?? g.autoPoints ?? 0;
+        const elapsedSeconds = a.submittedAt
+          ? Math.max(0, Math.floor((a.submittedAt.getTime() - a.startedAt.getTime()) / 1000))
+          : 0;
+        return {
+          username: a.user.username,
+          fullName: a.user.fullName,
+          className: a.user.className ?? '',
+          score,
+          maxPoints: g.maxPoints ?? 0,
+          elapsedSeconds,
+          submittedAt: a.submittedAt?.toISOString() ?? null,
+        };
+      })
+      .sort((x, y) => y.score - x.score || x.elapsedSeconds - y.elapsedSeconds)
+      .map((row, idx) => ({ rank: idx + 1, ...row }));
+    return {
+      contestId: c.id,
+      title: c.title,
+      status,
+      scoreboardPublished: c.scoreboardPublished,
+      entries,
+    };
   }
 
   async remove(actorId: string, id: string) {

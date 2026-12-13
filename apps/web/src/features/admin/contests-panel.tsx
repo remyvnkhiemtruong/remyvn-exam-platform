@@ -17,6 +17,7 @@ type AdminContest = {
   isPrivate: boolean;
   accessCode: string | null;
   scoreboardVisibility: 'VISIBLE' | 'FROZEN' | 'HIDDEN';
+  scoreboardPublished: boolean;
   freezeBeforeEndMinutes: number;
   allowVirtualAfterEnd: boolean;
   published: boolean;
@@ -39,7 +40,7 @@ export function ContestsPanel() {
   const [isPrivate, setIsPrivate] = useState(true);
   const [accessCode, setAccessCode] = useState('');
   const [scoreboardVisibility, setScoreboardVisibility] = useState<'VISIBLE' | 'FROZEN' | 'HIDDEN'>(
-    'FROZEN',
+    'HIDDEN',
   );
   const [freezeBeforeEndMinutes, setFreezeBeforeEndMinutes] = useState('30');
   const [allowVirtualAfterEnd, setAllowVirtualAfterEnd] = useState(true);
@@ -138,6 +139,39 @@ export function ContestsPanel() {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Cập nhật mã truy cập thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleScoreboard(item: AdminContest) {
+    const nextPublished = !item.scoreboardPublished;
+    if (nextPublished && item.status !== 'ENDED') {
+      setNotice({
+        kind: 'error',
+        text: 'Chỉ được công bố bảng xếp hạng sau khi kỳ thi đã kết thúc.',
+      });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/contests/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ scoreboardPublished: nextPublished }),
+      });
+      setNotice({
+        kind: 'success',
+        text: nextPublished
+          ? `Đã công bố bảng xếp hạng kỳ thi "${item.title}".`
+          : `Đã ẩn bảng xếp hạng kỳ thi "${item.title}".`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Cập nhật trạng thái bảng xếp hạng thất bại.',
       });
     } finally {
       setBusy(false);
@@ -351,12 +385,12 @@ export function ContestsPanel() {
                           Access: {item.accessCode}
                         </span>
                       )}
-                      <span className="admin-tag admin-tag-muted">
-                        {item.scoreboardVisibility === 'FROZEN'
-                          ? `Freeze ${item.freezeBeforeEndMinutes}p`
-                          : item.scoreboardVisibility === 'HIDDEN'
-                            ? 'Ẩn BXH'
-                            : 'BXH công khai'}
+                      <span
+                        className={`admin-tag ${
+                          item.scoreboardPublished ? 'admin-tag-success' : 'admin-tag-muted'
+                        }`}
+                      >
+                        {item.scoreboardPublished ? 'BXH: Đã công bố' : 'BXH: Đang ẩn'}
                       </span>
                       {item.virtualAvailable && (
                         <span className="admin-tag admin-tag-success">Mở Thi ảo / Luyện tập</span>
@@ -375,6 +409,14 @@ export function ContestsPanel() {
                           <CheckCircle2 size={14} aria-hidden="true" /> Kết thúc ngay
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        disabled={busy || (!item.scoreboardPublished && item.status !== 'ENDED')}
+                        onClick={() => void handleToggleScoreboard(item)}
+                      >
+                        {item.scoreboardPublished ? 'Ẩn BXH' : 'Công bố BXH'}
+                      </button>
                       <button
                         type="button"
                         className="button button-secondary button-small"

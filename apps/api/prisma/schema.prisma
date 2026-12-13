@@ -213,7 +213,8 @@ model Contest {
   timeLimitMinutes Int?
   isPrivate Boolean @default(true)
   accessCode String?
-  scoreboardVisibility String @default("FROZEN")
+  scoreboardVisibility String @default("HIDDEN")
+  scoreboardPublished Boolean @default(false)
   freezeBeforeEndMinutes Int @default(30)
   allowVirtualAfterEnd Boolean @default(true)
   published Boolean @default(true)

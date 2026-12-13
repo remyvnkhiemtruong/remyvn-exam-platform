@@ -31,7 +31,8 @@ const contestSchema = z
     timeLimitMinutes: z.number().int().min(5).max(360).nullable().optional(),
     isPrivate: z.boolean().default(true),
     accessCode: z.string().trim().max(60).nullable().optional(),
-    scoreboardVisibility: z.enum(['VISIBLE', 'FROZEN', 'HIDDEN']).default('FROZEN'),
+    scoreboardVisibility: z.enum(['VISIBLE', 'FROZEN', 'HIDDEN']).default('HIDDEN'),
+    scoreboardPublished: z.boolean().default(false),
     freezeBeforeEndMinutes: z.number().int().min(0).max(180).default(30),
     allowVirtualAfterEnd: z.boolean().default(true),
     published: z.boolean().default(true),
@@ -50,6 +51,12 @@ export class ContestController {
   @Get('contests')
   listPublic() {
     return this.contests.listPublic();
+  }
+
+  @UseGuards(AuthGuard)
+  @Get('contests/:id/scoreboard')
+  scoreboard(@Param('id') id: string, @Req() req: AuthRequest) {
+    return this.contests.scoreboard(id, req.user.roles);
   }
 
   @UseGuards(AdminGuard)
