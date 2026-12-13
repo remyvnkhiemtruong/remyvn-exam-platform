@@ -92,9 +92,7 @@ export function Results({ attemptId }: { attemptId: string }) {
           <p className="vsat-result-meta">Họ và tên: {user.data.fullName}</p>
           <div className="vsat-result-score">Điểm thi: {displayScore} điểm</div>
           {r.grade.pendingManual && (
-            <p className="vsat-result-note">
-              Chờ chấm tự luận · Phần tự động: {r.grade.autoPoints} điểm
-            </p>
+            <p className="vsat-result-note">Chờ chấm bài tự luận</p>
           )}
         </section>
         <div className="vsat-result-exit-row" style={{ textAlign: 'center', marginTop: '20px' }}>
