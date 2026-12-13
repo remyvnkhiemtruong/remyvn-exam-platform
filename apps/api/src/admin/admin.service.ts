@@ -797,7 +797,11 @@ export class AdminService {
     });
     return {
       items: attempts.map((a) => {
-        const grade = a.grade as { autoPoints?: number; totalPoints?: number | null } | null;
+        const grade = a.grade as {
+          autoPoints?: number;
+          totalPoints?: number | null;
+          pendingManual?: boolean;
+        } | null;
         return {
           id: a.id,
           username: a.user.username,
@@ -810,6 +814,8 @@ export class AdminService {
           startedAt: a.startedAt.toISOString(),
           submittedAt: a.submittedAt?.toISOString() ?? null,
           autoPoints: grade?.autoPoints ?? null,
+          totalPoints: grade?.totalPoints ?? null,
+          pendingManual: Boolean(grade?.pendingManual),
           maxPoints: a.version.maxPoints,
         };
       }),
@@ -1362,5 +1368,182 @@ export class AdminService {
       maxPoints: totalPoints,
       published: created.exam.published,
     };
+  }
+
+  async getAttemptForGrading(attemptId: string) {
+    const attempt = await this.db.examAttempt.findUnique({
+      where: { id: attemptId },
+      include: {
+        user: { select: { id: true, username: true, fullName: true, className: true } },
+        version: {
+          select: {
+            paper: true,
+            maxPoints: true,
+            exam: { select: { id: true, title: true, typeCode: true } },
+          },
+        },
+      },
+    });
+    if (!attempt) throw new NotFoundException('Không tìm thấy lượt làm bài.');
+    const paper = attempt.version.paper as unknown as Paper;
+    const answers = (attempt.answers ?? {}) as Record<string, { value: unknown; flagged?: boolean }>;
+    const grade = (attempt.grade ?? null) as {
+      autoPoints: number;
+      totalPoints: number | null;
+      maxPoints: number;
+      pendingManual: boolean;
+      questions: Array<{
+        questionId: string;
+        section: number;
+        points: number | null;
+        maxPoints: number;
+        correct: boolean | null;
+        answered: boolean;
+      }>;
+      sections: Array<{
+        section: number;
+        title: string;
+        autoPoints: number;
+        maxPoints: number;
+        pendingManual: boolean;
+      }>;
+    } | null;
+
+    const essayQuestions = (paper.questions ?? [])
+      .filter((q) => q.kind === 'ESSAY')
+      .map((q) => {
+        const ans = answers[q.id]?.value;
+        const gq = grade?.questions?.find((item) => item.questionId === q.id);
+        return {
+          questionId: q.id,
+          number: q.number,
+          promptText: q.prompt?.text ?? '',
+          maxPoints: q.maxPoints,
+          studentAnswer: typeof ans === 'string' ? ans : '',
+          currentPoints: gq?.points ?? null,
+        };
+      });
+
+    return {
+      id: attempt.id,
+      status: attempt.status,
+      startedAt: attempt.startedAt.toISOString(),
+      submittedAt: attempt.submittedAt?.toISOString() ?? null,
+      student: {
+        username: attempt.user.username,
+        fullName: attempt.user.fullName,
+        className: attempt.user.className ?? '',
+      },
+      exam: {
+        id: attempt.version.exam.id,
+        title: attempt.version.exam.title,
+        typeCode: attempt.version.exam.typeCode,
+      },
+      grade,
+      maxPoints: attempt.version.maxPoints,
+      essayQuestions,
+    };
+  }
+
+  async gradeAttemptManual(actorId: string, attemptId: string, scores: Record<string, number>) {
+    const attempt = await this.db.examAttempt.findUnique({
+      where: { id: attemptId },
+      include: { version: { select: { paper: true } } },
+    });
+    if (!attempt) throw new NotFoundException('Không tìm thấy lượt làm bài.');
+    if (attempt.status === 'IN_PROGRESS') {
+      throw new BadRequestException('Chỉ chấm điểm sau khi học sinh đã nộp bài.');
+    }
+    const grade = attempt.grade as {
+      autoPoints: number;
+      totalPoints: number | null;
+      maxPoints: number;
+      pendingManual: boolean;
+      questions: Array<{
+        questionId: string;
+        section: number;
+        points: number | null;
+        maxPoints: number;
+        correct: boolean | null;
+        answered: boolean;
+      }>;
+      sections: Array<{
+        section: number;
+        title: string;
+        autoPoints: number;
+        maxPoints: number;
+        pendingManual: boolean;
+      }>;
+    } | null;
+    if (!grade || !Array.isArray(grade.questions)) {
+      throw new BadRequestException('Bài làm chưa có dữ liệu điểm để chấm tự luận.');
+    }
+
+    const paper = attempt.version.paper as unknown as Paper;
+    const essayMap = new Map(
+      (paper.questions ?? []).filter((q) => q.kind === 'ESSAY').map((q) => [q.id, q]),
+    );
+    for (const [qId, val] of Object.entries(scores)) {
+      const q = essayMap.get(qId);
+      if (!q) {
+        throw new BadRequestException(`Câu hỏi "${qId}" không phải câu tự luận của đề này.`);
+      }
+      if (!Number.isFinite(val) || val < 0 || val > q.maxPoints) {
+        throw new BadRequestException(
+          `Điểm câu ${q.number} phải nằm trong khoảng từ 0 đến ${q.maxPoints}.`,
+        );
+      }
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const nextQuestions = grade.questions.map((gq) => {
+      if (Object.prototype.hasOwnProperty.call(scores, gq.questionId)) {
+        const pts = round2(scores[gq.questionId]!);
+        return {
+          ...gq,
+          points: pts,
+          correct: Math.abs(pts - gq.maxPoints) <= 1e-6,
+        };
+      }
+      return gq;
+    });
+
+    const pendingManual = nextQuestions.some((gq) => gq.points === null);
+    const totalSum = round2(nextQuestions.reduce((sum, gq) => sum + (gq.points ?? 0), 0));
+    const nextSections = (paper.sections ?? []).map((sec) => {
+      const secQs = nextQuestions.filter((gq) => gq.section === sec.id);
+      return {
+        section: sec.id,
+        title: sec.title,
+        autoPoints: round2(secQs.reduce((s, gq) => s + (gq.points ?? 0), 0)),
+        maxPoints: round2(secQs.reduce((s, gq) => s + gq.maxPoints, 0)),
+        pendingManual: secQs.some((gq) => gq.points === null),
+      };
+    });
+
+    const nextGrade = {
+      ...grade,
+      questions: nextQuestions,
+      sections: nextSections.length ? nextSections : grade.sections,
+      pendingManual,
+      totalPoints: pendingManual ? null : totalSum,
+    };
+
+    await this.db.$transaction(async (tx) => {
+      await tx.examAttempt.update({
+        where: { id: attemptId },
+        data: { grade: json(nextGrade) },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_ATTEMPT_GRADED',
+          resourceId: attemptId,
+          metadata: { scores, totalPoints: nextGrade.totalPoints, pendingManual },
+        },
+      });
+    });
+
+    return { id: attemptId, grade: nextGrade };
   }
 }

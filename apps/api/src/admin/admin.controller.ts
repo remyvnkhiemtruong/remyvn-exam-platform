@@ -400,4 +400,20 @@ export class AdminController {
     const clamped = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 50));
     return this.admin.listAttempts(clamped);
   }
+
+  @Get('attempts/:id')
+  getAttempt(@Param('id') id: string) {
+    return this.admin.getAttemptForGrading(id);
+  }
+
+  @Patch('attempts/:id/grade')
+  gradeAttempt(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = z
+      .object({
+        scores: z.record(z.string().min(1).max(100), z.number().min(0).max(150)),
+      })
+      .strict()
+      .parse(body);
+    return this.admin.gradeAttemptManual(req.user.id, id, input.scores);
+  }
 }

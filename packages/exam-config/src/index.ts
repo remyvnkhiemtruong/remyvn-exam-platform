@@ -287,6 +287,7 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   ATTEMPT_STARTED: 'Bắt đầu làm bài',
   ATTEMPT_SUBMITTED: 'Nộp bài thi',
   ATTEMPT_EXPIRED: 'Hết giờ làm bài',
+  ADMIN_ATTEMPT_GRADED: 'Chấm điểm bài tự luận',
   ADMIN_USER_CREATED: 'Tạo tài khoản',
   ADMIN_USER_UPDATED: 'Cập nhật tài khoản',
   ADMIN_BULK_EXAM_ACCESS: 'Phân quyền hàng loạt',

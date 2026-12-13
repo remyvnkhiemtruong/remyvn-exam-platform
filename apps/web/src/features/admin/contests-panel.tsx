@@ -4,14 +4,20 @@ import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Trophy,
-  KeyRound,
   Trash2,
   CheckCircle2,
-  PlusCircle,
+  Plus,
   Database,
   FileText,
   Pencil,
   X,
+  Copy,
+  Check,
+  Sparkles,
+  Clock3,
+  BarChart2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatExamCode } from '../../../../../packages/exam-config/src/index';
@@ -36,6 +42,23 @@ type AdminContest = {
   status: 'UPCOMING' | 'RUNNING' | 'ENDED';
   scoreboardFrozen: boolean;
   virtualAvailable: boolean;
+};
+
+type ScoreboardResponse = {
+  contestId: string;
+  title: string;
+  status: string;
+  scoreboardPublished: boolean;
+  entries: Array<{
+    rank: number;
+    username: string;
+    fullName: string;
+    className: string;
+    score: number;
+    maxPoints: number;
+    elapsedSeconds: number;
+    submittedAt: string | null;
+  }>;
 };
 
 type ExamSourceMode = 'EXISTING_EXAM' | 'QUESTION_BANK';
@@ -63,10 +86,33 @@ const SUBJECTS_BY_TYPE: Record<string, Array<{ slug: string; label: string }>> =
   ],
 };
 
-function toLocalInput(iso: string): string {
-  const d = new Date(iso);
+function toLocalInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function slugifyContestCode(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+}
+
+function randomAccessCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m} phút ${String(s).padStart(2, '0')} giây`;
 }
 
 export function ContestsPanel() {
@@ -74,7 +120,17 @@ export function ContestsPanel() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
+  // List filters & UI state
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'UPCOMING' | 'ENDED'>('ALL');
+  const [formOpen, setFormOpen] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [scoreboardContest, setScoreboardContest] = useState<AdminContest | null>(null);
+
+  // Create / Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [codeTouched, setCodeTouched] = useState(false);
   const [code, setCode] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -128,13 +184,35 @@ export function ContestsPanel() {
       ),
   });
 
+  const scoreboardQuery = useQuery({
+    queryKey: ['admin-contest-scoreboard', scoreboardContest?.id],
+    queryFn: () => api<ScoreboardResponse>(`/contests/${scoreboardContest!.id}/scoreboard`),
+    enabled: Boolean(scoreboardContest?.id),
+  });
+
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['admin-contests'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-exams-options'] });
   }
 
+  function applyTimePreset(preset: 'NOW' | 'TONIGHT' | 'TOMORROW') {
+    const start = new Date();
+    const duration = Math.max(15, Number(timeLimitMinutes) || 90);
+    if (preset === 'TONIGHT') {
+      start.setHours(19, 30, 0, 0);
+      if (start.getTime() < Date.now()) start.setDate(start.getDate() + 1);
+    } else if (preset === 'TOMORROW') {
+      start.setDate(start.getDate() + 1);
+      start.setHours(8, 0, 0, 0);
+    }
+    const end = new Date(start.getTime() + duration * 60000);
+    setStartsAt(toLocalInput(start));
+    setEndsAt(toLocalInput(end));
+  }
+
   function resetForm() {
     setEditingId(null);
+    setCodeTouched(false);
     setCode('');
     setTitle('');
     setExamId('');
@@ -149,32 +227,41 @@ export function ContestsPanel() {
     setAllowVirtualAfterEnd(true);
     setOnlineClassId('');
     setSourceMode('EXISTING_EXAM');
+    setShowAdvanced(false);
+  }
+
+  function openCreateForm() {
+    resetForm();
+    applyTimePreset('TONIGHT');
+    setFormOpen(true);
   }
 
   function startEdit(item: AdminContest) {
     setEditingId(item.id);
+    setCodeTouched(true);
     setSourceMode('EXISTING_EXAM');
     setCode(item.code);
     setTitle(item.title);
     setExamId(item.examId ?? '');
     setOnlineClassId(item.onlineClassId ?? '');
     setDescription(item.description);
-    setStartsAt(toLocalInput(item.startsAt));
-    setEndsAt(toLocalInput(item.endsAt));
+    setStartsAt(toLocalInput(new Date(item.startsAt)));
+    setEndsAt(toLocalInput(new Date(item.endsAt)));
     setTimeLimitMinutes(item.timeLimitMinutes ? String(item.timeLimitMinutes) : '');
     setIsPrivate(item.isPrivate);
     setAccessCode(item.accessCode ?? '');
     setScoreboardVisibility(item.scoreboardVisibility);
     setFreezeBeforeEndMinutes(String(item.freezeBeforeEndMinutes));
     setAllowVirtualAfterEnd(item.allowVirtualAfterEnd);
+    setShowAdvanced(Boolean(item.accessCode || item.description));
+    setFormOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function handleBankTypeChange(nextType: 'VSAT' | 'THPT') {
     setBankTypeCode(nextType);
     const list = SUBJECTS_BY_TYPE[nextType] ?? [];
-    const firstSlug = list[0]?.slug ?? 'ngu-van';
-    setBankSubjectSlug(firstSlug);
+    setBankSubjectSlug(list[0]?.slug ?? 'ngu-van');
     if (nextType === 'THPT') {
       setCountTrueFalse('4');
       setCountSingleChoice('12');
@@ -227,6 +314,8 @@ export function ContestsPanel() {
       return;
     }
 
+    const finalCode = (code.trim() || slugifyContestCode(title) || `KY_THI_${Date.now() % 10000}`).toUpperCase();
+
     setBusy(true);
     setNotice(null);
     try {
@@ -266,7 +355,7 @@ export function ContestsPanel() {
             difficulty: bankDifficulty === 'ALL' ? 'STANDARD' : bankDifficulty,
             minutes: Number(timeLimitMinutes) || 90,
             published: false,
-            description: `Đề nội bộ sinh tự động cho kỳ thi ${code.trim().toUpperCase()}`,
+            description: `Đề nội bộ sinh tự động cho kỳ thi ${finalCode}`,
             blueprint,
           }),
         });
@@ -302,7 +391,7 @@ export function ContestsPanel() {
           method: 'POST',
           body: JSON.stringify({
             ...payload,
-            code: code.trim().toUpperCase(),
+            code: finalCode,
             published: true,
           }),
         });
@@ -310,12 +399,13 @@ export function ContestsPanel() {
           kind: 'success',
           text:
             sourceMode === 'QUESTION_BANK'
-              ? 'Đã sinh đề nội bộ từ ngân hàng câu hỏi và tạo kỳ thi thành công.'
-              : 'Đã tạo kỳ thi thành công.',
+              ? `Đã sinh đề nội bộ và tạo kỳ thi "${payload.title}" thành công.`
+              : `Đã tạo kỳ thi "${payload.title}" thành công.`,
         });
       }
 
       resetForm();
+      setFormOpen(false);
       refresh();
     } catch (err) {
       setNotice({
@@ -345,31 +435,6 @@ export function ContestsPanel() {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Không thể kết thúc kỳ thi.',
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleUpdateAccessCode(item: AdminContest) {
-    const nextCode = window.prompt(
-      `Nhập mã truy cập cho kỳ thi "${item.title}" (để trống để bỏ mã):`,
-      item.accessCode ?? '',
-    );
-    if (nextCode === null) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      await api(`/admin/contests/${item.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ accessCode: nextCode.trim().toUpperCase() || null }),
-      });
-      setNotice({ kind: 'success', text: `Đã cập nhật mã truy cập cho "${item.title}".` });
-      refresh();
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Cập nhật mã truy cập thất bại.',
       });
     } finally {
       setBusy(false);
@@ -416,7 +481,10 @@ export function ContestsPanel() {
     try {
       await api(`/admin/contests/${item.id}`, { method: 'DELETE' });
       setNotice({ kind: 'success', text: `Đã xóa kỳ thi "${item.title}".` });
-      if (editingId === item.id) resetForm();
+      if (editingId === item.id) {
+        resetForm();
+        setFormOpen(false);
+      }
       refresh();
     } catch (err) {
       setNotice({
@@ -428,7 +496,32 @@ export function ContestsPanel() {
     }
   }
 
+  async function handleCopyCode(id: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      setNotice({ kind: 'error', text: 'Không sao chép được mã truy cập.' });
+    }
+  }
+
+  const allItems = listQuery.data?.items ?? [];
+  const filteredItems = allItems.filter((item) => {
+    if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      return item.title.toLowerCase().includes(q) || item.code.toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  const runningCount = allItems.filter((c) => c.status === 'RUNNING').length;
+  const upcomingCount = allItems.filter((c) => c.status === 'UPCOMING').length;
+  const endedCount = allItems.filter((c) => c.status === 'ENDED').length;
+
   const examMap = new Map((examsQuery.data?.items ?? []).map((ex) => [ex.id, ex]));
+  const classMap = new Map((classesQuery.data?.items ?? []).map((cls) => [cls.id, cls]));
   const subjectOptions = SUBJECTS_BY_TYPE[bankTypeCode] ?? [];
 
   return (
@@ -442,337 +535,509 @@ export function ContestsPanel() {
         </div>
       )}
 
-      <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>
-            <PlusCircle size={18} aria-hidden="true" />{' '}
-            {editingId ? 'Chỉnh sửa kỳ thi' : 'Tạo kỳ thi mới'}
-          </h2>
-          <p>Chọn đề từ kho đề nội bộ hoặc sinh tự động từ ngân hàng câu hỏi.</p>
+      {/* KPI Row */}
+      <div className="admin-stats-grid">
+        <div className="admin-stat-card">
+          <span>Tổng kỳ thi</span>
+          <strong>{allItems.length}</strong>
         </div>
+        <div className="admin-stat-card">
+          <span>Đang diễn ra</span>
+          <strong>{runningCount}</strong>
+        </div>
+        <div className="admin-stat-card">
+          <span>Sắp diễn ra</span>
+          <strong>{upcomingCount}</strong>
+        </div>
+        <div className="admin-stat-card">
+          <span>Đã kết thúc</span>
+          <strong>{endedCount}</strong>
+        </div>
+      </div>
 
-        <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
-          {!editingId && (
-            <div className="admin-form-full" style={{ marginBottom: '4px' }}>
-              <div style={{ fontWeight: 600, marginBottom: '8px', fontSize: '0.9rem' }}>
-                Nguồn đề thi *
-              </div>
-              <div className="admin-actions-inline">
-                <button
-                  type="button"
-                  className={`button button-small ${
-                    sourceMode === 'EXISTING_EXAM' ? 'button-primary' : 'button-secondary'
-                  }`}
-                  onClick={() => setSourceMode('EXISTING_EXAM')}
-                >
-                  <FileText size={14} aria-hidden="true" /> Chọn đề có sẵn từ kho đề
-                </button>
-                <button
-                  type="button"
-                  className={`button button-small ${
-                    sourceMode === 'QUESTION_BANK' ? 'button-primary' : 'button-secondary'
-                  }`}
-                  onClick={() => setSourceMode('QUESTION_BANK')}
-                >
-                  <Database size={14} aria-hidden="true" /> Sinh đề từ ngân hàng câu hỏi
-                </button>
-              </div>
+      {/* Collapsible Create / Edit Form */}
+      {formOpen && (
+        <section className="admin-card">
+          <div
+            className="admin-card-head"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: '12px',
+            }}
+          >
+            <div>
+              <h2>
+                <Trophy size={18} aria-hidden="true" />{' '}
+                {editingId ? 'Chỉnh sửa kỳ thi' : 'Tạo kỳ thi mới'}
+              </h2>
+              <p>Chọn đề, nhập tên và chọn khung giờ nhanh — mã kỳ thi sẽ tự động sinh.</p>
             </div>
-          )}
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={() => {
+                resetForm();
+                setFormOpen(false);
+              }}
+            >
+              <X size={14} aria-hidden="true" /> Đóng
+            </button>
+          </div>
 
-          {editingId || sourceMode === 'EXISTING_EXAM' ? (
-            <label className="admin-form-full">
-              Đề thi áp dụng *
-              <select
-                className="admin-select"
-                required={!editingId}
-                value={examId}
-                onChange={(e) => setExamId(e.target.value)}
-              >
-                <option value="">-- Chọn một đề thi trong kho đề --</option>
-                {examsQuery.data?.items.map((ex) => (
-                  <option key={ex.id} value={ex.id}>
-                    [{formatExamCode(ex.typeCode)}] {ex.title}{' '}
-                    {ex.published ? '(Công khai)' : '(Kho nội bộ)'}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <>
-              <label>
-                Loại kỳ thi
+          <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
+            {!editingId && (
+              <div className="admin-form-full">
+                <div style={{ fontWeight: 600, marginBottom: '8px', fontSize: '0.85rem' }}>
+                  1. Nguồn đề thi *
+                </div>
+                <div className="admin-actions-inline">
+                  <button
+                    type="button"
+                    className={`button button-small ${
+                      sourceMode === 'EXISTING_EXAM' ? 'button-primary' : 'button-secondary'
+                    }`}
+                    onClick={() => setSourceMode('EXISTING_EXAM')}
+                  >
+                    <FileText size={14} aria-hidden="true" /> Chọn đề có sẵn từ kho đề
+                  </button>
+                  <button
+                    type="button"
+                    className={`button button-small ${
+                      sourceMode === 'QUESTION_BANK' ? 'button-primary' : 'button-secondary'
+                    }`}
+                    onClick={() => setSourceMode('QUESTION_BANK')}
+                  >
+                    <Database size={14} aria-hidden="true" /> Sinh đề từ ngân hàng câu hỏi
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {editingId || sourceMode === 'EXISTING_EXAM' ? (
+              <label className="admin-form-full">
+                Đề thi áp dụng *
                 <select
                   className="admin-select"
-                  value={bankTypeCode}
-                  onChange={(e) => handleBankTypeChange(e.target.value as 'VSAT' | 'THPT')}
+                  required={!editingId}
+                  value={examId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setExamId(nextId);
+                    const picked = examMap.get(nextId);
+                    if (picked && !title.trim()) {
+                      setTitle(picked.title);
+                      if (!codeTouched) setCode(slugifyContestCode(picked.title));
+                    }
+                  }}
                 >
-                  <option value="VSAT">V-SAT (Đánh giá đầu vào đại học)</option>
-                  <option value="THPT">THPT (Tốt nghiệp THPT)</option>
-                </select>
-              </label>
-              <label>
-                Môn học *
-                <select
-                  className="admin-select"
-                  value={bankSubjectSlug}
-                  onChange={(e) => handleSubjectChange(e.target.value)}
-                >
-                  {subjectOptions.map((s) => (
-                    <option key={s.slug} value={s.slug}>
-                      {s.label}
+                  <option value="">-- Chọn một đề thi trong kho đề --</option>
+                  {examsQuery.data?.items.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      [{formatExamCode(ex.typeCode)}] {ex.title}{' '}
+                      {ex.published ? '(Công khai)' : '(Kho nội bộ)'}
                     </option>
                   ))}
                 </select>
               </label>
-              <label>
-                Độ khó ưu tiên
-                <select
-                  className="admin-select"
-                  value={bankDifficulty}
-                  onChange={(e) =>
-                    setBankDifficulty(
-                      e.target.value as 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED',
-                    )
-                  }
-                >
-                  <option value="ALL">Tất cả mức độ</option>
-                  <option value="BASIC">Cơ bản</option>
-                  <option value="STANDARD">Tiêu chuẩn</option>
-                  <option value="ADVANCED">Nâng cao</option>
-                </select>
-              </label>
-              <label>
-                Chủ đề (tùy chọn)
-                <input
-                  className="admin-input"
-                  value={bankTopic}
-                  onChange={(e) => setBankTopic(e.target.value)}
-                  placeholder="Để trống để lấy toàn bộ ngân hàng"
-                />
-              </label>
-              <label>
-                Số câu Đúng / Sai
-                <input
-                  className="admin-input"
-                  type="number"
-                  min={0}
-                  max={50}
-                  value={countTrueFalse}
-                  onChange={(e) => setCountTrueFalse(e.target.value)}
-                />
-              </label>
-              <label>
-                Số câu Trắc nghiệm 4 lựa chọn
-                <input
-                  className="admin-input"
-                  type="number"
-                  min={0}
-                  max={50}
-                  value={countSingleChoice}
-                  onChange={(e) => setCountSingleChoice(e.target.value)}
-                />
-              </label>
-              <label>
-                Số câu Ghép cặp
-                <input
-                  className="admin-input"
-                  type="number"
-                  min={0}
-                  max={30}
-                  value={countMatching}
-                  onChange={(e) => setCountMatching(e.target.value)}
-                />
-              </label>
-              <label>
-                Số câu Trả lời ngắn
-                <input
-                  className="admin-input"
-                  type="number"
-                  min={0}
-                  max={30}
-                  value={countShortAnswer}
-                  onChange={(e) => setCountShortAnswer(e.target.value)}
-                />
-              </label>
-              <label>
-                Số câu Tự luận
-                <input
-                  className="admin-input"
-                  type="number"
-                  min={0}
-                  max={10}
-                  value={countEssay}
-                  onChange={(e) => setCountEssay(e.target.value)}
-                />
-              </label>
-            </>
-          )}
+            ) : (
+              <>
+                <label>
+                  Loại kỳ thi
+                  <select
+                    className="admin-select"
+                    value={bankTypeCode}
+                    onChange={(e) => handleBankTypeChange(e.target.value as 'VSAT' | 'THPT')}
+                  >
+                    <option value="VSAT">V-SAT (Đánh giá đầu vào đại học)</option>
+                    <option value="THPT">THPT (Tốt nghiệp THPT)</option>
+                  </select>
+                </label>
+                <label>
+                  Môn học *
+                  <select
+                    className="admin-select"
+                    value={bankSubjectSlug}
+                    onChange={(e) => handleSubjectChange(e.target.value)}
+                  >
+                    {subjectOptions.map((s) => (
+                      <option key={s.slug} value={s.slug}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Độ khó ưu tiên
+                  <select
+                    className="admin-select"
+                    value={bankDifficulty}
+                    onChange={(e) =>
+                      setBankDifficulty(
+                        e.target.value as 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED',
+                      )
+                    }
+                  >
+                    <option value="ALL">Tất cả mức độ</option>
+                    <option value="BASIC">Cơ bản</option>
+                    <option value="STANDARD">Tiêu chuẩn</option>
+                    <option value="ADVANCED">Nâng cao</option>
+                  </select>
+                </label>
+                <label>
+                  Chủ đề (tùy chọn)
+                  <input
+                    className="admin-input"
+                    value={bankTopic}
+                    onChange={(e) => setBankTopic(e.target.value)}
+                    placeholder="Để trống để lấy toàn bộ ngân hàng"
+                  />
+                </label>
+                <label>
+                  Số câu Đúng / Sai
+                  <input
+                    className="admin-input"
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={countTrueFalse}
+                    onChange={(e) => setCountTrueFalse(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Số câu Trắc nghiệm 4 lựa chọn
+                  <input
+                    className="admin-input"
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={countSingleChoice}
+                    onChange={(e) => setCountSingleChoice(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Số câu Ghép cặp
+                  <input
+                    className="admin-input"
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={countMatching}
+                    onChange={(e) => setCountMatching(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Số câu Trả lời ngắn
+                  <input
+                    className="admin-input"
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={countShortAnswer}
+                    onChange={(e) => setCountShortAnswer(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Số câu Tự luận
+                  <input
+                    className="admin-input"
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={countEssay}
+                    onChange={(e) => setCountEssay(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
 
-          <label>
-            Mã kỳ thi *
-            <input
-              className="admin-input"
-              required
-              disabled={Boolean(editingId)}
-              value={code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-              placeholder="VD: VSAT_VAN_DOT1"
-            />
-          </label>
-          <label>
-            Tên kỳ thi *
-            <input
-              className="admin-input"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="VD: Kỳ thi thử V-SAT Ngữ văn Đợt 1"
-            />
-          </label>
-          <label>
-            Gán cho lớp học trực tuyến (tùy chọn)
-            <select
-              className="admin-select"
-              value={onlineClassId}
-              onChange={(e) => setOnlineClassId(e.target.value)}
-            >
-              <option value="">-- Không gán lớp cụ thể --</option>
-              {classesQuery.data?.items.map((cls) => (
-                <option key={cls.id} value={cls.id}>
-                  {cls.title} ({cls.subjectName})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Thời gian bắt đầu *
-            <input
-              className="admin-input"
-              type="datetime-local"
-              required
-              value={startsAt}
-              onChange={(e) => setStartsAt(e.target.value)}
-            />
-          </label>
-          <label>
-            Thời gian kết thúc *
-            <input
-              className="admin-input"
-              type="datetime-local"
-              required
-              value={endsAt}
-              onChange={(e) => setEndsAt(e.target.value)}
-            />
-          </label>
-          <label>
-            Thời gian làm bài (phút)
-            <input
-              className="admin-input"
-              type="number"
-              min={5}
-              max={360}
-              value={timeLimitMinutes}
-              onChange={(e) => setTimeLimitMinutes(e.target.value)}
-              placeholder="90"
-            />
-          </label>
-          <label>
-            Mã truy cập (tùy chọn)
-            <input
-              className="admin-input"
-              value={accessCode}
-              onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
-              placeholder="VD: REMY2026"
-            />
-          </label>
-          <label>
-            Hiển thị bảng xếp hạng
-            <select
-              className="admin-select"
-              value={scoreboardVisibility}
-              onChange={(e) =>
-                setScoreboardVisibility(e.target.value as 'VISIBLE' | 'FROZEN' | 'HIDDEN')
-              }
-            >
-              <option value="HIDDEN">Ẩn hoàn toàn đến khi kết thúc</option>
-              <option value="FROZEN">Đóng băng cuối giờ</option>
-              <option value="VISIBLE">Công khai trực tiếp</option>
-            </select>
-          </label>
-          {scoreboardVisibility === 'FROZEN' && (
             <label>
-              Đóng băng trước giờ kết thúc (phút)
+              Tên kỳ thi *
+              <input
+                className="admin-input"
+                required
+                value={title}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setTitle(v);
+                  if (!editingId && !codeTouched) setCode(slugifyContestCode(v));
+                }}
+                placeholder="VD: Kỳ thi thử V-SAT Ngữ văn Đợt 1"
+              />
+            </label>
+            <label>
+              Mã kỳ thi * (tự động sinh theo tên)
+              <input
+                className="admin-input"
+                required
+                disabled={Boolean(editingId)}
+                value={code}
+                onChange={(e) => {
+                  setCodeTouched(true);
+                  setCode(e.target.value.toUpperCase());
+                }}
+                placeholder="VD: VSAT_VAN_DOT1"
+              />
+            </label>
+
+            <label>
+              Gán cho lớp học trực tuyến (tùy chọn)
+              <select
+                className="admin-select"
+                value={onlineClassId}
+                onChange={(e) => setOnlineClassId(e.target.value)}
+              >
+                <option value="">-- Không gán lớp cụ thể --</option>
+                {classesQuery.data?.items.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.title} ({cls.subjectName})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Thời gian làm bài (phút)
               <input
                 className="admin-input"
                 type="number"
-                min={0}
-                max={180}
-                value={freezeBeforeEndMinutes}
-                onChange={(e) => setFreezeBeforeEndMinutes(e.target.value)}
+                min={5}
+                max={360}
+                value={timeLimitMinutes}
+                onChange={(e) => setTimeLimitMinutes(e.target.value)}
+                placeholder="90"
               />
             </label>
-          )}
-          <label className="admin-check">
-            <input
-              type="checkbox"
-              checked={isPrivate}
-              onChange={(e) => setIsPrivate(e.target.checked)}
-            />
-            Kỳ thi riêng tư (chỉ học sinh được cấp quyền)
-          </label>
-          <label className="admin-check">
-            <input
-              type="checkbox"
-              checked={allowVirtualAfterEnd}
-              onChange={(e) => setAllowVirtualAfterEnd(e.target.checked)}
-            />
-            Mở luyện tập sau khi kỳ thi kết thúc
-          </label>
-          <label className="admin-form-full">
-            Thể lệ & Ghi chú kỳ thi
-            <textarea
-              className="admin-textarea"
-              rows={2}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Quy định làm bài, cách tính điểm và công bố bảng xếp hạng..."
-            />
-          </label>
-          <div className="admin-form-full admin-actions-inline">
-            <button type="submit" className="button button-primary" disabled={busy}>
-              <Trophy size={16} aria-hidden="true" />{' '}
-              {editingId
-                ? 'Lưu thay đổi kỳ thi'
-                : sourceMode === 'QUESTION_BANK'
-                  ? 'Sinh đề từ ngân hàng & Tạo kỳ thi'
-                  : 'Tạo kỳ thi'}
-            </button>
-            {editingId && (
+
+            <div className="admin-form-full">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                }}
+              >
+                <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+                  <Clock3 size={14} aria-hidden="true" /> Chọn nhanh khung giờ:
+                </span>
+                <div className="admin-actions-inline">
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => applyTimePreset('NOW')}
+                  >
+                    Mở ngay · {timeLimitMinutes || 90}p
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => applyTimePreset('TONIGHT')}
+                  >
+                    Tối nay 19:30
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => applyTimePreset('TOMORROW')}
+                  >
+                    Ngày mai 08:00
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <label>
+              Thời gian bắt đầu *
+              <input
+                className="admin-input"
+                type="datetime-local"
+                required
+                value={startsAt}
+                onChange={(e) => setStartsAt(e.target.value)}
+              />
+            </label>
+            <label>
+              Thời gian kết thúc *
+              <input
+                className="admin-input"
+                type="datetime-local"
+                required
+                value={endsAt}
+                onChange={(e) => setEndsAt(e.target.value)}
+              />
+            </label>
+
+            <div className="admin-form-full">
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                onClick={() => setShowAdvanced((v) => !v)}
+              >
+                {showAdvanced ? (
+                  <>
+                    <ChevronUp size={14} aria-hidden="true" /> Ẩn tùy chọn nâng cao
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown size={14} aria-hidden="true" /> Tùy chọn nâng cao (Mã truy cập,
+                    Bảng xếp hạng, Ghi chú)
+                  </>
+                )}
+              </button>
+            </div>
+
+            {showAdvanced && (
+              <>
+                <label>
+                  Mã truy cập (tùy chọn)
+                  <div className="admin-actions-inline">
+                    <input
+                      className="admin-input"
+                      value={accessCode}
+                      onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
+                      placeholder="VD: REMY2026"
+                    />
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => setAccessCode(randomAccessCode())}
+                    >
+                      <Sparkles size={14} aria-hidden="true" /> Tạo mã
+                    </button>
+                  </div>
+                </label>
+                <label>
+                  Hiển thị bảng xếp hạng
+                  <select
+                    className="admin-select"
+                    value={scoreboardVisibility}
+                    onChange={(e) =>
+                      setScoreboardVisibility(e.target.value as 'VISIBLE' | 'FROZEN' | 'HIDDEN')
+                    }
+                  >
+                    <option value="HIDDEN">Ẩn hoàn toàn đến khi kết thúc</option>
+                    <option value="FROZEN">Đóng băng cuối giờ</option>
+                    <option value="VISIBLE">Công khai trực tiếp</option>
+                  </select>
+                </label>
+                {scoreboardVisibility === 'FROZEN' && (
+                  <label>
+                    Đóng băng trước giờ kết thúc (phút)
+                    <input
+                      className="admin-input"
+                      type="number"
+                      min={0}
+                      max={180}
+                      value={freezeBeforeEndMinutes}
+                      onChange={(e) => setFreezeBeforeEndMinutes(e.target.value)}
+                    />
+                  </label>
+                )}
+                <label className="admin-check">
+                  <input
+                    type="checkbox"
+                    checked={isPrivate}
+                    onChange={(e) => setIsPrivate(e.target.checked)}
+                  />
+                  Kỳ thi riêng tư (chỉ học sinh được cấp quyền)
+                </label>
+                <label className="admin-check">
+                  <input
+                    type="checkbox"
+                    checked={allowVirtualAfterEnd}
+                    onChange={(e) => setAllowVirtualAfterEnd(e.target.checked)}
+                  />
+                  Mở luyện tập sau khi kỳ thi kết thúc
+                </label>
+                <label className="admin-form-full">
+                  Thể lệ & Ghi chú kỳ thi
+                  <textarea
+                    className="admin-textarea"
+                    rows={2}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Quy định làm bài, cách tính điểm..."
+                  />
+                </label>
+              </>
+            )}
+
+            <div className="admin-form-full admin-actions-inline">
+              <button type="submit" className="button button-primary" disabled={busy}>
+                <Trophy size={16} aria-hidden="true" />{' '}
+                {editingId
+                  ? 'Lưu thay đổi kỳ thi'
+                  : sourceMode === 'QUESTION_BANK'
+                    ? 'Sinh đề & Tạo kỳ thi'
+                    : 'Tạo kỳ thi'}
+              </button>
               <button
                 type="button"
                 className="button button-secondary"
                 disabled={busy}
-                onClick={resetForm}
+                onClick={() => {
+                  resetForm();
+                  setFormOpen(false);
+                }}
               >
-                <X size={16} aria-hidden="true" /> Hủy chỉnh sửa
+                Hủy
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* List-first Contests Table */}
+      <section className="admin-card">
+        <div
+          className="admin-card-head"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <h2>Danh sách kỳ thi ({filteredItems.length})</h2>
+          <div className="admin-actions-inline">
+            <input
+              className="admin-input"
+              style={{ maxWidth: '220px' }}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm tên hoặc mã kỳ thi..."
+            />
+            <select
+              className="admin-select"
+              style={{ maxWidth: '170px' }}
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'ALL' | 'RUNNING' | 'UPCOMING' | 'ENDED')
+              }
+            >
+              <option value="ALL">Tất cả trạng thái</option>
+              <option value="RUNNING">Đang diễn ra</option>
+              <option value="UPCOMING">Sắp diễn ra</option>
+              <option value="ENDED">Đã kết thúc</option>
+            </select>
+            {!formOpen && (
+              <button type="button" className="button button-primary button-small" onClick={openCreateForm}>
+                <Plus size={15} aria-hidden="true" /> Tạo kỳ thi mới
               </button>
             )}
           </div>
-        </form>
-      </section>
-
-      <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>Danh sách kỳ thi ({listQuery.data?.items.length ?? 0})</h2>
         </div>
+
         <div className="admin-table-wrap">
           <table className="admin-table">
             <thead>
               <tr>
                 <th>Kỳ thi & Đề áp dụng</th>
                 <th>Khung giờ & Thời lượng</th>
-                <th>Trạng thái & Cấu hình</th>
+                <th>Trạng thái & Mã truy cập</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
@@ -798,13 +1063,17 @@ export function ContestsPanel() {
                   </td>
                 </tr>
               )}
-              {listQuery.data?.items.map((item) => {
+              {filteredItems.map((item) => {
                 const linkedExam = item.examId ? examMap.get(item.examId) : null;
+                const linkedClass = item.onlineClassId ? classMap.get(item.onlineClassId) : null;
                 return (
                   <tr key={item.id}>
                     <td>
                       <strong>{item.title}</strong>
-                      <div className="admin-sub">Mã: {item.code}</div>
+                      <div className="admin-sub">
+                        Mã: {item.code}
+                        {linkedClass ? ` · Lớp: ${linkedClass.title}` : ''}
+                      </div>
                       {linkedExam && (
                         <div className="admin-sub">
                           Đề: [{formatExamCode(linkedExam.typeCode)}] {linkedExam.title}
@@ -815,7 +1084,7 @@ export function ContestsPanel() {
                       <div>{new Date(item.startsAt).toLocaleString('vi-VN')}</div>
                       <div className="admin-sub">
                         đến {new Date(item.endsAt).toLocaleString('vi-VN')}
-                        {item.timeLimitMinutes ? ` · ${item.timeLimitMinutes} phút/thí sinh` : ''}
+                        {item.timeLimitMinutes ? ` · ${item.timeLimitMinutes} phút` : ''}
                       </div>
                     </td>
                     <td>
@@ -832,24 +1101,42 @@ export function ContestsPanel() {
                               : 'Sắp diễn ra'}
                         </span>
                         {item.accessCode && (
-                          <span className="admin-tag admin-tag-danger">
-                            Mã truy cập: {item.accessCode}
-                          </span>
+                          <button
+                            type="button"
+                            className="admin-tag admin-tag-danger"
+                            style={{ cursor: 'pointer', border: 0 }}
+                            title="Bấm để sao chép mã truy cập"
+                            onClick={() => void handleCopyCode(item.id, item.accessCode!)}
+                          >
+                            {copiedId === item.id ? (
+                              <>
+                                <Check size={12} aria-hidden="true" /> Đã sao chép
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={12} aria-hidden="true" /> Mã: {item.accessCode}
+                              </>
+                            )}
+                          </button>
                         )}
                         <span
                           className={`admin-tag ${
                             item.scoreboardPublished ? 'admin-tag-success' : 'admin-tag-muted'
                           }`}
                         >
-                          {item.scoreboardPublished ? 'BXH: Đã công bố' : 'BXH: Đang ẩn'}
+                          {item.scoreboardPublished ? 'BXH: Công bố' : 'BXH: Đang ẩn'}
                         </span>
-                        {item.virtualAvailable && (
-                          <span className="admin-tag admin-tag-success">Mở luyện tập</span>
-                        )}
                       </div>
                     </td>
                     <td>
                       <div className="admin-actions-inline">
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => setScoreboardContest(item)}
+                        >
+                          <BarChart2 size={14} aria-hidden="true" /> BXH
+                        </button>
                         <button
                           type="button"
                           className="button button-secondary button-small"
@@ -865,25 +1152,19 @@ export function ContestsPanel() {
                             disabled={busy}
                             onClick={() => void handleEndNow(item)}
                           >
-                            <CheckCircle2 size={14} aria-hidden="true" /> Kết thúc ngay
+                            <CheckCircle2 size={14} aria-hidden="true" /> Kết thúc
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          disabled={busy || (!item.scoreboardPublished && item.status !== 'ENDED')}
-                          onClick={() => void handleToggleScoreboard(item)}
-                        >
-                          {item.scoreboardPublished ? 'Ẩn BXH' : 'Công bố BXH'}
-                        </button>
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          disabled={busy}
-                          onClick={() => void handleUpdateAccessCode(item)}
-                        >
-                          <KeyRound size={14} aria-hidden="true" /> Mã truy cập
-                        </button>
+                        {item.status === 'ENDED' && (
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void handleToggleScoreboard(item)}
+                          >
+                            {item.scoreboardPublished ? 'Ẩn BXH' : 'Công bố BXH'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="button button-secondary button-small"
@@ -897,10 +1178,10 @@ export function ContestsPanel() {
                   </tr>
                 );
               })}
-              {!listQuery.isPending && !listQuery.error && !listQuery.data?.items.length && (
+              {!listQuery.isPending && !listQuery.error && !filteredItems.length && (
                 <tr>
                   <td colSpan={4} className="admin-table-empty">
-                    Chưa có kỳ thi nào được tạo.
+                    Chưa có kỳ thi nào. Bấm <strong>Tạo kỳ thi mới</strong> để bắt đầu.
                   </td>
                 </tr>
               )}
@@ -908,6 +1189,82 @@ export function ContestsPanel() {
           </table>
         </div>
       </section>
+
+      {/* Admin Live/Final Scoreboard Modal */}
+      {scoreboardContest && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Bảng xếp hạng ${scoreboardContest.title}`}
+          className="portal-modal-overlay"
+          onClick={() => setScoreboardContest(null)}
+        >
+          <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '16px',
+              }}
+            >
+              <div>
+                <span className="eyebrow">BẢNG XẾP HẠNG KỲ THI</span>
+                <h2 style={{ margin: '4px 0 0' }}>{scoreboardContest.title}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Đóng"
+                onClick={() => setScoreboardContest(null)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            {scoreboardQuery.isPending ? (
+              <p className="admin-sub">Đang tải bảng xếp hạng...</p>
+            ) : scoreboardQuery.error ? (
+              <div className="admin-notice admin-notice-error">{scoreboardQuery.error.message}</div>
+            ) : !scoreboardQuery.data?.entries.length ? (
+              <p className="admin-sub">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Hạng</th>
+                      <th>Thí sinh</th>
+                      <th>Lớp</th>
+                      <th>Điểm</th>
+                      <th>Thời gian</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {scoreboardQuery.data.entries.map((row) => (
+                      <tr key={`${row.rank}-${row.username}`}>
+                        <td>
+                          <strong>#{row.rank}</strong>
+                        </td>
+                        <td>
+                          <strong>{row.fullName}</strong>
+                          <div className="admin-sub">{row.username}</div>
+                        </td>
+                        <td>{row.className || '—'}</td>
+                        <td>
+                          <strong>
+                            {row.score} / {row.maxPoints}
+                          </strong>
+                        </td>
+                        <td>{formatDuration(row.elapsedSeconds)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

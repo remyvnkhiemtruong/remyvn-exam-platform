@@ -589,7 +589,12 @@ export class OnlineClassService {
 
     const items = attempts.map((a) => {
       const ct = contestByExamId.get(a.version.examId);
-      const g = (a.grade ?? {}) as { totalPoints?: number | null; autoPoints?: number; maxPoints?: number };
+      const g = (a.grade ?? {}) as {
+        totalPoints?: number | null;
+        autoPoints?: number;
+        maxPoints?: number;
+        pendingManual?: boolean;
+      };
       const score = a.status === 'IN_PROGRESS' ? null : (g.totalPoints ?? g.autoPoints ?? 0);
       const elapsedSeconds = a.submittedAt
         ? Math.max(0, Math.floor((a.submittedAt.getTime() - a.startedAt.getTime()) / 1000))
@@ -605,6 +610,7 @@ export class OnlineClassService {
         className: a.user.className ?? '',
         status: a.status,
         score,
+        pendingManual: Boolean(g.pendingManual),
         maxPoints: g.maxPoints ?? a.version.maxPoints,
         startedAt: a.startedAt.toISOString(),
         submittedAt: a.submittedAt?.toISOString() ?? null,

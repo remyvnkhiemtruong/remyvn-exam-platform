@@ -6,7 +6,7 @@ import {
   Video,
   Youtube,
   Trash2,
-  PlusCircle,
+  Plus,
   Copy,
   Check,
   Eye,
@@ -20,8 +20,12 @@ import {
   Users,
   ClipboardCheck,
   UserPlus,
+  Clock3,
+  FileCheck2,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useUser } from '@/components/providers';
+import { EssayGradingModal } from './essay-grading-modal';
 
 type AdminClassSession = {
   id: string;
@@ -88,6 +92,7 @@ type ClassSubmission = {
   className: string;
   status: string;
   score: number | null;
+  pendingManual?: boolean;
   maxPoints: number;
   startedAt: string;
   submittedAt: string | null;
@@ -98,29 +103,32 @@ type ContestOption = {
   id: string;
   code: string;
   title: string;
+  onlineClassId?: string | null;
   startsAt: string;
   endsAt: string;
 };
 
-function toLocalInput(iso: string): string {
-  const d = new Date(iso);
+function toLocalInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function OnlineClassesPanel() {
+  const user = useUser();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
-  // Filters & selected class detail
+  // List & selection state
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED'>('ALL');
+  const [formOpen, setFormOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'sessions' | 'members' | 'contests' | 'submissions'>(
     'sessions',
   );
+  const [gradingAttemptId, setGradingAttemptId] = useState<string | null>(null);
 
   // Inline YouTube editor for sessions
   const [youtubeEditId, setYoutubeEditId] = useState<string | null>(null);
@@ -139,16 +147,18 @@ export function OnlineClassesPanel() {
   const [allowedGrades, setAllowedGrades] = useState('');
   const [allowedClasses, setAllowedClasses] = useState('');
 
-  // Add Session form state
+  // Add / Edit Session form state
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState('');
   const [sessionStartsAt, setSessionStartsAt] = useState('');
   const [sessionEndsAt, setSessionEndsAt] = useState('');
   const [sessionMeetUrl, setSessionMeetUrl] = useState('');
   const [sessionDesc, setSessionDesc] = useState('');
 
-  // Add Member form state
+  // Add Member form & filter state
   const [memberMode, setMemberMode] = useState<'username' | 'className' | 'grade'>('username');
   const [memberInput, setMemberInput] = useState('');
+  const [memberSearch, setMemberSearch] = useState('');
 
   // Assign Contest state
   const [assignContestId, setAssignContestId] = useState('');
@@ -164,7 +174,21 @@ export function OnlineClassesPanel() {
   });
 
   const allItems = listQuery.data?.items ?? [];
-  const selectedClass = allItems.find((c) => c.id === selectedClassId) ?? allItems[0] ?? null;
+  const filteredItems = allItems.filter((item) => {
+    if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.subjectName.toLowerCase().includes(q) ||
+        item.teacherName.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const selectedClass =
+    allItems.find((c) => c.id === selectedClassId) ?? filteredItems[0] ?? allItems[0] ?? null;
 
   const membersQuery = useQuery({
     queryKey: ['admin-online-class-members', selectedClass?.id],
@@ -185,6 +209,7 @@ export function OnlineClassesPanel() {
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['admin-online-classes'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-contests-for-class'] });
     if (selectedClass?.id) {
       void queryClient.invalidateQueries({
         queryKey: ['admin-online-class-members', selectedClass.id],
@@ -199,14 +224,21 @@ export function OnlineClassesPanel() {
     setEditingId(null);
     setTitle('');
     setSubjectName('Ngữ văn');
-    setTeacherName('');
+    setTeacherName(user.data?.fullName ?? '');
     setDescription('');
-    setStartsAt('');
-    setEndsAt('');
+    const now = new Date();
+    const end = new Date(now.getTime() + 90 * 24 * 3600 * 1000);
+    setStartsAt(toLocalInput(now));
+    setEndsAt(toLocalInput(end));
     setMeetUrl('');
     setAccessMode('OPEN_TO_ALLOWED');
     setAllowedGrades('');
     setAllowedClasses('');
+  }
+
+  function openCreateForm() {
+    resetForm();
+    setFormOpen(true);
   }
 
   function startEdit(item: AdminOnlineClass) {
@@ -215,13 +247,46 @@ export function OnlineClassesPanel() {
     setSubjectName(item.subjectName);
     setTeacherName(item.teacherName);
     setDescription(item.description);
-    setStartsAt(toLocalInput(item.startsAt));
-    setEndsAt(toLocalInput(item.endsAt));
+    setStartsAt(toLocalInput(new Date(item.startsAt)));
+    setEndsAt(toLocalInput(new Date(item.endsAt)));
     setMeetUrl(item.meetUrl);
     setAccessMode(item.accessMode);
     setAllowedGrades(item.allowedGrades.join(', '));
     setAllowedClasses(item.allowedClasses.join(', '));
+    setFormOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function resetSessionForm() {
+    setEditingSessionId(null);
+    setSessionTitle('');
+    setSessionStartsAt('');
+    setSessionEndsAt('');
+    setSessionMeetUrl('');
+    setSessionDesc('');
+  }
+
+  function applySessionPreset(preset: 'TONIGHT' | 'TOMORROW') {
+    const start = new Date();
+    if (preset === 'TONIGHT') {
+      start.setHours(19, 30, 0, 0);
+      if (start.getTime() < Date.now()) start.setDate(start.getDate() + 1);
+    } else {
+      start.setDate(start.getDate() + 1);
+      start.setHours(19, 30, 0, 0);
+    }
+    const end = new Date(start.getTime() + 90 * 60000);
+    setSessionStartsAt(toLocalInput(start));
+    setSessionEndsAt(toLocalInput(end));
+  }
+
+  function startEditSession(s: AdminClassSession) {
+    setEditingSessionId(s.id);
+    setSessionTitle(s.title);
+    setSessionStartsAt(toLocalInput(new Date(s.startsAt)));
+    setSessionEndsAt(toLocalInput(new Date(s.endsAt)));
+    setSessionMeetUrl(s.meetUrl);
+    setSessionDesc(s.description);
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -266,13 +331,15 @@ export function OnlineClassesPanel() {
         });
         setNotice({ kind: 'success', text: `Đã cập nhật lớp học "${payload.title}".` });
       } else {
-        await api('/admin/online-classes', {
+        const created = await api<{ id: string }>('/admin/online-classes', {
           method: 'POST',
           body: JSON.stringify({ ...payload, published: true }),
         });
+        if (created?.id) setSelectedClassId(created.id);
         setNotice({ kind: 'success', text: `Đã tạo lớp học trực tuyến "${payload.title}".` });
       }
       resetForm();
+      setFormOpen(false);
       refresh();
     } catch (err) {
       setNotice({
@@ -284,7 +351,7 @@ export function OnlineClassesPanel() {
     }
   }
 
-  async function handleAddSession(e: FormEvent, cls: AdminOnlineClass) {
+  async function handleSaveSession(e: FormEvent, cls: AdminOnlineClass) {
     e.preventDefault();
     if (!sessionStartsAt || !sessionEndsAt) {
       setNotice({ kind: 'error', text: 'Vui lòng chọn giờ bắt đầu và kết thúc buổi học.' });
@@ -297,27 +364,32 @@ export function OnlineClassesPanel() {
     setBusy(true);
     setNotice(null);
     try {
-      await api(`/admin/online-classes/${cls.id}/sessions`, {
-        method: 'POST',
-        body: JSON.stringify({
-          title: sessionTitle.trim(),
-          description: sessionDesc.trim(),
-          startsAt: new Date(sessionStartsAt).toISOString(),
-          endsAt: new Date(sessionEndsAt).toISOString(),
-          meetUrl: (sessionMeetUrl.trim() || cls.meetUrl).trim(),
-        }),
-      });
-      setSessionTitle('');
-      setSessionStartsAt('');
-      setSessionEndsAt('');
-      setSessionMeetUrl('');
-      setSessionDesc('');
-      setNotice({ kind: 'success', text: `Đã thêm buổi học vào "${cls.title}".` });
+      const body = {
+        title: sessionTitle.trim(),
+        description: sessionDesc.trim(),
+        startsAt: new Date(sessionStartsAt).toISOString(),
+        endsAt: new Date(sessionEndsAt).toISOString(),
+        meetUrl: (sessionMeetUrl.trim() || cls.meetUrl).trim(),
+      };
+      if (editingSessionId) {
+        await api(`/admin/online-classes/${cls.id}/sessions/${editingSessionId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        });
+        setNotice({ kind: 'success', text: `Đã cập nhật buổi học "${body.title}".` });
+      } else {
+        await api(`/admin/online-classes/${cls.id}/sessions`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        setNotice({ kind: 'success', text: `Đã thêm buổi học "${body.title}" vào lớp.` });
+      }
+      resetSessionForm();
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Thêm buổi học thất bại.',
+        text: err instanceof Error ? err.message : 'Lưu buổi học thất bại.',
       });
     } finally {
       setBusy(false);
@@ -343,7 +415,7 @@ export function OnlineClassesPanel() {
           body: JSON.stringify(payload),
         },
       );
-      setMemberInput('');
+      if (memberMode !== 'grade') setMemberInput('');
       setNotice({
         kind: 'success',
         text: `Đã thêm ${res.addedCount} học sinh mới (khớp ${res.matchedCount}) vào lớp "${cls.title}".`,
@@ -412,6 +484,7 @@ export function OnlineClassesPanel() {
     setNotice(null);
     try {
       await api(`/admin/online-classes/${clsId}/sessions/${session.id}`, { method: 'DELETE' });
+      if (editingSessionId === session.id) resetSessionForm();
       setNotice({ kind: 'success', text: `Đã xóa buổi học "${session.title}".` });
       refresh();
     } catch (err) {
@@ -495,7 +568,10 @@ export function OnlineClassesPanel() {
     try {
       await api(`/admin/online-classes/${item.id}`, { method: 'DELETE' });
       setNotice({ kind: 'success', text: `Đã xóa lớp học "${item.title}".` });
-      if (editingId === item.id) resetForm();
+      if (editingId === item.id) {
+        resetForm();
+        setFormOpen(false);
+      }
       if (selectedClassId === item.id) setSelectedClassId(null);
       refresh();
     } catch (err) {
@@ -518,26 +594,23 @@ export function OnlineClassesPanel() {
     }
   }
 
-  const filteredItems = allItems.filter((item) => {
-    if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      return (
-        item.title.toLowerCase().includes(q) ||
-        item.subjectName.toLowerCase().includes(q) ||
-        item.teacherName.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
-
   const totalSessions = allItems.reduce((sum, c) => sum + c.sessions.length, 0);
   const totalMembers = allItems.reduce((sum, c) => sum + (c.memberCount ?? 0), 0);
   const totalAssignedContests = allItems.reduce((sum, c) => sum + c.contests.length, 0);
 
   const availableContests = (contestsQuery.data?.items ?? []).filter(
-    (ct) => !selectedClass?.contests.some((assigned) => assigned.id === ct.id),
+    (ct) => !ct.onlineClassId && !selectedClass?.contests.some((assigned) => assigned.id === ct.id),
   );
+
+  const filteredMembers = (membersQuery.data?.items ?? []).filter((m) => {
+    if (!memberSearch.trim()) return true;
+    const q = memberSearch.trim().toLowerCase();
+    return (
+      m.fullName.toLowerCase().includes(q) ||
+      m.username.toLowerCase().includes(q) ||
+      m.className.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="admin-section">
@@ -569,150 +642,185 @@ export function OnlineClassesPanel() {
         </div>
       </div>
 
-      <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>
-            <PlusCircle size={18} aria-hidden="true" />{' '}
-            {editingId ? 'Chỉnh sửa lớp học trực tuyến' : 'Tạo lớp học trực tuyến'}
-          </h2>
-        </div>
-        <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
-          <label>
-            Tên lớp học *
-            <input
-              className="admin-input"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="VD: Lớp Văn thầy Bảo"
-            />
-          </label>
-          <label>
-            Môn học *
-            <input
-              className="admin-input"
-              required
-              value={subjectName}
-              onChange={(e) => setSubjectName(e.target.value)}
-            />
-          </label>
-          <label>
-            Giáo viên *
-            <input
-              className="admin-input"
-              required
-              value={teacherName}
-              onChange={(e) => setTeacherName(e.target.value)}
-              placeholder="VD: ThS. Lê Nguyễn Thế Bảo"
-            />
-          </label>
-          <label>
-            Liên kết phòng học mặc định *
-            <input
-              className="admin-input"
-              type="url"
-              required
-              value={meetUrl}
-              onChange={(e) => setMeetUrl(e.target.value)}
-              placeholder="https://meet.google.com/xxx-xxxx-xxx"
-            />
-          </label>
-          <label>
-            Ngày khai giảng / Bắt đầu *
-            <input
-              className="admin-input"
-              type="datetime-local"
-              required
-              value={startsAt}
-              onChange={(e) => setStartsAt(e.target.value)}
-            />
-          </label>
-          <label>
-            Ngày kết thúc *
-            <input
-              className="admin-input"
-              type="datetime-local"
-              required
-              value={endsAt}
-              onChange={(e) => setEndsAt(e.target.value)}
-            />
-          </label>
-          <label>
-            Phân quyền lớp học
-            <select
-              className="admin-select"
-              value={accessMode}
-              onChange={(e) => setAccessMode(e.target.value as 'OPEN_TO_ALLOWED' | 'RESTRICTED')}
+      {/* Collapsible Create / Edit Class Form */}
+      {formOpen && (
+        <section className="admin-card">
+          <div
+            className="admin-card-head"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: '12px',
+            }}
+          >
+            <div>
+              <h2>
+                <BookOpen size={18} aria-hidden="true" />{' '}
+                {editingId ? 'Chỉnh sửa lớp học trực tuyến' : 'Tạo lớp học trực tuyến'}
+              </h2>
+              <p>Điền tên lớp, môn học và liên kết phòng học mặc định — thời gian khóa học đã được điền sẵn.</p>
+            </div>
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={() => {
+                resetForm();
+                setFormOpen(false);
+              }}
             >
-              <option value="OPEN_TO_ALLOWED">Tất cả học sinh được cấp quyền</option>
-              <option value="RESTRICTED">Chỉ định theo học sinh, khối hoặc lớp</option>
-            </select>
-          </label>
-          {accessMode === 'RESTRICTED' && (
-            <>
-              <label>
-                Khối được phép (VD: 12 hoặc 11, 12)
-                <input
-                  className="admin-input"
-                  value={allowedGrades}
-                  onChange={(e) => setAllowedGrades(e.target.value)}
-                  placeholder="12"
-                />
-              </label>
-              <label>
-                Lớp được phép (VD: 12A1, 12A2)
-                <input
-                  className="admin-input"
-                  value={allowedClasses}
-                  onChange={(e) => setAllowedClasses(e.target.value)}
-                  placeholder="12A1, 12A2"
-                />
-              </label>
-            </>
-          )}
-          <label className="admin-form-full">
-            Mô tả lớp học
-            <textarea
-              className="admin-textarea"
-              rows={2}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Mục tiêu khóa học, giáo trình, lưu ý cho học sinh..."
-            />
-          </label>
-          <div className="admin-form-full admin-actions-inline">
-            <button type="submit" className="button button-primary" disabled={busy}>
-              <BookOpen size={16} aria-hidden="true" />{' '}
-              {editingId ? 'Lưu thay đổi' : 'Tạo lớp học'}
+              <X size={14} aria-hidden="true" /> Đóng
             </button>
-            {editingId && (
+          </div>
+          <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
+            <label>
+              Tên lớp học *
+              <input
+                className="admin-input"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="VD: Lớp Văn thầy Bảo"
+              />
+            </label>
+            <label>
+              Môn học *
+              <input
+                className="admin-input"
+                required
+                value={subjectName}
+                onChange={(e) => setSubjectName(e.target.value)}
+              />
+            </label>
+            <label>
+              Giáo viên *
+              <input
+                className="admin-input"
+                required
+                value={teacherName}
+                onChange={(e) => setTeacherName(e.target.value)}
+                placeholder="VD: ThS. Lê Nguyễn Thế Bảo"
+              />
+            </label>
+            <label>
+              Liên kết phòng học mặc định *
+              <input
+                className="admin-input"
+                type="url"
+                required
+                value={meetUrl}
+                onChange={(e) => setMeetUrl(e.target.value)}
+                placeholder="https://meet.google.com/xxx-xxxx-xxx"
+              />
+            </label>
+            <label>
+              Ngày khai giảng *
+              <input
+                className="admin-input"
+                type="datetime-local"
+                required
+                value={startsAt}
+                onChange={(e) => setStartsAt(e.target.value)}
+              />
+            </label>
+            <label>
+              Ngày kết thúc *
+              <input
+                className="admin-input"
+                type="datetime-local"
+                required
+                value={endsAt}
+                onChange={(e) => setEndsAt(e.target.value)}
+              />
+            </label>
+            <label>
+              Phân quyền lớp học
+              <select
+                className="admin-select"
+                value={accessMode}
+                onChange={(e) => setAccessMode(e.target.value as 'OPEN_TO_ALLOWED' | 'RESTRICTED')}
+              >
+                <option value="OPEN_TO_ALLOWED">Tất cả học sinh được cấp quyền</option>
+                <option value="RESTRICTED">Chỉ định theo học sinh, khối hoặc lớp</option>
+              </select>
+            </label>
+            {accessMode === 'RESTRICTED' && (
+              <>
+                <label>
+                  Khối được phép (VD: 12 hoặc 11, 12)
+                  <input
+                    className="admin-input"
+                    value={allowedGrades}
+                    onChange={(e) => setAllowedGrades(e.target.value)}
+                    placeholder="12"
+                  />
+                </label>
+                <label>
+                  Lớp được phép (VD: 12A1, 12A2)
+                  <input
+                    className="admin-input"
+                    value={allowedClasses}
+                    onChange={(e) => setAllowedClasses(e.target.value)}
+                    placeholder="12A1, 12A2"
+                  />
+                </label>
+              </>
+            )}
+            <label className="admin-form-full">
+              Mô tả lớp học
+              <textarea
+                className="admin-textarea"
+                rows={2}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Mục tiêu khóa học, ghi chú cho học sinh..."
+              />
+            </label>
+            <div className="admin-form-full admin-actions-inline">
+              <button type="submit" className="button button-primary" disabled={busy}>
+                <BookOpen size={16} aria-hidden="true" />{' '}
+                {editingId ? 'Lưu thay đổi' : 'Tạo lớp học'}
+              </button>
               <button
                 type="button"
                 className="button button-secondary"
                 disabled={busy}
-                onClick={resetForm}
+                onClick={() => {
+                  resetForm();
+                  setFormOpen(false);
+                }}
               >
-                <X size={16} aria-hidden="true" /> Hủy chỉnh sửa
+                Hủy
               </button>
-            )}
-          </div>
-        </form>
-      </section>
+            </div>
+          </form>
+        </section>
+      )}
 
+      {/* List-first Classes Table */}
       <section className="admin-card">
-        <div className="admin-card-head">
+        <div
+          className="admin-card-head"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
           <h2>Danh sách lớp học ({filteredItems.length})</h2>
-          <div className="admin-actions-inline" style={{ marginTop: '12px' }}>
+          <div className="admin-actions-inline">
             <input
               className="admin-input"
-              style={{ maxWidth: '280px' }}
+              style={{ maxWidth: '240px' }}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Tìm tên lớp, môn học, giáo viên..."
             />
             <select
               className="admin-select"
-              style={{ maxWidth: '180px' }}
+              style={{ maxWidth: '170px' }}
               value={statusFilter}
               onChange={(e) =>
                 setStatusFilter(e.target.value as 'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED')
@@ -723,6 +831,15 @@ export function OnlineClassesPanel() {
               <option value="UPCOMING">Sắp diễn ra</option>
               <option value="ENDED">Đã kết thúc</option>
             </select>
+            {!formOpen && (
+              <button
+                type="button"
+                className="button button-primary button-small"
+                onClick={openCreateForm}
+              >
+                <Plus size={15} aria-hidden="true" /> Tạo lớp học mới
+              </button>
+            )}
           </div>
         </div>
         <div className="admin-table-wrap">
@@ -802,7 +919,10 @@ export function OnlineClassesPanel() {
                         <button
                           type="button"
                           className={`button button-small ${isSelected ? 'button-primary' : 'button-secondary'}`}
-                          onClick={() => setSelectedClassId(item.id)}
+                          onClick={() => {
+                            setSelectedClassId(item.id);
+                            resetSessionForm();
+                          }}
                         >
                           Quản lý lớp
                         </button>
@@ -846,7 +966,7 @@ export function OnlineClassesPanel() {
               {!listQuery.isPending && !listQuery.error && !filteredItems.length && (
                 <tr>
                   <td colSpan={4} className="admin-table-empty">
-                    Chưa có lớp học phù hợp.
+                    Chưa có lớp học nào. Bấm <strong>Tạo lớp học mới</strong> để bắt đầu.
                   </td>
                 </tr>
               )}
@@ -855,6 +975,7 @@ export function OnlineClassesPanel() {
         </div>
       </section>
 
+      {/* Selected Class Detail Workspace */}
       {selectedClass && (
         <section className="admin-card">
           <div className="admin-card-head">
@@ -891,7 +1012,7 @@ export function OnlineClassesPanel() {
                 className={`button button-small ${detailTab === 'submissions' ? 'button-primary' : 'button-secondary'}`}
                 onClick={() => setDetailTab('submissions')}
               >
-                <ClipboardCheck size={14} aria-hidden="true" /> Bài làm & Điểm số
+                <ClipboardCheck size={14} aria-hidden="true" /> Bài làm & Chấm điểm
               </button>
             </div>
           </div>
@@ -902,10 +1023,10 @@ export function OnlineClassesPanel() {
               <form
                 className="admin-form-grid"
                 style={{ marginBottom: '20px' }}
-                onSubmit={(e) => void handleAddSession(e, selectedClass)}
+                onSubmit={(e) => void handleSaveSession(e, selectedClass)}
               >
                 <label>
-                  Tên buổi học *
+                  {editingSessionId ? 'Sửa tên buổi học *' : 'Tên buổi học *'}
                   <input
                     className="admin-input"
                     required
@@ -924,6 +1045,27 @@ export function OnlineClassesPanel() {
                     placeholder={selectedClass.meetUrl}
                   />
                 </label>
+                <div className="admin-form-full">
+                  <div className="admin-actions-inline">
+                    <span style={{ fontWeight: 600, fontSize: '0.82rem' }}>
+                      <Clock3 size={13} aria-hidden="true" /> Chọn nhanh giờ học:
+                    </span>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => applySessionPreset('TONIGHT')}
+                    >
+                      Tối nay 19:30 – 21:00
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => applySessionPreset('TOMORROW')}
+                    >
+                      Ngày mai 19:30 – 21:00
+                    </button>
+                  </div>
+                </div>
                 <label>
                   Giờ bắt đầu *
                   <input
@@ -953,10 +1095,24 @@ export function OnlineClassesPanel() {
                     placeholder="Ghi chú nội dung buổi học..."
                   />
                 </label>
-                <div className="admin-form-full">
-                  <button type="submit" className="button button-primary button-small" disabled={busy}>
-                    <Video size={14} aria-hidden="true" /> Thêm buổi học vào lịch
+                <div className="admin-form-full admin-actions-inline">
+                  <button
+                    type="submit"
+                    className="button button-primary button-small"
+                    disabled={busy}
+                  >
+                    <Video size={14} aria-hidden="true" />{' '}
+                    {editingSessionId ? 'Lưu buổi học' : 'Thêm buổi học vào lịch'}
                   </button>
+                  {editingSessionId && (
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={resetSessionForm}
+                    >
+                      <X size={14} aria-hidden="true" /> Hủy sửa
+                    </button>
+                  )}
                 </div>
               </form>
 
@@ -1060,6 +1216,14 @@ export function OnlineClassesPanel() {
                               type="button"
                               className="button button-secondary button-small"
                               disabled={busy}
+                              onClick={() => startEditSession(s)}
+                            >
+                              <Pencil size={14} aria-hidden="true" /> Sửa
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
                               onClick={() => {
                                 setYoutubeEditId(s.id);
                                 setYoutubeDraft(s.youtubeUrl ?? '');
@@ -1096,52 +1260,70 @@ export function OnlineClassesPanel() {
           {/* TAB 2: HỌC SINH */}
           {detailTab === 'members' && (
             <div>
-              <form
-                className="admin-actions-inline"
-                style={{ marginBottom: '16px', flexWrap: 'wrap' }}
-                onSubmit={(e) => void handleAddMember(e, selectedClass)}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                  marginBottom: '16px',
+                }}
               >
-                <select
-                  className="admin-select"
-                  style={{ maxWidth: '200px' }}
-                  value={memberMode}
-                  onChange={(e) => {
-                    const next = e.target.value as 'username' | 'className' | 'grade';
-                    setMemberMode(next);
-                    setMemberInput(next === 'grade' ? '12' : '');
-                  }}
+                <form
+                  className="admin-actions-inline"
+                  onSubmit={(e) => void handleAddMember(e, selectedClass)}
                 >
-                  <option value="username">Thêm theo Tên đăng nhập</option>
-                  <option value="className">Thêm cả Lớp (VD: 12A1)</option>
-                  <option value="grade">Thêm cả Khối (10/11/12)</option>
-                </select>
-                {memberMode === 'grade' ? (
                   <select
                     className="admin-select"
-                    style={{ maxWidth: '180px' }}
-                    value={memberInput || '12'}
-                    onChange={(e) => setMemberInput(e.target.value)}
+                    style={{ maxWidth: '200px' }}
+                    value={memberMode}
+                    onChange={(e) => {
+                      const next = e.target.value as 'username' | 'className' | 'grade';
+                      setMemberMode(next);
+                      setMemberInput(next === 'grade' ? '12' : '');
+                    }}
                   >
-                    <option value="10">Khối 10</option>
-                    <option value="11">Khối 11</option>
-                    <option value="12">Khối 12</option>
+                    <option value="username">Thêm theo Tên đăng nhập</option>
+                    <option value="className">Thêm cả Lớp (VD: 12A1)</option>
+                    <option value="grade">Thêm cả Khối (10/11/12)</option>
                   </select>
-                ) : (
-                  <input
-                    className="admin-input"
-                    style={{ maxWidth: '280px' }}
-                    required
-                    value={memberInput}
-                    onChange={(e) => setMemberInput(e.target.value)}
-                    placeholder={
-                      memberMode === 'username' ? 'VD: hocsinh.remy2026' : 'VD: 12A1'
-                    }
-                  />
-                )}
-                <button type="submit" className="button button-primary button-small" disabled={busy}>
-                  <UserPlus size={14} aria-hidden="true" /> Thêm vào lớp
-                </button>
-              </form>
+                  {memberMode === 'grade' ? (
+                    <select
+                      className="admin-select"
+                      style={{ maxWidth: '160px' }}
+                      value={memberInput || '12'}
+                      onChange={(e) => setMemberInput(e.target.value)}
+                    >
+                      <option value="10">Khối 10</option>
+                      <option value="11">Khối 11</option>
+                      <option value="12">Khối 12</option>
+                    </select>
+                  ) : (
+                    <input
+                      className="admin-input"
+                      style={{ maxWidth: '240px' }}
+                      required
+                      value={memberInput}
+                      onChange={(e) => setMemberInput(e.target.value)}
+                      placeholder={
+                        memberMode === 'username' ? 'VD: hocsinh.remy2026' : 'VD: 12A1'
+                      }
+                    />
+                  )}
+                  <button type="submit" className="button button-primary button-small" disabled={busy}>
+                    <UserPlus size={14} aria-hidden="true" /> Thêm vào lớp
+                  </button>
+                </form>
+
+                <input
+                  className="admin-input"
+                  style={{ maxWidth: '220px' }}
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="Lọc học sinh trong lớp..."
+                />
+              </div>
 
               <div className="admin-table-wrap">
                 <table className="admin-table">
@@ -1175,7 +1357,7 @@ export function OnlineClassesPanel() {
                         </td>
                       </tr>
                     )}
-                    {membersQuery.data?.items.map((m) => (
+                    {filteredMembers.map((m) => (
                       <tr key={m.id}>
                         <td>
                           <strong>{m.fullName}</strong>
@@ -1203,10 +1385,10 @@ export function OnlineClassesPanel() {
                         </td>
                       </tr>
                     ))}
-                    {!membersQuery.isPending && !membersQuery.data?.items.length && (
+                    {!membersQuery.isPending && !membersQuery.error && !filteredMembers.length && (
                       <tr>
                         <td colSpan={4} className="admin-table-empty">
-                          Chưa có học sinh nào được thêm trực tiếp vào lớp này.
+                          Chưa có học sinh phù hợp trong lớp này.
                         </td>
                       </tr>
                     )}
@@ -1226,7 +1408,7 @@ export function OnlineClassesPanel() {
                   value={assignContestId}
                   onChange={(e) => setAssignContestId(e.target.value)}
                 >
-                  <option value="">-- Chọn kỳ thi để gán cho lớp --</option>
+                  <option value="">-- Chọn kỳ thi chưa gán lớp để gán vào lớp này --</option>
                   {availableContests.map((ct) => (
                     <option key={ct.id} value={ct.id}>
                       [{ct.code}] {ct.title}
@@ -1304,7 +1486,7 @@ export function OnlineClassesPanel() {
             </div>
           )}
 
-          {/* TAB 4: BÀI LÀM & ĐIỂM SỐ */}
+          {/* TAB 4: BÀI LÀM & CHẤM ĐIỂM */}
           {detailTab === 'submissions' && (
             <div>
               {submissionsQuery.data?.stats && (
@@ -1336,7 +1518,7 @@ export function OnlineClassesPanel() {
                       <th>Kỳ thi / Đề thi</th>
                       <th>Trạng thái</th>
                       <th>Điểm số</th>
-                      <th>Thời gian nộp</th>
+                      <th>Thao tác</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1374,37 +1556,58 @@ export function OnlineClassesPanel() {
                           <div className="admin-sub">{sub.examTitle}</div>
                         </td>
                         <td>
-                          <span
-                            className={`admin-tag ${
-                              sub.status === 'SUBMITTED' ? 'admin-tag-success' : 'admin-tag-muted'
-                            }`}
-                          >
-                            {sub.status === 'SUBMITTED'
-                              ? 'Đã nộp'
-                              : sub.status === 'EXPIRED'
-                                ? 'Hết giờ'
-                                : 'Đang làm'}
-                          </span>
+                          <div className="admin-actions-inline">
+                            <span
+                              className={`admin-tag ${
+                                sub.status === 'SUBMITTED' ? 'admin-tag-success' : 'admin-tag-muted'
+                              }`}
+                            >
+                              {sub.status === 'SUBMITTED'
+                                ? 'Đã nộp'
+                                : sub.status === 'EXPIRED'
+                                  ? 'Đã hết giờ'
+                                  : 'Đang làm'}
+                            </span>
+                            {sub.pendingManual && (
+                              <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
+                            )}
+                          </div>
                         </td>
                         <td>
                           <strong>
                             {sub.score !== null ? `${sub.score} / ${sub.maxPoints}` : '—'}
                           </strong>
+                          {sub.submittedAt && (
+                            <div className="admin-sub">
+                              {new Date(sub.submittedAt).toLocaleString('vi-VN')}
+                            </div>
+                          )}
                         </td>
                         <td>
-                          {sub.submittedAt
-                            ? new Date(sub.submittedAt).toLocaleString('vi-VN')
-                            : 'Chưa nộp'}
+                          {sub.status !== 'IN_PROGRESS' && (
+                            <button
+                              type="button"
+                              className={`button button-small ${
+                                sub.pendingManual ? 'button-primary' : 'button-secondary'
+                              }`}
+                              onClick={() => setGradingAttemptId(sub.attemptId)}
+                            >
+                              <FileCheck2 size={14} aria-hidden="true" />{' '}
+                              {sub.pendingManual ? 'Chấm tự luận' : 'Xem / Sửa điểm'}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
-                    {!submissionsQuery.isPending && !submissionsQuery.data?.items.length && (
-                      <tr>
-                        <td colSpan={5} className="admin-table-empty">
-                          Chưa có bài làm nào từ các kỳ thi được gán cho lớp này.
-                        </td>
-                      </tr>
-                    )}
+                    {!submissionsQuery.isPending &&
+                      !submissionsQuery.error &&
+                      !submissionsQuery.data?.items.length && (
+                        <tr>
+                          <td colSpan={5} className="admin-table-empty">
+                            Chưa có bài làm nào từ các kỳ thi được gán cho lớp này.
+                          </td>
+                        </tr>
+                      )}
                   </tbody>
                 </table>
               </div>
@@ -1412,6 +1615,15 @@ export function OnlineClassesPanel() {
           )}
         </section>
       )}
+
+      <EssayGradingModal
+        attemptId={gradingAttemptId}
+        onClose={() => setGradingAttemptId(null)}
+        onGraded={() => {
+          setNotice({ kind: 'success', text: 'Đã lưu điểm chấm tự luận thành công.' });
+          refresh();
+        }}
+      />
     </div>
   );
 }

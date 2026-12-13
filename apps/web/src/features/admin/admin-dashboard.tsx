@@ -11,13 +11,18 @@ import {
   ChevronRight,
   Clock3,
   Database,
+  FileCheck2,
+  FileText,
   FileUp,
+  GraduationCap,
   KeyRound,
   Menu,
   Plus,
   RefreshCw,
   Shuffle,
+  SlidersHorizontal,
   Trash2,
+  Trophy,
   Users,
   X,
 } from 'lucide-react';
@@ -26,6 +31,7 @@ import { api } from '@/lib/api';
 import { OnlineClassesPanel } from './online-classes-panel';
 import { ContestsPanel } from './contests-panel';
 import { ExamSettingsPanel } from './exam-settings-panel';
+import { EssayGradingModal } from './essay-grading-modal';
 import { Failure } from '@/components/common';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -258,6 +264,8 @@ type AdminAttemptRow = {
   status: string;
   startedAt: string;
   autoPoints: number | null;
+  totalPoints?: number | null;
+  pendingManual?: boolean;
   maxPoints: number;
 };
 
@@ -273,6 +281,7 @@ export function AdminDashboard() {
   const isSuperAdmin = Boolean(user.data?.roles?.includes('ADMIN'));
   const isAdmin = isSuperAdmin || Boolean(user.data?.roles?.includes('TEACHER'));
   const [accessUserIdsDraft, setAccessUserIdsDraft] = useState<string[]>([]);
+  const [gradingAttemptId, setGradingAttemptId] = useState<string | null>(null);
 
   const [bankType, setBankType] = useState<ContinuousType>('VSAT');
   const [genType, setGenType] = useState<ContinuousType>('VSAT');
@@ -1001,22 +1010,33 @@ export function AdminDashboard() {
       items: [{ id: 'overview', label: 'Tổng quan', icon: BarChart3 }],
     },
     {
-      label: 'KHO ĐỀ & CÂU HỎI',
+      label: 'GIẢNG DẠY & THI CỬ',
       items: [
-        { id: 'exams', label: 'Quản lý đề thi', icon: BookOpen },
+        { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
+        { id: 'online-classes', label: 'Lớp học trực tuyến', icon: GraduationCap },
+      ],
+    },
+    {
+      label: 'KHO ĐỀ & NGÂN HÀNG',
+      items: [
+        { id: 'exams', label: 'Quản lý đề thi', icon: FileText },
         { id: 'import', label: 'Nhập đề thi', icon: FileUp },
         { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
         { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
       ],
     },
     {
-      label: 'HỌC SINH & PHÂN QUYỀN',
+      label: 'HỆ THỐNG & PHÂN QUYỀN',
       items: [
         { id: 'users', label: 'Tài khoản & Phân quyền', icon: Users },
-        { id: 'contests', label: 'Quản lý kỳ thi', icon: BookOpen },
-        { id: 'online-classes', label: 'Lớp học trực tuyến', icon: BookOpen },
         ...(isSuperAdmin
-          ? [{ id: 'exam-settings' as const, label: 'Hiển thị loại kỳ thi', icon: BookOpen }]
+          ? [
+              {
+                id: 'exam-settings' as const,
+                label: 'Hiển thị loại kỳ thi',
+                icon: SlidersHorizontal,
+              },
+            ]
           : []),
       ],
     },
@@ -1034,7 +1054,11 @@ export function AdminDashboard() {
       >
         <div className="admin-sidebar-top">
           {(!sidebarCollapsed || mobileDrawerOpen) && (
-            <span className="admin-sidebar-brand">Quản trị Thi trực tuyến</span>
+            <div>
+              <span className="admin-sidebar-brand">
+                {isSuperAdmin ? 'Quản trị hệ thống' : 'Không gian Giáo viên'}
+              </span>
+            </div>
           )}
           <button
             type="button"
@@ -1114,9 +1138,6 @@ export function AdminDashboard() {
             >
               <RefreshCw size={15} /> Đồng bộ câu hỏi
             </button>
-            <Link className="button button-secondary button-small" href="/exams">
-              <BookOpen size={15} /> Kho đề
-            </Link>
           </div>
         </header>
 
@@ -1186,6 +1207,40 @@ export function AdminDashboard() {
                   <div className="admin-stat-icon admin-icon-amber">
                     <Clock3 size={20} />
                   </div>
+                </div>
+              </section>
+
+              <section className="admin-panel" aria-label="Thao tác nhanh">
+                <h2>Thao tác nhanh</h2>
+                <div className="admin-actions-inline">
+                  <button
+                    type="button"
+                    className="button button-primary button-small"
+                    onClick={() => setTab('contests')}
+                  >
+                    <Trophy size={15} /> Quản lý & Tạo kỳ thi
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => setTab('online-classes')}
+                  >
+                    <GraduationCap size={15} /> Lớp học trực tuyến
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => setTab('import')}
+                  >
+                    <FileUp size={15} /> Nhập đề thi mới
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => setTab('users')}
+                  >
+                    <Users size={15} /> Tài khoản & Phân quyền
+                  </button>
                 </div>
               </section>
 
@@ -1465,30 +1520,54 @@ export function AdminDashboard() {
                     <th>Đề thi</th>
                     <th>Chế độ</th>
                     <th>Trạng thái</th>
-                    <th>Điểm tự động</th>
+                    <th>Điểm số</th>
                     <th>Bắt đầu</th>
+                    <th>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(attemptsQuery.data?.items ?? []).map((a) => (
-                    <tr key={a.id}>
-                      <td>
-                        {a.fullName}
-                        <span className="admin-subtext">{a.username}</span>
-                      </td>
-                      <td>{a.examTitle}</td>
-                      <td>{MODE_LABELS[a.mode] ?? a.mode}</td>
-                      <td>
-                        <span className="admin-tag">
-                          {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
-                        </span>
-                      </td>
-                      <td>
-                        {a.autoPoints !== null ? `${a.autoPoints} / ${a.maxPoints}` : '—'}
-                      </td>
-                      <td>{new Date(a.startedAt).toLocaleString('vi-VN')}</td>
-                    </tr>
-                  ))}
+                  {(attemptsQuery.data?.items ?? []).map((a) => {
+                    const shownScore =
+                      a.totalPoints !== undefined && a.totalPoints !== null
+                        ? a.totalPoints
+                        : a.autoPoints;
+                    return (
+                      <tr key={a.id}>
+                        <td>
+                          {a.fullName}
+                          <span className="admin-subtext">{a.username}</span>
+                        </td>
+                        <td>{a.examTitle}</td>
+                        <td>{MODE_LABELS[a.mode] ?? a.mode}</td>
+                        <td>
+                          <div className="admin-actions-inline">
+                            <span className="admin-tag">
+                              {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                            </span>
+                            {a.pendingManual && (
+                              <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
+                            )}
+                          </div>
+                        </td>
+                        <td>{shownScore !== null ? `${shownScore} / ${a.maxPoints}` : '—'}</td>
+                        <td>{new Date(a.startedAt).toLocaleString('vi-VN')}</td>
+                        <td>
+                          {a.status !== 'IN_PROGRESS' && (
+                            <button
+                              type="button"
+                              className={`button button-small ${
+                                a.pendingManual ? 'button-primary' : 'button-secondary'
+                              }`}
+                              onClick={() => setGradingAttemptId(a.id)}
+                            >
+                              <FileCheck2 size={14} />{' '}
+                              {a.pendingManual ? 'Chấm tự luận' : 'Xem / Sửa điểm'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2390,8 +2469,8 @@ export function AdminDashboard() {
                       }
                     >
                       <option value="STUDENT">Học sinh</option>
-                      <option value="TEACHER">Giáo viên</option>
-                      <option value="ADMIN">Quản trị viên</option>
+                      {isSuperAdmin && <option value="TEACHER">Giáo viên</option>}
+                      {isSuperAdmin && <option value="ADMIN">Quản trị viên</option>}
                     </select>
                   </div>
                 </div>
@@ -2494,25 +2573,29 @@ export function AdminDashboard() {
                                 {u.examAccess ? 'Thu hồi quyền' : 'Cấp quyền'}
                               </button>
                             )}
-                            <button
-                              type="button"
-                              className="button button-secondary button-small"
-                              disabled={busy || u.id === user.data?.id}
-                              onClick={() => void handleToggleUserActive(u)}
-                            >
-                              {u.active ? 'Khóa' : 'Mở khóa'}
-                            </button>
-                            <button
-                              type="button"
-                              className="button button-secondary button-small"
-                              disabled={busy}
-                              onClick={() => {
-                                setResetUserId(resetUserId === u.id ? null : u.id);
-                                setResetPasswordVal('');
-                              }}
-                            >
-                              <KeyRound size={14} /> Đổi mật khẩu
-                            </button>
+                            {(!isStaff || isSuperAdmin) && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  disabled={busy || u.id === user.data?.id}
+                                  onClick={() => void handleToggleUserActive(u)}
+                                >
+                                  {u.active ? 'Khóa' : 'Mở khóa'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setResetUserId(resetUserId === u.id ? null : u.id);
+                                    setResetPasswordVal('');
+                                  }}
+                                >
+                                  <KeyRound size={14} /> Đổi mật khẩu
+                                </button>
+                              </>
+                            )}
                           </div>
                           {resetUserId === u.id && (
                             <div className="admin-reset-row">
@@ -2567,6 +2650,14 @@ export function AdminDashboard() {
         </>
       )}
       </div>
+      <EssayGradingModal
+        attemptId={gradingAttemptId}
+        onClose={() => setGradingAttemptId(null)}
+        onGraded={() => {
+          showMsg('success', 'Đã lưu điểm chấm tự luận thành công.');
+          refreshAll();
+        }}
+      />
     </div>
   );
 }
