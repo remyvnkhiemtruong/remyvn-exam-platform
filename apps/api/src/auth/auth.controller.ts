@@ -33,4 +33,16 @@ export class AuthController {
   ) {
     return this.auth.refresh(req, res);
   }
+  @Post('change-password')
+  @UseGuards(AuthGuard)
+  changePassword(@Req() req: AuthRequest, @Body() body: unknown) {
+    const input = z
+      .object({
+        currentPassword: z.string().min(1).max(200),
+        newPassword: z.string().min(8, 'Mật khẩu mới phải có ít nhất 8 ký tự.').max(128),
+      })
+      .strict()
+      .parse(body);
+    return this.auth.changePassword(req.user.id, input.currentPassword, input.newPassword);
+  }
 }

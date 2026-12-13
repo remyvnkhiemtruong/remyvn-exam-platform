@@ -12,6 +12,7 @@ model User {
   passwordHash String
   roles String[] @default(["STUDENT"])
   active Boolean @default(true)
+  mustChangePassword Boolean @default(true)
   grade Int?
   className String?
   examAccess Boolean @default(false)

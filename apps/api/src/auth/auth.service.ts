@@ -1,5 +1,11 @@
 import { timingSafeEqual } from 'node:crypto';
-import { Inject, Injectable, UnauthorizedException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  UnauthorizedException,
+  ForbiddenException,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { DbService } from '../common/db.service.ts';
 import { digest, hashPassword, token, verifyPassword } from '../common/security.ts';
@@ -11,6 +17,7 @@ export function publicUser(u: {
   fullName: string;
   roles: string[];
   examAccess?: boolean;
+  mustChangePassword?: boolean;
   grade?: number | null;
   className?: string | null;
 }): User {
@@ -20,6 +27,7 @@ export function publicUser(u: {
     fullName: u.fullName,
     roles: u.roles,
     examAccess: u.examAccess ?? false,
+    mustChangePassword: u.mustChangePassword ?? false,
     grade: u.grade ?? null,
     className: u.className ?? null,
   };
@@ -28,6 +36,31 @@ export function publicUser(u: {
 export class AuthService {
   private dummyHash: Promise<string> = hashPassword(token());
   constructor(@Inject(DbService) private db: DbService) {}
+  async changePassword(userId: string, currentPassword: string, newPassword: string) {
+    if (currentPassword === newPassword) {
+      throw new BadRequestException('Mật khẩu mới phải khác mật khẩu hiện tại.');
+    }
+    const user = await this.db.user.findUnique({ where: { id: userId } });
+    if (!user || !user.active) {
+      throw new UnauthorizedException('Tài khoản không hợp lệ.');
+    }
+    const valid = await verifyPassword(currentPassword, user.passwordHash);
+    if (!valid) {
+      throw new BadRequestException('Mật khẩu hiện tại không chính xác.');
+    }
+    const nextHash = await hashPassword(newPassword);
+    const updated = await this.db.$transaction(async (tx) => {
+      const row = await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash: nextHash, mustChangePassword: false },
+      });
+      await tx.auditLog.create({
+        data: { userId, event: 'PASSWORD_CHANGED', resourceId: userId },
+      });
+      return row;
+    });
+    return { user: publicUser(updated) };
+  }
   async login(username: string, password: string, res: Response) {
     const user = await this.db.user.findUnique({ where: { username } });
     const valid = await verifyPassword(password, user?.passwordHash ?? (await this.dummyHash));

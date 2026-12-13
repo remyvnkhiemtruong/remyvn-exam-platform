@@ -131,6 +131,7 @@ export interface User {
   fullName: string;
   roles: string[];
   examAccess?: boolean;
+  mustChangePassword?: boolean;
   grade?: number | null;
   className?: string | null;
 }

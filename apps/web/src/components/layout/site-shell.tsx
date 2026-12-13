@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { site } from '@/lib/site';
+import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
 const navigation = [['/contests', 'Kỳ thi']];
 export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
@@ -207,6 +208,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
       <main id="main" tabIndex={-1}>
         {children}
       </main>
+      {user.data && <FirstLoginPasswordModal user={user.data} />}
       <footer className="site-footer">
         <div className="container footer-top">
           <div>
