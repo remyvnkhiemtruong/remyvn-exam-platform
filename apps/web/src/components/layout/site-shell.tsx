@@ -59,10 +59,19 @@ export function SiteShell({ children }: { children: ReactNode }) {
     try {
       await api('/auth/logout', { method: 'POST', body: '{}' });
       client.setQueryData(['me'], null);
-      location.assign('/');
+      location.assign('/login');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể đăng xuất.');
     }
+  }
+  if (pathname === '/login') {
+    return (
+      <div className="portal-shell">
+        <main id="main" tabIndex={-1}>
+          {children}
+        </main>
+      </div>
+    );
   }
   return (
     <div className="portal-shell">
