@@ -9,9 +9,6 @@ import { api } from '@/lib/api';
 import { site } from '@/lib/site';
 const navigation = [
   ['/#exam-types', 'Kỳ thi'],
-  ['/exams', 'Kho đề thi'],
-  ['/online-class', 'Học online'],
-  ['/schedule', 'Lịch thi'],
 ];
 export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
@@ -22,6 +19,16 @@ export function SiteShell({ children }: { children: ReactNode }) {
     queryFn: () => api<Array<{ code: string; slug: string; name: string }>>('/exam-types'),
     staleTime: 30000,
   });
+  const isStaff = Boolean(
+    user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
+  );
+  const onlineAccessQuery = useQuery({
+    queryKey: ['nav-online-access', user.data?.id],
+    queryFn: () => api<{ permitted: boolean; items: unknown[] }>('/online-classes'),
+    enabled: Boolean(user.data) && !isStaff,
+    staleTime: 60000,
+  });
+  const showOnlineTab = Boolean(onlineAccessQuery.data?.permitted);
   const activeExamMenu =
     activeExamsQuery.data?.map((e) => [e.slug, e.name] as const) ??
     ([
@@ -144,13 +151,13 @@ export function SiteShell({ children }: { children: ReactNode }) {
                     </Link>
                   ),
                 )}
-                {user.data && (
+                {user.data && showOnlineTab && (
                   <Link
-                    href="/student"
+                    href="/online-class"
                     onClick={() => setMenu(false)}
-                    aria-current={pathname.startsWith('/student') ? 'page' : undefined}
+                    aria-current={pathname.startsWith('/online-class') ? 'page' : undefined}
                   >
-                    Bài làm của tôi
+                    Học online
                   </Link>
                 )}
               </>
