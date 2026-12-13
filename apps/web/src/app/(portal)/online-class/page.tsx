@@ -4,7 +4,6 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import {
-  BookOpen,
   Calendar,
   Clock3,
   ExternalLink,
@@ -62,24 +61,6 @@ type OnlineClassResponse = {
   items: StudentOnlineClass[];
 };
 
-function toYoutubeEmbed(url: string): string | null {
-  try {
-    const u = new URL(url);
-    if (u.hostname.includes('youtu.be')) {
-      const id = u.pathname.replace('/', '').trim();
-      return id ? `https://www.youtube.com/embed/${id}` : null;
-    }
-    if (u.hostname.includes('youtube.com')) {
-      const id = u.searchParams.get('v');
-      if (id) return `https://www.youtube.com/embed/${id}`;
-      if (u.pathname.startsWith('/embed/')) return url;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 export default function OnlineClassPage() {
   const user = useUser();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -95,7 +76,6 @@ export default function OnlineClassPage() {
   const items = classes.data?.items ?? [];
   const selectedClass = items.find((c) => c.id === selectedId) ?? items[0] ?? null;
 
-  // Fallback to class-level session if no child sessions exist yet
   const scheduleItems: StudentSession[] = selectedClass
     ? selectedClass.sessions.length > 0
       ? selectedClass.sessions
@@ -160,58 +140,73 @@ export default function OnlineClassPage() {
           description="Khi giáo viên mở lớp học mới cho bạn, lớp học sẽ tự động hiển thị tại đây."
         />
       ) : (
-        <div style={{ display: 'grid', gap: '24px' }}>
-          {/* Danh sách lớp học */}
-          <div className="online-class-grid">
-            {items.map((cls) => {
-              const isSelected = selectedClass?.id === cls.id;
-              return (
-                <article
-                  key={cls.id}
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={isSelected}
-                  className="online-class-card"
-                  style={{
-                    cursor: 'pointer',
-                    borderColor: isSelected ? 'var(--accent, #1e3a5f)' : undefined,
-                    boxShadow: isSelected ? '0 0 0 2px rgba(30, 58, 95, 0.15)' : undefined,
-                  }}
-                  onClick={() => setSelectedId(cls.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedId(cls.id);
-                    }
-                  }}
-                >
-                  <div className="online-class-top">
-                    <span className="eyebrow">
-                      {cls.subjectName} · {cls.teacherName}
-                    </span>
-                    <span className="status-badge">
-                      <BookOpen size={12} aria-hidden="true" /> Lớp học
-                    </span>
-                  </div>
-                  <h3>{cls.title}</h3>
-                  {cls.description && <p className="online-class-desc">{cls.description}</p>}
-                  <div className="exam-meta" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
-                    <span>
-                      <Calendar size={14} aria-hidden="true" />{' '}
-                      {cls.sessions.length || 1} buổi học
-                    </span>
-                    <span>
-                      <Trophy size={14} aria-hidden="true" /> {cls.contests.length} kỳ thi
-                    </span>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+        <div style={{ display: 'grid', gap: '28px' }}>
+          {/* Danh sách lớp học (dạng bảng ngang chuẩn) */}
+          <section>
+            <h2 style={{ marginBottom: '12px', fontSize: '1.15rem' }}>
+              Danh sách lớp của bạn ({items.length})
+            </h2>
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Lớp học</th>
+                    <th>Môn & Giảng viên</th>
+                    <th>Nội dung</th>
+                    <th style={{ textAlign: 'right' }}>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((cls) => {
+                    const isSelected = selectedClass?.id === cls.id;
+                    return (
+                      <tr
+                        key={cls.id}
+                        style={
+                          isSelected
+                            ? { background: 'var(--surface-subtle, #f1f5f9)' }
+                            : undefined
+                        }
+                      >
+                        <td>
+                          <strong>{cls.title}</strong>
+                          {cls.description && <div className="admin-sub">{cls.description}</div>}
+                        </td>
+                        <td>
+                          <div>{cls.subjectName}</div>
+                          <div className="admin-sub">{cls.teacherName}</div>
+                        </td>
+                        <td>
+                          <div className="admin-actions-inline">
+                            <span className="status-badge">
+                              <Calendar size={12} aria-hidden="true" />{' '}
+                              {cls.sessions.length || 1} buổi học
+                            </span>
+                            <span className="status-badge">
+                              <Trophy size={12} aria-hidden="true" /> {cls.contests.length} kỳ thi
+                            </span>
+                          </div>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className={`button button-small ${isSelected ? 'button-primary' : 'button-secondary'}`}
+                            onClick={() => setSelectedId(cls.id)}
+                          >
+                            {isSelected ? 'Đang xem' : 'Mở lớp'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           {/* Chi tiết lớp học đang chọn */}
           {selectedClass && (
-            <section className="admin-card" style={{ padding: '24px' }}>
+            <section>
               <div
                 style={{
                   display: 'flex',
@@ -219,14 +214,14 @@ export default function OnlineClassPage() {
                   alignItems: 'center',
                   flexWrap: 'wrap',
                   gap: '12px',
-                  marginBottom: '20px',
+                  marginBottom: '14px',
                 }}
               >
                 <div>
                   <span className="eyebrow">
                     {selectedClass.subjectName} · {selectedClass.teacherName}
                   </span>
-                  <h2 style={{ margin: '4px 0 0' }}>{selectedClass.title}</h2>
+                  <h2 style={{ margin: '4px 0 0', fontSize: '1.25rem' }}>{selectedClass.title}</h2>
                 </div>
                 <div role="tablist" style={{ display: 'flex', gap: '8px' }}>
                   <button
@@ -252,99 +247,89 @@ export default function OnlineClassPage() {
               </div>
 
               {activeTab === 'schedule' ? (
-                <div className="online-class-grid">
-                  {scheduleItems.map((item) => {
-                    const embedUrl = item.youtubeUrl ? toYoutubeEmbed(item.youtubeUrl) : null;
-                    return (
-                      <article key={item.id} className="online-class-card">
-                        <div className="online-class-top">
-                          <span className="eyebrow">Buổi học</span>
-                          <span
-                            className={`status-badge ${
-                              item.status === 'LIVE'
-                                ? 'status-badge-progress'
-                                : item.status === 'ENDED'
-                                  ? 'status-badge-done'
-                                  : ''
-                            }`}
-                          >
-                            {item.status === 'LIVE'
-                              ? 'Đang diễn ra'
-                              : item.status === 'ENDED'
-                                ? 'Đã kết thúc'
-                                : 'Sắp diễn ra'}
-                          </span>
-                        </div>
-                        <h3>{item.title}</h3>
-                        {item.description && <p className="online-class-desc">{item.description}</p>}
-                        <p className="exam-meta">
-                          <Clock3 size={14} aria-hidden="true" />{' '}
-                          {new Date(item.startsAt).toLocaleString('vi-VN')} –{' '}
-                          {new Date(item.endsAt).toLocaleTimeString('vi-VN', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </p>
-
-                        {item.status === 'LIVE' &&
-                          (item.meetUrl ? (
-                            <div className="online-class-actions">
-                              <a
-                                href={item.meetUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="button button-primary"
-                              >
-                                <Video size={17} aria-hidden="true" /> Vào lớp Google Meet{' '}
-                                <ExternalLink size={15} aria-hidden="true" />
-                              </a>
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Buổi học</th>
+                        <th>Thời gian</th>
+                        <th>Trạng thái</th>
+                        <th style={{ textAlign: 'right' }}>Vào lớp / Xem lại</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {scheduleItems.map((item) => (
+                        <tr key={item.id}>
+                          <td>
+                            <strong>{item.title}</strong>
+                            {item.description && (
+                              <div className="admin-sub">{item.description}</div>
+                            )}
+                          </td>
+                          <td>
+                            <div>
+                              <Clock3 size={13} aria-hidden="true" />{' '}
+                              {new Date(item.startsAt).toLocaleString('vi-VN')}
                             </div>
-                          ) : (
-                            <p className="detail-mode-note">
-                              Buổi học đang diễn ra. Đang chờ giáo viên cập nhật link Google Meet.
-                            </p>
-                          ))}
-
-                        {item.status === 'UPCOMING' && (
-                          <p className="detail-mode-note">
-                            Link Google Meet sẽ tự động hiển thị trước giờ học 10 phút.
-                          </p>
-                        )}
-
-                        {item.status === 'ENDED' && (
-                          <div className="online-class-replay">
-                            {item.youtubeUrl ? (
-                              <>
-                                {embedUrl && (
-                                  <div className="online-class-video">
-                                    <iframe
-                                      src={embedUrl}
-                                      title={item.title}
-                                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                      allowFullScreen
-                                    />
-                                  </div>
-                                )}
+                            <div className="admin-sub">
+                              đến{' '}
+                              {new Date(item.endsAt).toLocaleTimeString('vi-VN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </td>
+                          <td>
+                            <span
+                              className={`status-badge ${
+                                item.status === 'LIVE'
+                                  ? 'status-badge-progress'
+                                  : item.status === 'ENDED'
+                                    ? 'status-badge-done'
+                                    : ''
+                              }`}
+                            >
+                              {item.status === 'LIVE'
+                                ? 'Đang diễn ra'
+                                : item.status === 'ENDED'
+                                  ? 'Đã kết thúc'
+                                  : 'Sắp diễn ra'}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {item.status === 'LIVE' ? (
+                              item.meetUrl ? (
                                 <a
-                                  href={item.youtubeUrl}
+                                  href={item.meetUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="button button-secondary button-small"
+                                  className="button button-primary button-small"
                                 >
-                                  <PlayCircle size={16} aria-hidden="true" /> Mở trên YouTube
+                                  <Video size={14} aria-hidden="true" /> Vào Google Meet{' '}
+                                  <ExternalLink size={13} aria-hidden="true" />
                                 </a>
-                              </>
+                              ) : (
+                                <span className="admin-sub">Chờ link Google Meet</span>
+                              )
+                            ) : item.status === 'UPCOMING' ? (
+                              <span className="admin-sub">Mở trước giờ học 10 phút</span>
+                            ) : item.youtubeUrl ? (
+                              <a
+                                href={item.youtubeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="button button-secondary button-small"
+                              >
+                                <PlayCircle size={14} aria-hidden="true" /> Xem lại YouTube
+                              </a>
                             ) : (
-                              <p className="detail-mode-note">
-                                Buổi học đã kết thúc. Đang chờ giáo viên cập nhật link YouTube xem
-                                lại.
-                              </p>
+                              <span className="admin-sub">Chưa có video xem lại</span>
                             )}
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               ) : !selectedClass.contests.length ? (
                 <Empty
@@ -353,55 +338,67 @@ export default function OnlineClassPage() {
                   description="Khi giáo viên gán kỳ thi cho lớp học, danh sách kỳ thi sẽ hiển thị tại đây."
                 />
               ) : (
-                <div className="online-class-grid">
-                  {selectedClass.contests.map((ct) => (
-                    <article key={ct.id} className="online-class-card">
-                      <div className="online-class-top">
-                        <span className="eyebrow">Mã kỳ thi: {ct.code}</span>
-                        <span
-                          className={`status-badge ${
-                            ct.status === 'RUNNING'
-                              ? 'status-badge-progress'
-                              : ct.status === 'ENDED'
-                                ? 'status-badge-done'
-                                : ''
-                          }`}
-                        >
-                          {ct.status === 'RUNNING'
-                            ? 'Đang diễn ra'
-                            : ct.status === 'ENDED'
-                              ? 'Đã kết thúc'
-                              : 'Sắp diễn ra'}
-                        </span>
-                      </div>
-                      <h3>{ct.title}</h3>
-                      {ct.description && <p className="online-class-desc">{ct.description}</p>}
-                      <p className="exam-meta">
-                        <Clock3 size={14} aria-hidden="true" />{' '}
-                        {new Date(ct.startsAt).toLocaleString('vi-VN')} –{' '}
-                        {new Date(ct.endsAt).toLocaleString('vi-VN')}
-                        {ct.timeLimitMinutes ? ` · ${ct.timeLimitMinutes} phút` : ''}
-                      </p>
-                      <div className="online-class-actions">
-                        {ct.status === 'RUNNING' && ct.examId ? (
-                          <Link
-                            href={`/exams/${ct.examId}`}
-                            className="button button-primary button-small"
-                          >
-                            <Trophy size={15} aria-hidden="true" /> Vào phòng thi
-                          </Link>
-                        ) : ct.status === 'UPCOMING' ? (
-                          <span className="detail-mode-note">
-                            Nút Vào phòng thi sẽ mở khi đến giờ bắt đầu.
-                          </span>
-                        ) : (
-                          <Link href="/contests" className="button button-secondary button-small">
-                            <Trophy size={15} aria-hidden="true" /> Xem kết quả / BXH
-                          </Link>
-                        )}
-                      </div>
-                    </article>
-                  ))}
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Kỳ thi</th>
+                        <th>Khung giờ</th>
+                        <th>Trạng thái</th>
+                        <th style={{ textAlign: 'right' }}>Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {selectedClass.contests.map((ct) => (
+                        <tr key={ct.id}>
+                          <td>
+                            <strong>{ct.title}</strong>
+                            <div className="admin-sub">Mã: {ct.code}</div>
+                          </td>
+                          <td>
+                            <div>{new Date(ct.startsAt).toLocaleString('vi-VN')}</div>
+                            <div className="admin-sub">
+                              đến {new Date(ct.endsAt).toLocaleString('vi-VN')}
+                              {ct.timeLimitMinutes ? ` · ${ct.timeLimitMinutes} phút` : ''}
+                            </div>
+                          </td>
+                          <td>
+                            <span
+                              className={`status-badge ${
+                                ct.status === 'RUNNING'
+                                  ? 'status-badge-progress'
+                                  : ct.status === 'ENDED'
+                                    ? 'status-badge-done'
+                                    : ''
+                              }`}
+                            >
+                              {ct.status === 'RUNNING'
+                                ? 'Đang diễn ra'
+                                : ct.status === 'ENDED'
+                                  ? 'Đã kết thúc'
+                                  : 'Sắp diễn ra'}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {ct.status === 'RUNNING' && ct.examId ? (
+                              <Link
+                                href={`/exams/${ct.examId}`}
+                                className="button button-primary button-small"
+                              >
+                                <Trophy size={14} aria-hidden="true" /> Vào phòng thi
+                              </Link>
+                            ) : ct.status === 'UPCOMING' ? (
+                              <span className="admin-sub">Chờ đến giờ mở</span>
+                            ) : (
+                              <Link href="/contests" className="button button-secondary button-small">
+                                <Trophy size={14} aria-hidden="true" /> Xem kết quả / BXH
+                              </Link>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </section>
