@@ -32,7 +32,7 @@ services:
       NODE_ENV: production
       DATABASE_URL: postgresql://exam_app:${APP_DB_PASSWORD:?}@db:5432/exam?schema=public&connection_limit=5
       REDIS_URL: redis://redis:6379
-      WEB_ORIGIN: https://${PUBLIC_IP:?}:8443
+      WEB_ORIGIN: https://thi.tmkhiem.id.vn,https://${PUBLIC_IP:?}:8443
     ports: ['127.0.0.1:4100:4000']
     depends_on:
       db: { condition: service_healthy }

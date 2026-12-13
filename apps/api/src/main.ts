@@ -21,16 +21,22 @@ export async function createApp() {
     helmet({ contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false }),
   );
   app.use(cookieParser());
-  const origin = process.env.WEB_ORIGIN ?? 'http://localhost:3000';
+  const allowedOrigins = (process.env.WEB_ORIGIN ?? 'http://localhost:3000')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   app.enableCors({
-    origin,
+    origin: allowedOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
   });
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers.origin !== origin)
+    if (
+      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      (!req.headers.origin || !allowedOrigins.includes(req.headers.origin))
+    )
       return res.status(403).json({ error: { message: 'Nguồn yêu cầu không được cho phép.' } });
     next();
   });

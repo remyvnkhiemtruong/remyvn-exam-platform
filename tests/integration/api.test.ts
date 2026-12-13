@@ -297,7 +297,7 @@ describe('real PostgreSQL API', () => {
         .post('/api/v1/exams/hsa-practice-2026-01/attempts')
         .set('Origin', origin)
         .set('X-CSRF-Token', csrf)
-        .send({ mode: 'PRACTICE', idempotencyKey: randomUUID() })
+        .send({ mode: 'SIMULATION', idempotencyKey: randomUUID() })
         .expect(201);
       const id = started.body.id;
       let current = (await agent.get(`/api/v1/attempts/${id}`)).body;

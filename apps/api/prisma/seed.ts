@@ -79,8 +79,13 @@ async function seed() {
         fullName: fullName!,
         passwordHash: await hashPassword(pw!),
         roles: ['STUDENT'],
+        examAccess: true,
+        mustChangePassword: false,
       },
-      update: {},
+      update: {
+        examAccess: true,
+        mustChangePassword: false,
+      },
     });
   console.log(
     'Seed complete: six exam types, eight subjects, eight introductory papers, two development users. Existing paper snapshots are unchanged.',

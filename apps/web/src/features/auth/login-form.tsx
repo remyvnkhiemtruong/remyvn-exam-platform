@@ -5,7 +5,6 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { LockKeyhole, Eye, EyeOff } from 'lucide-react';
-import Link from 'next/link';
 import { api, setCsrfToken } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import type { User } from '@/lib/types';

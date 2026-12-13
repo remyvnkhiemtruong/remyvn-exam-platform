@@ -126,9 +126,11 @@ export class AdminController {
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
   ) {
+    const parsedGrade =
+      grade !== undefined && /^\d+$/.test(grade.trim()) ? Number(grade.trim()) : undefined;
     return this.admin.listUsers({
       q,
-      grade: grade ? Number(grade) : undefined,
+      grade: parsedGrade,
       className,
       examAccess,
       role,
