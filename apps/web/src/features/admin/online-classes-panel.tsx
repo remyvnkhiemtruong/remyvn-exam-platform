@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Video,
@@ -22,6 +22,10 @@ import {
   UserPlus,
   Clock3,
   FileCheck2,
+  Link2,
+  Unlink,
+  RefreshCw,
+  HardDrive,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useUser } from '@/components/providers';
@@ -35,7 +39,17 @@ type AdminClassSession = {
   endsAt: string;
   meetUrl: string;
   youtubeUrl: string | null;
+  googleEventId?: string | null;
+  googleDriveFileId?: string | null;
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
+};
+
+type GoogleIntegrationStatus = {
+  configured: boolean;
+  connected: boolean;
+  email: string | null;
+  redirectUri: string;
+  updatedAt: string | null;
 };
 
 type AdminClassContest = {
@@ -74,6 +88,7 @@ type ClassMember = {
   userId: string;
   username: string;
   fullName: string;
+  email?: string;
   grade: number | null;
   className: string;
   examAccess: boolean;
@@ -130,9 +145,11 @@ export function OnlineClassesPanel() {
   );
   const [gradingAttemptId, setGradingAttemptId] = useState<string | null>(null);
 
-  // Inline YouTube editor for sessions
+  // Inline YouTube editor & Drive recording sync drawer for sessions
   const [youtubeEditId, setYoutubeEditId] = useState<string | null>(null);
   const [youtubeDraft, setYoutubeDraft] = useState('');
+  const [driveSyncId, setDriveSyncId] = useState<string | null>(null);
+  const [driveLinkDraft, setDriveLinkDraft] = useState('');
 
   // Create / Edit Class form state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -154,6 +171,7 @@ export function OnlineClassesPanel() {
   const [sessionEndsAt, setSessionEndsAt] = useState('');
   const [sessionMeetUrl, setSessionMeetUrl] = useState('');
   const [sessionDesc, setSessionDesc] = useState('');
+  const [autoCreateGoogleMeet, setAutoCreateGoogleMeet] = useState(true);
 
   // Add Member form & filter state
   const [memberMode, setMemberMode] = useState<'username' | 'className' | 'grade'>('username');
@@ -162,6 +180,44 @@ export function OnlineClassesPanel() {
 
   // Assign Contest state
   const [assignContestId, setAssignContestId] = useState('');
+
+  const googleQuery = useQuery({
+    queryKey: ['admin-google-status'],
+    queryFn: () => api<GoogleIntegrationStatus>('/admin/google/status'),
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    const status = sp.get('google');
+    if (!status) return;
+    if (status === 'connected') {
+      setNotice({
+        kind: 'success',
+        text: 'Đã kết nối tài khoản Google thành công. Bạn có thể tạo phòng Meet, gửi lời mời email và đồng bộ video ghi hình từ Drive.',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['admin-google-status'] });
+    } else if (status === 'cancelled') {
+      setNotice({ kind: 'error', text: 'Bạn đã hủy quá trình kết nối tài khoản Google.' });
+    } else if (status === 'no_refresh_token') {
+      setNotice({
+        kind: 'error',
+        text: 'Google không trả về refresh token. Vui lòng thử kết nối lại và cấp đủ quyền Calendar + Drive.',
+      });
+    } else {
+      setNotice({
+        kind: 'error',
+        text: 'Kết nối tài khoản Google thất bại. Vui lòng kiểm tra cấu hình OAuth trên máy chủ.',
+      });
+    }
+    sp.delete('google');
+    const clean = sp.toString();
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${clean ? `?${clean}` : ''}`,
+    );
+  }, [queryClient]);
 
   const listQuery = useQuery({
     queryKey: ['admin-online-classes'],
@@ -318,7 +374,7 @@ export function OnlineClassesPanel() {
         description: description.trim(),
         startsAt: new Date(startsAt).toISOString(),
         endsAt: new Date(endsAt).toISOString(),
-        meetUrl: meetUrl.trim(),
+        meetUrl: (meetUrl.trim() || 'https://meet.google.com/new').trim(),
         accessMode,
         allowedGrades: grades,
         allowedClasses: classes,
@@ -378,11 +434,40 @@ export function OnlineClassesPanel() {
         });
         setNotice({ kind: 'success', text: `Đã cập nhật buổi học "${body.title}".` });
       } else {
-        await api(`/admin/online-classes/${cls.id}/sessions`, {
+        const created = await api<{ id: string }>(`/admin/online-classes/${cls.id}/sessions`, {
           method: 'POST',
           body: JSON.stringify(body),
         });
-        setNotice({ kind: 'success', text: `Đã thêm buổi học "${body.title}" vào lớp.` });
+        if (
+          created?.id &&
+          googleQuery.data?.connected &&
+          autoCreateGoogleMeet &&
+          !sessionMeetUrl.trim()
+        ) {
+          try {
+            const g = await api<{
+              invitedCount: number;
+              missingEmailCount: number;
+            }>(`/admin/online-classes/${cls.id}/sessions/${created.id}/google-meet`, {
+              method: 'POST',
+            });
+            const warn =
+              g.missingEmailCount > 0
+                ? ` (${g.missingEmailCount} học sinh chưa có email).`
+                : '.';
+            setNotice({
+              kind: 'success',
+              text: `Đã thêm buổi học "${body.title}", tự tạo Google Meet và mời ${g.invitedCount} email học sinh${warn}`,
+            });
+          } catch (gErr) {
+            setNotice({
+              kind: 'error',
+              text: `Đã thêm buổi học "${body.title}", nhưng tạo Google Meet tự động thất bại: ${gErr instanceof Error ? gErr.message : 'Lỗi Google API.'} Bạn có thể bấm "Tạo Meet + Mời email" để thử lại.`,
+            });
+          }
+        } else {
+          setNotice({ kind: 'success', text: `Đã thêm buổi học "${body.title}" vào lớp.` });
+        }
       }
       resetSessionForm();
       refresh();
@@ -594,6 +679,111 @@ export function OnlineClassesPanel() {
     }
   }
 
+  async function handleConnectGoogle() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api<{ url: string }>('/admin/google/auth-url');
+      window.location.assign(res.url);
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Không khởi tạo được liên kết đăng nhập Google.',
+      });
+      setBusy(false);
+    }
+  }
+
+  async function handleDisconnectGoogle() {
+    if (!window.confirm('Ngắt kết nối tài khoản Google khỏi hệ thống?')) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api('/admin/google/disconnect', { method: 'DELETE' });
+      void queryClient.invalidateQueries({ queryKey: ['admin-google-status'] });
+      setNotice({ kind: 'success', text: 'Đã ngắt kết nối tài khoản Google.' });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Ngắt kết nối Google thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleMeetSync(clsId: string, session: AdminClassSession) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api<{
+        meetUrl: string;
+        googleEventId: string;
+        invitedCount: number;
+        missingEmailCount: number;
+      }>(`/admin/online-classes/${clsId}/sessions/${session.id}/google-meet`, {
+        method: 'POST',
+      });
+      const warn =
+        res.missingEmailCount > 0
+          ? ` Lưu ý: có ${res.missingEmailCount} học sinh chưa cập nhật email trong hồ sơ.`
+          : '';
+      setNotice({
+        kind: 'success',
+        text: `Đã tạo/đồng bộ Google Meet cho "${session.title}" và gửi lời mời đến ${res.invitedCount} email học sinh.${warn}`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Tạo/đồng bộ Google Meet thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleDriveSync(
+    clsId: string,
+    session: AdminClassSession,
+    manualDriveLinkOrId?: string,
+  ) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api<{
+        fileId: string;
+        fileName: string;
+        previewUrl: string;
+        grantedEmailsCount: number;
+        missingEmailCount: number;
+      }>(`/admin/online-classes/${clsId}/sessions/${session.id}/google-sync-recording`, {
+        method: 'POST',
+        body: JSON.stringify(
+          manualDriveLinkOrId?.trim() ? { driveLinkOrId: manualDriveLinkOrId.trim() } : {},
+        ),
+      });
+      const warn =
+        res.missingEmailCount > 0
+          ? ` Lưu ý: có ${res.missingEmailCount} học sinh chưa có email.`
+          : '';
+      setDriveSyncId(null);
+      setDriveLinkDraft('');
+      setNotice({
+        kind: 'success',
+        text: `Đã đồng bộ video Drive${res.fileName ? ` "${res.fileName}"` : ''}, khóa tải xuống và cấp quyền xem cho ${res.grantedEmailsCount} email học sinh.${warn}`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Đồng bộ video từ Google Drive thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const totalSessions = allItems.reduce((sum, c) => sum + c.sessions.length, 0);
   const totalMembers = allItems.reduce((sum, c) => sum + (c.memberCount ?? 0), 0);
   const totalAssignedContests = allItems.reduce((sum, c) => sum + c.contests.length, 0);
@@ -641,6 +831,87 @@ export function OnlineClassesPanel() {
           <strong>{totalAssignedContests}</strong>
         </div>
       </div>
+
+      {/* Tích hợp Google Meet & Google Drive (Zero-RAM) */}
+      <section className="admin-card" style={{ padding: '16px 20px' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: '0.96rem' }}>
+                <Video size={16} aria-hidden="true" style={{ verticalAlign: '-2px' }} /> Tích hợp
+                Google Meet &amp; Google Drive
+              </strong>
+              {googleQuery.data?.connected ? (
+                <span className="admin-tag admin-tag-success">
+                  Đã kết nối: {googleQuery.data.email}
+                </span>
+              ) : googleQuery.data?.configured ? (
+                <span className="admin-tag admin-tag-muted">Chưa kết nối tài khoản Google</span>
+              ) : (
+                <span className="admin-tag admin-tag-muted">Chưa cấu hình OAuth trên máy chủ</span>
+              )}
+            </div>
+            <div className="admin-sub">
+              {googleQuery.data?.connected
+                ? 'Tự động tạo phòng Google Meet + mời đúng email học sinh trong lớp, và đồng bộ video ghi hình từ Drive (khóa tải xuống, chỉ email lớp được xem).'
+                : googleQuery.data?.configured
+                  ? 'Kết nối 1 lần tài khoản Gmail của bạn để bật tạo Meet tự động và đồng bộ video ghi hình từ Google Drive.'
+                  : `Cần thêm GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET trên máy chủ. Redirect URI: ${googleQuery.data?.redirectUri ?? 'https://thi.tmkhiem.id.vn/api/v1/admin/google/callback'}`}
+            </div>
+          </div>
+          <div className="admin-actions-inline">
+            {googleQuery.data?.connected ? (
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                disabled={busy}
+                onClick={() => void handleDisconnectGoogle()}
+              >
+                <Unlink size={14} aria-hidden="true" /> Ngắt kết nối
+              </button>
+            ) : googleQuery.data?.configured ? (
+              <button
+                type="button"
+                className="button button-primary button-small"
+                disabled={busy}
+                onClick={() => void handleConnectGoogle()}
+              >
+                <Link2 size={14} aria-hidden="true" /> Kết nối tài khoản Google
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                onClick={() =>
+                  void handleCopyUrl(
+                    'google-redirect-uri',
+                    googleQuery.data?.redirectUri ??
+                      'https://thi.tmkhiem.id.vn/api/v1/admin/google/callback',
+                  )
+                }
+              >
+                {copiedId === 'google-redirect-uri' ? (
+                  <>
+                    <Check size={14} aria-hidden="true" /> Đã sao chép URI
+                  </>
+                ) : (
+                  <>
+                    <Copy size={14} aria-hidden="true" /> Sao chép Redirect URI
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Collapsible Create / Edit Class Form */}
       {formOpen && (
@@ -703,14 +974,18 @@ export function OnlineClassesPanel() {
               />
             </label>
             <label>
-              Liên kết phòng học mặc định *
+              Liên kết phòng học mặc định {googleQuery.data?.connected ? '(tùy chọn)' : '*'}
               <input
                 className="admin-input"
                 type="url"
-                required
+                required={!googleQuery.data?.connected}
                 value={meetUrl}
                 onChange={(e) => setMeetUrl(e.target.value)}
-                placeholder="https://meet.google.com/xxx-xxxx-xxx"
+                placeholder={
+                  googleQuery.data?.connected
+                    ? 'Để trống nếu tạo Meet tự động theo từng buổi'
+                    : 'https://meet.google.com/xxx-xxxx-xxx'
+                }
               />
             </label>
             <label>
@@ -1095,6 +1370,28 @@ export function OnlineClassesPanel() {
                     placeholder="Ghi chú nội dung buổi học..."
                   />
                 </label>
+                {!editingSessionId && googleQuery.data?.connected && (
+                  <label
+                    className="admin-form-full"
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: '8px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoCreateGoogleMeet}
+                      onChange={(e) => setAutoCreateGoogleMeet(e.target.checked)}
+                    />
+                    <span>
+                      Tự động tạo phòng Google Meet mới và gửi lời mời đến toàn bộ email học sinh
+                      trong lớp (khi để trống ô liên kết phòng học)
+                    </span>
+                  </label>
+                )}
                 <div className="admin-form-full admin-actions-inline">
                   <button
                     type="submit"
@@ -1139,7 +1436,7 @@ export function OnlineClassesPanel() {
                                 type="url"
                                 value={youtubeDraft}
                                 onChange={(e) => setYoutubeDraft(e.target.value)}
-                                placeholder="https://www.youtube.com/watch?v=..."
+                                placeholder="https://www.youtube.com/watch?v=... hoặc link Google Drive"
                               />
                               <button
                                 type="button"
@@ -1155,6 +1452,55 @@ export function OnlineClassesPanel() {
                                 onClick={() => setYoutubeEditId(null)}
                               >
                                 Hủy
+                              </button>
+                            </div>
+                          )}
+                          {driveSyncId === s.id && (
+                            <div
+                              className="admin-actions-inline"
+                              style={{
+                                marginTop: '8px',
+                                padding: '8px 10px',
+                                borderRadius: '8px',
+                                background: 'var(--bg-subtle, var(--surface-alt))',
+                                border: '1px solid var(--border)',
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className="button button-primary button-small"
+                                disabled={busy}
+                                onClick={() => void handleGoogleDriveSync(selectedClass.id, s)}
+                              >
+                                <RefreshCw size={13} aria-hidden="true" /> Tự tìm bản ghi gần giờ
+                                học
+                              </button>
+                              <input
+                                className="admin-input"
+                                style={{ maxWidth: '280px' }}
+                                value={driveLinkDraft}
+                                onChange={(e) => setDriveLinkDraft(e.target.value)}
+                                placeholder="Hoặc dán link / ID Google Drive..."
+                              />
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                disabled={busy || !driveLinkDraft.trim()}
+                                onClick={() =>
+                                  void handleGoogleDriveSync(selectedClass.id, s, driveLinkDraft)
+                                }
+                              >
+                                Đồng bộ theo link
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                onClick={() => {
+                                  setDriveSyncId(null);
+                                  setDriveLinkDraft('');
+                                }}
+                              >
+                                Đóng
                               </button>
                             </div>
                           )}
@@ -1182,13 +1528,49 @@ export function OnlineClassesPanel() {
                                   ? 'Đã kết thúc'
                                   : 'Sắp diễn ra'}
                             </span>
-                            {s.youtubeUrl && (
-                              <span className="admin-tag admin-tag-success">Có video xem lại</span>
+                            {s.googleEventId && (
+                              <span className="admin-tag admin-tag-success">Meet đã mời email</span>
+                            )}
+                            {s.googleDriveFileId ? (
+                              <span className="admin-tag admin-tag-success">
+                                Video Drive bảo mật
+                              </span>
+                            ) : (
+                              s.youtubeUrl && (
+                                <span className="admin-tag admin-tag-success">
+                                  Có video xem lại
+                                </span>
+                              )
                             )}
                           </div>
                         </td>
                         <td>
                           <div className="admin-actions-inline">
+                            {googleQuery.data?.connected && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="button button-primary button-small"
+                                  disabled={busy}
+                                  onClick={() => void handleGoogleMeetSync(selectedClass.id, s)}
+                                >
+                                  <Video size={14} aria-hidden="true" />{' '}
+                                  {s.googleEventId ? 'Cập nhật Meet + Email' : 'Tạo Meet + Mời email'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setYoutubeEditId(null);
+                                    setDriveSyncId(driveSyncId === s.id ? null : s.id);
+                                    setDriveLinkDraft('');
+                                  }}
+                                >
+                                  <HardDrive size={14} aria-hidden="true" /> Đồng bộ video Drive
+                                </button>
+                              </>
+                            )}
                             <a
                               href={s.meetUrl}
                               target="_blank"
@@ -1225,12 +1607,13 @@ export function OnlineClassesPanel() {
                               className="button button-secondary button-small"
                               disabled={busy}
                               onClick={() => {
+                                setDriveSyncId(null);
                                 setYoutubeEditId(s.id);
                                 setYoutubeDraft(s.youtubeUrl ?? '');
                               }}
                             >
                               <Youtube size={14} aria-hidden="true" />{' '}
-                              {s.youtubeUrl ? 'Sửa video' : 'Thêm video'}
+                              {s.youtubeUrl ? 'Sửa link video' : 'Dán link video'}
                             </button>
                             <button
                               type="button"
@@ -1361,7 +1744,10 @@ export function OnlineClassesPanel() {
                       <tr key={m.id}>
                         <td>
                           <strong>{m.fullName}</strong>
-                          <div className="admin-sub">{m.username}</div>
+                          <div className="admin-sub">
+                            {m.username}
+                            {m.email ? ` · ${m.email}` : ' · Chưa có email'}
+                          </div>
                         </td>
                         <td>
                           {m.grade ? `Khối ${m.grade}` : '—'} {m.className ? `· ${m.className}` : ''}

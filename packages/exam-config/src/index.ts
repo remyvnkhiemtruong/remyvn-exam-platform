@@ -312,6 +312,10 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   ADMIN_ONLINE_CLASS_CONTEST_UNASSIGNED: 'Gỡ kỳ thi khỏi lớp học',
   ADMIN_ONLINE_CLASS_MEMBERS_ADDED: 'Thêm học sinh vào lớp học',
   ADMIN_ONLINE_CLASS_MEMBER_REMOVED: 'Xóa học sinh khỏi lớp học',
+  ADMIN_GOOGLE_CONNECTED: 'Kết nối tài khoản Google',
+  ADMIN_GOOGLE_DISCONNECTED: 'Ngắt kết nối Google',
+  ADMIN_GOOGLE_MEET_SYNCED: 'Tạo/đồng bộ Google Meet & mời email',
+  ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED: 'Đồng bộ bản ghi Drive & phân quyền email',
 };
 
 export {
