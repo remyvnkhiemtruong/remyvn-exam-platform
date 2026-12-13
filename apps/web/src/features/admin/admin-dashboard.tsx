@@ -957,7 +957,7 @@ export function AdminDashboard() {
       subtitle: 'Số liệu thực tế từ cơ sở dữ liệu nền tảng thi trực tuyến',
     },
     contests: {
-      title: 'Quản lý kỳ thi (Chuẩn VNOJ)',
+      title: 'Quản lý kỳ thi',
       subtitle:
         'Cấu hình cửa sổ thời gian (Window), mã truy cập riêng tư, đóng băng bảng xếp hạng và thi ảo sau kỳ thi',
     },
@@ -1012,7 +1012,7 @@ export function AdminDashboard() {
       label: 'HỌC SINH & PHÂN QUYỀN',
       items: [
         { id: 'users', label: 'Tài khoản & Cấp quyền', icon: Users },
-        { id: 'contests', label: 'Quản lý kỳ thi (VNOJ)', icon: BookOpen },
+        { id: 'contests', label: 'Quản lý kỳ thi', icon: BookOpen },
         { id: 'online-classes', label: 'Lớp học online', icon: BookOpen },
         { id: 'exam-settings', label: 'Cài đặt kỳ thi', icon: BookOpen },
       ],

@@ -1228,7 +1228,7 @@ export function OnlineClassesPanel() {
                   value={assignContestId}
                   onChange={(e) => setAssignContestId(e.target.value)}
                 >
-                  <option value="">-- Chọn kỳ thi (VNOJ) để gán cho lớp --</option>
+                  <option value="">-- Chọn kỳ thi để gán cho lớp --</option>
                   {availableContests.map((ct) => (
                     <option key={ct.id} value={ct.id}>
                       [{ct.code}] {ct.title}

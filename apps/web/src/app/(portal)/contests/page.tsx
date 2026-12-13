@@ -94,7 +94,7 @@ export default function ContestsPage() {
         <PageHeading
           eyebrow="LỊCH THI & PHÒNG THI"
           title="Kỳ thi"
-          description="Danh sách các kỳ thi đang diễn ra, sắp diễn ra và đã kết thúc theo chuẩn VNOJ."
+          description="Danh sách các kỳ thi đang diễn ra, sắp diễn ra và đã kết thúc."
         />
         {user.data && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>

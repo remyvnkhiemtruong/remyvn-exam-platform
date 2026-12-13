@@ -225,8 +225,8 @@ export function ContestsPanel() {
         kind: 'success',
         text:
           (sourceMode === 'QUESTION_BANK'
-            ? 'Đã sinh đề nội bộ từ Ngân hàng câu hỏi và tạo kỳ thi chuẩn VNOJ thành công.'
-            : 'Đã tạo kỳ thi theo quy tắc VNOJ thành công.') + classAssignWarning,
+            ? 'Đã sinh đề nội bộ từ Ngân hàng câu hỏi và tạo kỳ thi thành công.'
+            : 'Đã tạo kỳ thi thành công.') + classAssignWarning,
       });
       refresh();
     } catch (err) {
@@ -355,7 +355,7 @@ export function ContestsPanel() {
       <section className="admin-card">
         <div className="admin-card-head">
           <h2>
-            <PlusCircle size={18} aria-hidden="true" /> Tạo kỳ thi mới (Quy tắc VNOJ / DMOJ)
+            <PlusCircle size={18} aria-hidden="true" /> Tạo kỳ thi mới
           </h2>
           <p>
             Chọn đề có sẵn từ Kho đề nội bộ hoặc sinh đề tự động từ Ngân hàng câu hỏi. Đề trong kho
@@ -594,7 +594,7 @@ export function ContestsPanel() {
               }
             >
               <option value="HIDDEN">Ẩn hoàn toàn đến khi kết thúc</option>
-              <option value="FROZEN">Đóng băng cuối giờ (Freeze chuẩn VNOJ)</option>
+              <option value="FROZEN">Đóng băng cuối giờ</option>
               <option value="VISIBLE">Công khai trực tiếp</option>
             </select>
           </label>
@@ -658,7 +658,7 @@ export function ContestsPanel() {
               <tr>
                 <th>Kỳ thi & Đề áp dụng</th>
                 <th>Cửa sổ & Thời lượng</th>
-                <th>Quy tắc VNOJ</th>
+                <th>Trạng thái & Cấu hình</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
