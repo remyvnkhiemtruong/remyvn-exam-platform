@@ -13,6 +13,8 @@ import { HealthController } from './health/health.controller.ts';
 import { AdminGuard } from './admin/admin.guard.ts';
 import { AdminService } from './admin/admin.service.ts';
 import { AdminController } from './admin/admin.controller.ts';
+import { OnlineClassService } from './online-classes/online-class.service.ts';
+import { OnlineClassController } from './online-classes/online-class.controller.ts';
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 240 }])],
   controllers: [
@@ -21,6 +23,7 @@ import { AdminController } from './admin/admin.controller.ts';
     AttemptController,
     HealthController,
     AdminController,
+    OnlineClassController,
   ],
   providers: [
     DbService,
@@ -30,6 +33,7 @@ import { AdminController } from './admin/admin.controller.ts';
     CatalogService,
     AttemptService,
     AdminService,
+    OnlineClassService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })

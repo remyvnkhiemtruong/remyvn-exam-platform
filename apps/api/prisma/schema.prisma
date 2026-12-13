@@ -182,3 +182,22 @@ model ExamAccessGrant {
   @@index([examId,className])
   @@index([examId,grade])
 }
+
+model OnlineClass {
+  id String @id @default(uuid())
+  title String
+  subjectName String
+  teacherName String
+  description String @default("")
+  startsAt DateTime
+  endsAt DateTime
+  meetUrl String
+  youtubeUrl String?
+  accessMode String @default("OPEN_TO_ALLOWED")
+  allowedGrades Int[] @default([])
+  allowedClasses String[] @default([])
+  published Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([published,startsAt])
+}

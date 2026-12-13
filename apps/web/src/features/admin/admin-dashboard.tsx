@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
+import { OnlineClassesPanel } from './online-classes-panel';
 import { Failure } from '@/components/common';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -36,7 +37,7 @@ import {
 import type { QuestionKind, Subject } from '../../../../../packages/types/src/index';
 import './admin.css';
 
-type AdminTab = 'overview' | 'exams' | 'import' | 'bank' | 'generator' | 'users';
+type AdminTab = 'overview' | 'exams' | 'online-classes' | 'import' | 'bank' | 'generator' | 'users';
 type ContinuousType = 'VSAT' | 'VACT' | 'HSCA' | 'THPT';
 
 const KIND_LABELS = QUESTION_KIND_LABELS;
@@ -946,7 +947,11 @@ export function AdminDashboard() {
     },
     exams: {
       title: 'Quản lý đề thi',
-      subtitle: 'Xuất bản, phân quyền theo khối/lớp và theo dõi lượt làm bài',
+      subtitle: 'Xuất bản, đặt mã kỳ thi, kết thúc kỳ thi và phân quyền theo khối/lớp',
+    },
+    'online-classes': {
+      title: 'Lớp học online',
+      subtitle: 'Quản lý lịch Google Meet (tự mở khi đến giờ), phân quyền lớp và import link YouTube xem lại',
     },
     import: {
       title: 'Nhập đề thi',
@@ -985,7 +990,10 @@ export function AdminDashboard() {
     },
     {
       label: 'HỌC SINH & PHÂN QUYỀN',
-      items: [{ id: 'users', label: 'Tài khoản & Cấp quyền', icon: Users }],
+      items: [
+        { id: 'users', label: 'Tài khoản & Cấp quyền', icon: Users },
+        { id: 'online-classes', label: 'Lớp học online', icon: BookOpen },
+      ],
     },
   ];
 
@@ -2198,6 +2206,8 @@ export function AdminDashboard() {
       )}
 
       {/* TAB 6: USERS & ACCESS CONTROL */}
+      {tab === 'online-classes' && <OnlineClassesPanel />}
+
       {tab === 'users' && (
         <>
           <section className="admin-panel">

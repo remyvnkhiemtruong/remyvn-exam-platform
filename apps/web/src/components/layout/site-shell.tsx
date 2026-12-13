@@ -11,6 +11,7 @@ const navigation = [
   ['/', 'Trang chủ'],
   ['/#exam-types', 'Kỳ thi'],
   ['/exams', 'Kho đề thi'],
+  ['/online-class', 'Học online'],
   ['/schedule', 'Lịch thi'],
 ];
 export function SiteShell({ children }: { children: ReactNode }) {
