@@ -123,6 +123,7 @@ export interface ExamDetail extends ExamSummary {
   modes: Mode[];
   reviewPolicy: string;
   releaseAt: string | null;
+  requiresAccessCode?: boolean;
 }
 export interface User {
   id: string;

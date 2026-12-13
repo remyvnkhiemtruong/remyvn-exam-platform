@@ -31,10 +31,16 @@ export function LoginForm() {
       });
       setCsrfToken(result.csrfToken);
       client.setQueryData(['me'], result.user);
+      const isStaff =
+        result.user.roles.includes('ADMIN') || result.user.roles.includes('TEACHER');
       const next = new URLSearchParams(location.search).get('next');
-      location.assign(
-        next?.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/vsat',
-      );
+      if (isStaff) {
+        location.assign('/admin');
+      } else {
+        location.assign(
+          next?.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/vsat',
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Đăng nhập chưa thành công.');
     }

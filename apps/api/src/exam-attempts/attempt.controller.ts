@@ -30,10 +30,14 @@ export class AttemptController {
     @Req() req: AuthRequest,
   ) {
     const input = z
-      .object({ mode: z.enum(['PRACTICE', 'SIMULATION']), idempotencyKey: key })
+      .object({
+        mode: z.enum(['PRACTICE', 'SIMULATION']),
+        idempotencyKey: key,
+        accessCode: z.string().trim().max(60).optional(),
+      })
       .strict()
       .parse(body);
-    return this.attempts.start(id, req.user.id, input.mode, input.idempotencyKey);
+    return this.attempts.start(id, req.user.id, input.mode, input.idempotencyKey, input.accessCode);
   }
   @Get('attempts/:id') get(@Param('id') id: string, @Req() req: AuthRequest) {
     return this.attempts.get(id, req.user.id);

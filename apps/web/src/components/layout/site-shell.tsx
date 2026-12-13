@@ -84,69 +84,72 @@ export function SiteShell({ children }: { children: ReactNode }) {
               }
             }}
           >
-            {navigation.map(([href, label]) =>
-              href === '/#exam-types' ? (
-                <details
-                  className="exam-menu"
-                  key={href}
-                  open={examsOpen}
-                  onToggle={(event) => setExamsOpen(event.currentTarget.open)}
-                >
-                  <summary>
-                    Kỳ thi <ChevronDown size={14} />
-                  </summary>
-                  <div className="exam-menu-panel">
-                    {[
-                      ['vsat', 'V-SAT'],
-                      ['vact', 'V-ACT'],
-                      ['hsca', 'H-SCA'],
-                      ['thpt', 'THPT'],
-                      ['hsa', 'HSA'],
-                      ['qda', 'QDA'],
-                    ].map(([slug, name]) => (
-                      <Link
-                        key={slug}
-                        href={`/${slug}`}
-                        aria-current={pathname.startsWith(`/${slug}`) ? 'page' : undefined}
-                        onClick={() => {
-                          setMenu(false);
-                          setExamsOpen(false);
-                        }}
-                      >
-                        <span>{name}</span>
-                        <small>Luyện thi</small>
-                      </Link>
-                    ))}
-                  </div>
-                </details>
-              ) : (
-                <Link
-                  key={href}
-                  href={href!}
-                  onClick={() => setMenu(false)}
-                  aria-current={pathname === href ? 'page' : undefined}
-                >
-                  {label}
-                </Link>
-              ),
-            )}
-            {user.data && (
-              <Link
-                href="/student"
-                onClick={() => setMenu(false)}
-                aria-current={pathname.startsWith('/student') ? 'page' : undefined}
-              >
-                Bài làm của tôi
-              </Link>
-            )}
-            {(user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER')) && (
+            {user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER') ? (
               <Link
                 href="/admin"
                 onClick={() => setMenu(false)}
                 aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
               >
-                Quản trị
+                Dashboard Quản trị
               </Link>
+            ) : (
+              <>
+                {navigation.map(([href, label]) =>
+                  href === '/#exam-types' ? (
+                    <details
+                      className="exam-menu"
+                      key={href}
+                      open={examsOpen}
+                      onToggle={(event) => setExamsOpen(event.currentTarget.open)}
+                    >
+                      <summary>
+                        Kỳ thi <ChevronDown size={14} />
+                      </summary>
+                      <div className="exam-menu-panel">
+                        {[
+                          ['vsat', 'V-SAT'],
+                          ['vact', 'V-ACT'],
+                          ['hsca', 'H-SCA'],
+                          ['thpt', 'THPT'],
+                          ['hsa', 'HSA'],
+                          ['qda', 'QDA'],
+                        ].map(([slug, name]) => (
+                          <Link
+                            key={slug}
+                            href={`/${slug}`}
+                            aria-current={pathname.startsWith(`/${slug}`) ? 'page' : undefined}
+                            onClick={() => {
+                              setMenu(false);
+                              setExamsOpen(false);
+                            }}
+                          >
+                            <span>{name}</span>
+                            <small>Luyện thi</small>
+                          </Link>
+                        ))}
+                      </div>
+                    </details>
+                  ) : (
+                    <Link
+                      key={href}
+                      href={href!}
+                      onClick={() => setMenu(false)}
+                      aria-current={pathname === href ? 'page' : undefined}
+                    >
+                      {label}
+                    </Link>
+                  ),
+                )}
+                {user.data && (
+                  <Link
+                    href="/student"
+                    onClick={() => setMenu(false)}
+                    aria-current={pathname.startsWith('/student') ? 'page' : undefined}
+                  >
+                    Bài làm của tôi
+                  </Link>
+                )}
+              </>
             )}
           </nav>
           <div className="header-actions">

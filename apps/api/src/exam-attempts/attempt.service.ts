@@ -209,7 +209,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       this.sweeping = false;
     }
   }
-  async start(examId: string, userId: string, mode: Mode, key: string) {
+  async start(examId: string, userId: string, mode: Mode, key: string, accessCode?: string) {
     const actor = await this.db.user.findUnique({
       where: { id: userId },
       select: { id: true, active: true, roles: true, examAccess: true, grade: true, className: true },
@@ -218,6 +218,11 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       throw new ForbiddenException('Tài khoản không hợp lệ hoặc đã bị khóa.');
     }
     const isStaff = actor.roles.includes('ADMIN') || actor.roles.includes('TEACHER');
+    if (isStaff) {
+      throw new ForbiddenException(
+        'Tài khoản quản trị viên và giáo viên chỉ sử dụng cho trang Quản trị, không tham gia làm bài thi.',
+      );
+    }
     if (!isStaff) {
       if (!actor.examAccess) {
         throw new ForbiddenException(
@@ -247,8 +252,12 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     }
     const examPolicy = await this.db.exam.findUnique({
       where: { id: examId },
-      select: { releaseAt: true },
+      select: { releaseAt: true, accessCode: true },
     });
+    const requiredCode = examPolicy?.accessCode?.trim();
+    if (requiredCode && accessCode?.trim().toUpperCase() !== requiredCode.toUpperCase()) {
+      throw new ForbiddenException('Mã kỳ thi không chính xác hoặc chưa được nhập.');
+    }
     const examEnded =
       examPolicy?.releaseAt !== null &&
       examPolicy?.releaseAt !== undefined &&

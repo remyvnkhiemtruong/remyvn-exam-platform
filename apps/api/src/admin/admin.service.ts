@@ -656,6 +656,7 @@ export class AdminService {
           accessMode: e.accessMode,
           grantCount: e._count.accessGrants,
           reviewPolicy: e.reviewPolicy,
+          accessCode: e.accessCode ?? null,
           releaseAt: e.releaseAt?.toISOString() ?? null,
           examEnded: e.releaseAt !== null && e.releaseAt.getTime() <= Date.now(),
           minutes: v?.minutes ?? 0,
@@ -680,6 +681,7 @@ export class AdminService {
       published?: boolean;
       reviewPolicy?: string;
       releaseAt?: string | null;
+      accessCode?: string | null;
     },
   ) {
     const existing = await this.db.exam.findUnique({ where: { id } });
@@ -693,6 +695,9 @@ export class AdminService {
       ...(input.reviewPolicy !== undefined ? { reviewPolicy: input.reviewPolicy } : {}),
       ...(input.releaseAt !== undefined
         ? { releaseAt: input.releaseAt === null ? null : new Date(input.releaseAt) }
+        : {}),
+      ...(input.accessCode !== undefined
+        ? { accessCode: input.accessCode?.trim() ? input.accessCode.trim().toUpperCase() : null }
         : {}),
     };
     const updated = await this.db.$transaction(async (tx) => {
@@ -712,6 +717,7 @@ export class AdminService {
       title: updated.title,
       published: updated.published,
       difficulty: updated.difficulty,
+      accessCode: updated.accessCode ?? null,
       releaseAt: updated.releaseAt?.toISOString() ?? null,
       examEnded: updated.releaseAt !== null && updated.releaseAt.getTime() <= Date.now(),
       updatedAt: updated.updatedAt.toISOString(),

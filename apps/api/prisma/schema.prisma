@@ -65,6 +65,7 @@ model Exam {
   difficulty String
   published Boolean @default(false)
   accessMode String @default("OPEN_TO_ALLOWED")
+  accessCode String?
   reviewPolicy String @default("AFTER_SUBMISSION")
   releaseAt DateTime?
   createdAt DateTime @default(now())

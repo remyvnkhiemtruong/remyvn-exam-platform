@@ -176,6 +176,7 @@ type AdminExamRow = {
   kind: string;
   difficulty: string;
   published: boolean;
+  accessCode?: string | null;
   releaseAt?: string | null;
   examEnded?: boolean;
   accessMode: 'OPEN_TO_ALLOWED' | 'RESTRICTED';
@@ -481,6 +482,34 @@ export function AdminDashboard() {
       refreshAll();
     } catch (e) {
       showMsg('error', e instanceof Error ? e.message : 'Cập nhật thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSetAccessCode(exam: AdminExamRow) {
+    const nextCode = window.prompt(
+      `Nhập mã kỳ thi cho "${exam.title}" (để trống để bỏ yêu cầu mã):`,
+      exam.accessCode ?? '',
+    );
+    if (nextCode === null) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const normalized = nextCode.trim().toUpperCase() || null;
+      await api(`/admin/exams/${exam.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ accessCode: normalized }),
+      });
+      showMsg(
+        'success',
+        normalized
+          ? `Đã đặt mã kỳ thi "${normalized}" cho đề "${exam.title}".`
+          : `Đã gỡ mã kỳ thi cho đề "${exam.title}".`,
+      );
+      refreshAll();
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Cập nhật mã kỳ thi thất bại.');
     } finally {
       setBusy(false);
     }
@@ -1236,6 +1265,11 @@ export function AdminDashboard() {
                           >
                             {exam.examEnded ? 'Đã kết thúc · Mở luyện tập' : 'Đang thi · Tắt luyện tập'}
                           </span>
+                          {exam.accessCode && (
+                            <span className="admin-tag admin-tag-success">
+                              Mã: {exam.accessCode}
+                            </span>
+                          )}
                           <span
                             className={`admin-tag ${exam.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
                           >
@@ -1262,6 +1296,14 @@ export function AdminDashboard() {
                             onClick={() => void handleToggleExamEnded(exam)}
                           >
                             {exam.examEnded ? 'Mở lại kỳ thi' : 'Kết thúc kỳ thi'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void handleSetAccessCode(exam)}
+                          >
+                            {exam.accessCode ? 'Đổi mã kỳ thi' : 'Đặt mã kỳ thi'}
                           </button>
                           <button
                             type="button"

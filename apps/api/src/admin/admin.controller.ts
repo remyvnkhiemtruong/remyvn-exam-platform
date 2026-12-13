@@ -214,6 +214,7 @@ export class AdminController {
         published: z.boolean().optional(),
         reviewPolicy: reviewPolicyEnum.optional(),
         releaseAt: z.string().datetime().nullable().optional(),
+        accessCode: z.string().trim().max(60).nullable().optional(),
       })
       .strict()
       .parse(body);

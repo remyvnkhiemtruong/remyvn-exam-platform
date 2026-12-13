@@ -15,8 +15,12 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
     busy = useRef(false);
   const [agreed, setAgreed] = useState(false),
     [starting, setStarting] = useState(false),
+    [accessCode, setAccessCode] = useState(''),
     [error, setError] = useState(''),
     [connection, setConnection] = useState('');
+  const isStaff = Boolean(
+    user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
+  );
   async function checkConnection() {
     setConnection('Đang kiểm tra...');
     try {
@@ -28,7 +32,11 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
     }
   }
   async function start() {
-    if (busy.current || !agreed || !user.data) return;
+    if (busy.current || !agreed || !user.data || isStaff) return;
+    if (exam.requiresAccessCode && !accessCode.trim()) {
+      setError('Vui lòng nhập mã kỳ thi do giáo viên hoặc quản trị viên cung cấp.');
+      return;
+    }
     busy.current = true;
     setStarting(true);
     setError('');
@@ -36,7 +44,11 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
     try {
       const attempt = await api<{ id: string }>(`/exams/${exam.id}/attempts`, {
         method: 'POST',
-        body: JSON.stringify({ mode: effectiveMode, idempotencyKey: key.current }),
+        body: JSON.stringify({
+          mode: effectiveMode,
+          idempotencyKey: key.current,
+          ...(exam.requiresAccessCode ? { accessCode: accessCode.trim() } : {}),
+        }),
       });
       const slug = (exam.typeCode ?? 'VSAT').toLowerCase();
       router.push(`/${slug}/exam-room/${attempt.id}`);
@@ -81,22 +93,47 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
         </Button>
         <span role="status">{connection}</span>
       </div>
+      {exam.requiresAccessCode && !isStaff && (
+        <label className="exam-access-code-field">
+          <strong>Mã kỳ thi (bắt buộc)</strong>
+          <input
+            type="text"
+            value={accessCode}
+            onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
+            placeholder="Nhập mã kỳ thi..."
+            autoComplete="off"
+          />
+        </label>
+      )}
       <label className="agreement">
         <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
         Tôi đã đọc hướng dẫn.
       </label>
       {error && (
-        <p role="alert" className="field-error">
-          {error}
-        </p>
+        <div role="alert" className="notice error">
+          <p>{error}</p>
+        </div>
       )}
       {user.error && (
         <p role="alert" className="field-error">
           Không thể kiểm tra tài khoản. Kiểm tra mạng rồi tải lại trang.
         </p>
       )}
-      {user.data ? (
-        <Button disabled={!agreed || starting} onClick={() => void start()}>
+      {isStaff ? (
+        <div className="notice notice-warning" role="status">
+          <div>
+            <strong>Tài khoản quản trị / giáo viên</strong>
+            <p>Tài khoản của bạn chỉ dùng cho Dashboard Quản trị, không tham gia làm bài thi.</p>
+            <Link className="button button-primary button-small" href="/admin">
+              Mở Dashboard Quản trị
+            </Link>
+          </div>
+        </div>
+      ) : user.data ? (
+        <Button
+          disabled={!agreed || starting || (exam.requiresAccessCode && !accessCode.trim())}
+          onClick={() => void start()}
+        >
           {starting ? 'Đang mở bài...' : 'Bắt đầu thi'}
         </Button>
       ) : (

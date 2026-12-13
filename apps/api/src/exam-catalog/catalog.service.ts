@@ -20,6 +20,7 @@ const visibleSelect = {
   updatedAt: true,
   reviewPolicy: true,
   releaseAt: true,
+  accessCode: true,
   subject: { select: { name: true } },
   versions: {
     orderBy: { version: 'desc' as const },
@@ -66,6 +67,7 @@ export function summarize(exam: CatalogExam): ExamDetail {
         : ['SIMULATION'],
     reviewPolicy: exam.reviewPolicy,
     releaseAt: exam.releaseAt?.toISOString() ?? null,
+    requiresAccessCode: Boolean(exam.accessCode?.trim()),
   };
 }
 @Injectable()
