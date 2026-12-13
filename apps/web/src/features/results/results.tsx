@@ -65,8 +65,25 @@ export function Results({ attemptId }: { attemptId: string }) {
       </div>
     );
   const r = result.data;
+  const displayScore = r.grade.pendingManual ? r.grade.autoPoints : r.grade.totalPoints;
   return (
     <div className="container section narrow">
+      <section className="vsat-result-card" aria-label="Thông tin thí sinh và điểm thi">
+        <h2>Thông tin thí sinh</h2>
+        <p className="vsat-result-meta">Số báo danh: {user.data.username}</p>
+        <p className="vsat-result-meta">Môn thi: {r.exam.subjectName}</p>
+        <div className="vsat-result-score">Điểm thi: {displayScore} điểm</div>
+        {r.grade.pendingManual && (
+          <p className="vsat-result-note">
+            Chờ chấm tự luận · Phần tự động: {r.grade.autoPoints} điểm
+          </p>
+        )}
+      </section>
+      <div className="vsat-result-exit-row">
+        <Link className="button vsat-exit-button" href="/exams">
+          Thoát
+        </Link>
+      </div>
       <p className="eyebrow">{r.status === 'EXPIRED' ? 'ĐÃ KẾT THÚC DO HẾT GIỜ' : 'ĐÃ NỘP BÀI'}</p>
       <h1>{r.exam.title}</h1>
       <p>

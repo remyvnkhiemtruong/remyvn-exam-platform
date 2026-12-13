@@ -1587,3 +1587,60 @@ html {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-sm);
 }
+
+
+/* ==========================================================================
+   Official V-SAT Result Summary Card & Exit Action
+   ========================================================================== */
+.portal-shell .vsat-result-card {
+  max-width: 520px;
+  margin: 0 auto 24px;
+  padding: 36px 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  text-align: center;
+}
+.portal-shell .vsat-result-card h2 {
+  margin: 0 0 14px;
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--text);
+}
+.portal-shell .vsat-result-meta {
+  margin: 4px 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+.portal-shell .vsat-result-score {
+  margin-top: 18px;
+  font-size: 30px;
+  font-weight: 800;
+  color: #dc2626;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme='dark'] .portal-shell .vsat-result-score {
+  color: #f87171;
+}
+.portal-shell .vsat-result-note {
+  margin-top: 8px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.portal-shell .vsat-result-exit-row {
+  max-width: 520px;
+  margin: 0 auto 36px;
+}
+.portal-shell .vsat-exit-button {
+  background: #475569;
+  color: #ffffff;
+  border: 1px solid #475569;
+  min-width: 108px;
+  justify-content: center;
+}
+.portal-shell .vsat-exit-button:hover {
+  background: #334155;
+  border-color: #334155;
+  color: #ffffff;
+}
