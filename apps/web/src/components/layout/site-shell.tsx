@@ -12,7 +12,6 @@ const navigation = [
   ['/#exam-types', 'Kỳ thi'],
   ['/exams', 'Kho đề thi'],
   ['/schedule', 'Lịch thi'],
-  ['/help', 'Hướng dẫn'],
 ];
 export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),

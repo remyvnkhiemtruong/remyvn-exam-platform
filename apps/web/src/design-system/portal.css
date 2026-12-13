@@ -1533,3 +1533,57 @@ html {
   color: var(--primary);
   border-bottom-color: var(--primary);
 }
+
+
+/* ==========================================================================
+   Bright Royal-Blue Academic Hero & Airy Layout Polish
+   ========================================================================== */
+.portal-shell .site-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.portal-shell .portal-hero {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #f3f8ff 0%, #ebf3ff 52%, #f9f6f1 100%);
+  border-bottom: 1px solid var(--border);
+}
+.portal-shell .portal-hero::after {
+  content: '';
+  position: absolute;
+  top: -120px;
+  right: -110px;
+  width: 420px;
+  height: 420px;
+  border-radius: 50%;
+  border: 36px solid rgba(29, 91, 191, 0.05);
+  pointer-events: none;
+}
+:root[data-theme='dark'] .portal-shell .portal-hero {
+  background: linear-gradient(135deg, #071226 0%, #0b1930 55%, #0f172a 100%);
+}
+:root[data-theme='dark'] .portal-shell .portal-hero::after {
+  border-color: rgba(56, 189, 248, 0.07);
+}
+.portal-shell .portal-hero .portal-kicker {
+  display: inline-block;
+  padding: 5px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid rgba(29, 91, 191, 0.22);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 16px;
+}
+:root[data-theme='dark'] .portal-shell .portal-hero .portal-kicker {
+  border-color: rgba(56, 189, 248, 0.3);
+}
+.portal-shell .portal-hero-figure {
+  position: relative;
+  z-index: 1;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-sm);
+}
