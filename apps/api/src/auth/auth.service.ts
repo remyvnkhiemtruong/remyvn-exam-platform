@@ -88,8 +88,8 @@ export class AuthService {
     res.cookie('exam_session', raw, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      path: '/api',
+      sameSite: 'lax',
+      path: '/',
       maxAge: 12 * 3600000,
     });
   }
@@ -116,6 +116,7 @@ export class AuthService {
   }
   async logout(req: AuthRequest, res: Response) {
     await this.db.session.deleteMany({ where: { id: req.sessionId } });
+    res.clearCookie('exam_session', { path: '/' });
     res.clearCookie('exam_session', { path: '/api' });
     return { loggedOut: true };
   }
