@@ -26,6 +26,7 @@ const baseContestSchema = z
     title: z.string().trim().min(3).max(200),
     description: z.string().trim().max(2000).optional(),
     examId: z.string().trim().max(100).nullable().optional(),
+    onlineClassId: z.string().uuid().nullable().optional(),
     startsAt: z.string().datetime(),
     endsAt: z.string().datetime(),
     timeLimitMinutes: z.number().int().min(5).max(360).nullable().optional(),
@@ -48,7 +49,7 @@ const createContestSchema = baseContestSchema.extend({
   published: z.boolean().default(true),
 });
 
-const updateContestSchema = baseContestSchema.partial().strict();
+const updateContestSchema = baseContestSchema.omit({ code: true }).partial().strict();
 
 @ApiTags('Contests')
 @ApiCookieAuth('exam_session')

@@ -171,7 +171,7 @@ export class CatalogService {
     });
     if (!exam) throw new NotFoundException('Đề thi không tồn tại hoặc chưa phát hành.');
     const now = new Date();
-    const [runningContest, virtualContest] = await Promise.all([
+    const [runningContest, upcomingContest, virtualContest] = await Promise.all([
       this.db.contest.findFirst({
         where: {
           examId: id,
@@ -179,7 +179,17 @@ export class CatalogService {
           startsAt: { lte: now },
           endsAt: { gte: now },
         },
+        orderBy: { startsAt: 'desc' },
         select: { id: true, accessCode: true, timeLimitMinutes: true },
+      }),
+      this.db.contest.findFirst({
+        where: {
+          examId: id,
+          published: true,
+          startsAt: { gt: now },
+        },
+        orderBy: { startsAt: 'asc' },
+        select: { id: true },
       }),
       this.db.contest.findFirst({
         where: {
@@ -188,16 +198,20 @@ export class CatalogService {
           endsAt: { lt: now },
           allowVirtualAfterEnd: true,
         },
-        select: { id: true, accessCode: true, timeLimitMinutes: true },
+        orderBy: { endsAt: 'desc' },
+        select: { id: true, timeLimitMinutes: true },
       }),
     ]);
+    if (upcomingContest && !runningContest) {
+      throw new NotFoundException('Đề thi gắn với kỳ thi chưa đến giờ mở.');
+    }
     if (!exam.published && !runningContest && !virtualContest) {
       throw new NotFoundException('Đề thi đang nằm trong kho nội bộ và chưa đến giờ mở kỳ thi.');
     }
     const base = summarize(exam);
     const activeContest = runningContest ?? virtualContest;
     const requiresAccessCode = Boolean(
-      exam.accessCode?.trim() || activeContest?.accessCode?.trim(),
+      exam.accessCode?.trim() || runningContest?.accessCode?.trim(),
     );
     const modes: Array<'SIMULATION' | 'PRACTICE'> = runningContest
       ? ['SIMULATION']

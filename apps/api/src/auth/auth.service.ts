@@ -113,6 +113,17 @@ export class AuthService {
       if (a.length !== b.length || !timingSafeEqual(a, b))
         throw new ForbiddenException('Phiên xác thực thao tác không hợp lệ.');
     }
+    const allowedWhileMustChange = new Set([
+      '/api/v1/auth/me',
+      '/api/v1/auth/change-password',
+      '/api/v1/auth/logout',
+      '/api/v1/auth/refresh',
+    ]);
+    if (session.user.mustChangePassword && !allowedWhileMustChange.has(req.path)) {
+      throw new ForbiddenException(
+        'Bạn bắt buộc phải đổi mật khẩu lần đầu trước khi sử dụng hệ thống.',
+      );
+    }
     return true;
   }
   async logout(req: AuthRequest, res: Response) {

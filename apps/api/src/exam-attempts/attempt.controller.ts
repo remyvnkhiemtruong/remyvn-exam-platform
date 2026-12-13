@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Inject, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiCookieAuth } from '@nestjs/swagger';
 import { z } from 'zod';
 import { AuthGuard } from '../auth/auth.guard.ts';
@@ -24,7 +25,9 @@ export class AttemptController {
   @Get('student/attempts') mine(@Req() req: AuthRequest) {
     return this.attempts.mine(req.user.id);
   }
-  @Post('exams/:id/attempts') start(
+  @Post('exams/:id/attempts')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  start(
     @Param('id') id: string,
     @Body() body: unknown,
     @Req() req: AuthRequest,
@@ -80,7 +83,7 @@ export class AttemptController {
     const input = z
       .object({
         baseRevision: z.number().int().nonnegative(),
-        changes: z.record(z.string().max(100), answer).refine((x) => Object.keys(x).length <= 50),
+        changes: z.record(z.string().max(100), answer).refine((x) => Object.keys(x).length <= 200),
         currentQuestion: z.number().int().positive().optional(),
       })
       .strict()

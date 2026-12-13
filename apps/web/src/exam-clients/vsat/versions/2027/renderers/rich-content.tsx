@@ -64,8 +64,11 @@ function MathText({ text }: { text: string }) {
 }
 
 function isSafeImageSrc(src?: string): boolean {
-  if (!src) return false;
-  return src.startsWith('/images/') || src.startsWith('/api/v1/uploads/');
+  if (!src || src.includes('..')) return false;
+  return (
+    /^\/images\/[a-zA-Z0-9._/-]+$/.test(src) ||
+    /^\/api\/v1\/uploads\/[0-9a-f-]{36}\.(?:png|jpg|jpeg|webp|gif)$/.test(src)
+  );
 }
 
 export function RichContent({ content }: { content: Content }) {
@@ -76,7 +79,7 @@ export function RichContent({ content }: { content: Content }) {
   return (
     <>
       <span className="rich-text">
-        <MathText text={content.text} />
+        <MathText text={content.text ?? ''} />
       </span>
       {formulaHtml && (
         <span

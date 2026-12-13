@@ -133,7 +133,7 @@ html:has(.vsat-room) {
   width: 81%;
   max-width: 1440px;
   margin: 0 auto;
-  padding: 102px 0 54px;
+  padding: 102px 0 88px;
 }
 .section-banner {
   background: var(--room-cyan);

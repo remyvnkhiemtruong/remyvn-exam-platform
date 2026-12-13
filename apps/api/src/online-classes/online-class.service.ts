@@ -387,8 +387,11 @@ export class OnlineClassService {
       this.db.onlineClass.findUnique({ where: { id: classId } }),
       this.db.contest.findUnique({ where: { id: contestId } }),
     ]);
-    if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
+    if (!cls) throw new NotFoundException('Không tìm thấy lớp học trực tuyến.');
     if (!contest) throw new NotFoundException('Không tìm thấy kỳ thi.');
+    if (contest.onlineClassId && contest.onlineClassId !== classId) {
+      throw new BadRequestException('Kỳ thi này đã được gán cho một lớp học khác. Vui lòng gỡ khỏi lớp cũ trước.');
+    }
     return this.db.$transaction(async (tx) => {
       const updated = await tx.contest.update({
         where: { id: contestId },
@@ -577,6 +580,7 @@ export class OnlineClassService {
         version: {
           select: {
             examId: true,
+            maxPoints: true,
             exam: { select: { title: true, typeCode: true } },
           },
         },
@@ -601,7 +605,7 @@ export class OnlineClassService {
         className: a.user.className ?? '',
         status: a.status,
         score,
-        maxPoints: g.maxPoints ?? 0,
+        maxPoints: g.maxPoints ?? a.version.maxPoints,
         startedAt: a.startedAt.toISOString(),
         submittedAt: a.submittedAt?.toISOString() ?? null,
         elapsedSeconds,

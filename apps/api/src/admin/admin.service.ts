@@ -15,7 +15,7 @@ import {
   getScoringRuleForExam,
   QUESTION_KIND_LABELS,
 } from '../../../../packages/exam-config/src/index.ts';
-import { validAnswer } from '../../../../packages/exam-core/src/index.ts';
+import { validAnswer, validatePaperIntegrity } from '../../../../packages/exam-core/src/index.ts';
 import type {
   AnswerKey,
   Paper,
@@ -192,6 +192,20 @@ export class AdminService {
         };
       }),
     };
+  }
+
+  async listExamTypeSubjects(typeCode: string) {
+    const subjects = await this.db.subject.findMany({
+      where: { typeCode },
+      orderBy: { name: 'asc' },
+      select: { slug: true, name: true, typeCode: true },
+    });
+    return subjects.map((s) => ({
+      slug: s.slug,
+      name: s.name,
+      typeCode: s.typeCode,
+      examCount: 0,
+    }));
   }
 
   async updateExamTypeStatus(actorId: string, code: string, status: 'ACTIVE' | 'DISABLED') {
@@ -480,12 +494,17 @@ export class AdminService {
     if (input.active !== undefined) data.active = input.active;
     if (input.examAccess !== undefined) data.examAccess = input.examAccess;
     if (input.grade !== undefined) data.grade = input.grade;
-    if (input.className !== undefined) data.className = input.className;
-    if (input.password) data.passwordHash = await hashPassword(input.password);
+    if (input.className !== undefined) {
+      data.className = input.className?.trim() || null;
+    }
+    if (input.password) {
+      data.passwordHash = await hashPassword(input.password);
+      data.mustChangePassword = true;
+    }
 
     const updated = await this.db.$transaction(async (tx) => {
       const user = await tx.user.update({ where: { id }, data });
-      if (input.active === false) {
+      if (input.active === false || input.password) {
         await tx.session.deleteMany({ where: { userId: id } });
       }
       await tx.auditLog.create({
@@ -530,7 +549,7 @@ export class AdminService {
     if (input.userIds?.length) {
       where.id = { in: input.userIds };
     } else if (input.className) {
-      where.className = input.className;
+      where.className = { equals: input.className.trim(), mode: 'insensitive' };
     } else if (input.grade) {
       where.grade = input.grade;
     } else if (!input.allStudents) {
@@ -1050,8 +1069,14 @@ export class AdminService {
     if (input.paper && input.answerKey) {
       paper = input.paper;
       answerKey = input.answerKey;
-      if (!paper.questions.length) {
+      if (!Array.isArray(paper.questions) || !paper.questions.length) {
         throw new BadRequestException('Đề thi phải có ít nhất 1 câu hỏi.');
+      }
+      if (!Array.isArray(paper.sections)) paper.sections = [];
+      if (!Array.isArray(paper.passages)) paper.passages = [];
+      const integrity = validatePaperIntegrity(paper);
+      if (!integrity.valid) {
+        throw new BadRequestException(`Cấu trúc đề thi không hợp lệ: ${integrity.errors[0]}`);
       }
       for (const q of paper.questions) {
         if (!answerKey[q.id] || !validAnswer(q, answerKey[q.id]!.value)) {
@@ -1274,11 +1299,11 @@ export class AdminService {
         id: sectionId,
         title: rule.sectionTitle?.trim() || defaults.title,
         instruction: rule.sectionInstruction?.trim() || defaults.instruction,
-        maxPoints: Math.round(sectionPoints),
+        maxPoints: Math.round(sectionPoints * 100) / 100,
       });
     }
 
-    const totalPoints = Math.round(questions.reduce((s, q) => s + q.maxPoints, 0));
+    const totalPoints = Math.round(questions.reduce((s, q) => s + q.maxPoints, 0) * 100) / 100;
     const paper: Paper = { questions, passages: [], sections };
 
     const created = await this.db.$transaction(async (tx) => {

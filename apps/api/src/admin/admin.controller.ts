@@ -100,6 +100,11 @@ export class AdminController {
     return this.admin.listExamTypes();
   }
 
+  @Get('exam-types/:code/subjects')
+  listExamTypeSubjects(@Param('code') code: string) {
+    return this.admin.listExamTypeSubjects(code.toUpperCase());
+  }
+
   @Patch('exam-types/:code')
   updateExamTypeStatus(
     @Req() req: AuthRequest,
@@ -177,6 +182,9 @@ export class AdminController {
       })
       .strict()
       .parse(body);
+    if (input.allStudents && !req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền áp dụng phân quyền toàn trường.');
+    }
     return this.admin.bulkSetExamAccess(req.user.id, input);
   }
 
@@ -389,6 +397,7 @@ export class AdminController {
 
   @Get('attempts')
   listAttempts(@Query('limit') limit?: string) {
-    return this.admin.listAttempts(Number(limit) || 50);
+    const clamped = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 50));
+    return this.admin.listAttempts(clamped);
   }
 }

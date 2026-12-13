@@ -15,7 +15,39 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { Throttle } from '@nestjs/throttler';
 import { AdminGuard } from '../admin/admin.guard.ts';
+
+function detectImageType(buf: Buffer): 'png' | 'jpg' | 'gif' | 'webp' | null {
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'png';
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'jpg';
+  }
+  if (buf.length >= 6) {
+    const hdr = buf.subarray(0, 6).toString('ascii');
+    if (hdr === 'GIF87a' || hdr === 'GIF89a') return 'gif';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
 
 const UPLOAD_DIR = process.env.EXAM_UPLOAD_DIR || '/tmp/exam-uploads';
 const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -43,6 +75,7 @@ const SAFE_FILENAME = /^[0-9a-f-]{36}\.(png|jpg|jpeg|webp|gif)$/;
 export class UploadController {
   @ApiCookieAuth('exam_session')
   @UseGuards(AdminGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Post('admin/uploads/image')
   async uploadImage(@Body() body: unknown) {
     const input = z
@@ -68,6 +101,12 @@ export class UploadController {
     if (buffer.length === 0 || buffer.length > MAX_BYTES) {
       throw new BadRequestException('Kích thước ảnh phải từ 1 byte đến 5 MB.');
     }
+    const detected = detectImageType(buffer);
+    if (!detected || detected !== ext) {
+      throw new BadRequestException(
+        'Nội dung tệp ảnh không khớp với định dạng khai báo (PNG, JPG, WEBP, GIF).',
+      );
+    }
 
     await mkdir(UPLOAD_DIR, { recursive: true });
     const filename = `${randomUUID()}.${ext}`;
@@ -91,6 +130,8 @@ export class UploadController {
     try {
       const data = await readFile(join(UPLOAD_DIR, filename));
       res.setHeader('Content-Type', mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       res.send(data);
     } catch {

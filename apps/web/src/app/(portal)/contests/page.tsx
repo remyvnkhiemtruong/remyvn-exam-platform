@@ -44,7 +44,7 @@ type ScoreboardResponse = {
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
-  return `${m}p ${String(s).padStart(2, '0')}s`;
+  return `${m} phút ${String(s).padStart(2, '0')} giây`;
 }
 
 export default function ContestsPage() {
@@ -81,16 +81,7 @@ export default function ContestsPage() {
 
   return (
     <div className="container section">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'flex-end',
-          flexWrap: 'wrap',
-          gap: '16px',
-          marginBottom: '24px',
-        }}
-      >
+      <div className="portal-page-bar">
         <PageHeading eyebrow="LỊCH THI & PHÒNG THI" title="Kỳ thi" />
         {user.data && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
@@ -100,7 +91,7 @@ export default function ContestsPage() {
                 alignItems: 'center',
                 gap: '6px',
                 fontSize: '0.875rem',
-                color: 'var(--text-muted)',
+                color: 'var(--muted)',
                 cursor: 'pointer',
               }}
             >
@@ -111,7 +102,7 @@ export default function ContestsPage() {
               />
               Ẩn kỳ thi riêng tư
             </label>
-            <div style={{ position: 'relative' }}>
+            <div style={{ position: 'relative', maxWidth: '100%' }}>
               <Search
                 size={15}
                 aria-hidden="true"
@@ -120,7 +111,7 @@ export default function ContestsPage() {
                   left: '10px',
                   top: '50%',
                   transform: 'translateY(-50%)',
-                  color: 'var(--text-muted)',
+                  color: 'var(--muted)',
                 }}
               />
               <input
@@ -161,7 +152,7 @@ export default function ContestsPage() {
         <Empty
           icon={<Calendar size={32} aria-hidden="true" />}
           title="Chưa có kỳ thi nào"
-          description="Khi quản trị viên hoặc giáo viên tạo lịch thi mới, kỳ thi sẽ xuất hiện tại đây."
+          description="Kỳ thi sẽ hiển thị tại đây khi có lịch mới."
         />
       ) : (
         <div style={{ display: 'grid', gap: '32px' }}>
@@ -327,7 +318,7 @@ export default function ContestsPage() {
                                 className="button button-secondary button-small"
                                 href={`/exams/${c.examId}`}
                               >
-                                Thi ảo / Luyện tập
+                                Luyện tập
                               </Link>
                             )}
                             {c.scoreboardAvailable && (
@@ -356,28 +347,10 @@ export default function ContestsPage() {
           role="dialog"
           aria-modal="true"
           aria-label={`Bảng xếp hạng ${scoreboardContest.title}`}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
-            display: 'grid',
-            placeItems: 'center',
-            padding: '16px',
-            zIndex: 60,
-          }}
+          className="portal-modal-overlay"
           onClick={() => setScoreboardContest(null)}
         >
-          <div
-            className="admin-card"
-            style={{
-              width: '100%',
-              maxWidth: '760px',
-              maxHeight: '85vh',
-              overflow: 'auto',
-              padding: '24px',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
             <div
               style={{
                 display: 'flex',

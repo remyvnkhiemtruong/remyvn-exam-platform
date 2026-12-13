@@ -95,7 +95,7 @@ export default function OnlineClassPage() {
 
   return (
     <div className="container section">
-      <PageHeading eyebrow="LỚP HỌC TRỰC TUYẾN" title="Lớp học online" />
+      <PageHeading eyebrow="HỌC TẬP" title="Lớp học trực tuyến" />
 
       {user.isPending ? (
         <div className="skeleton-list" role="status" aria-label="Đang kiểm tra tài khoản">
@@ -105,8 +105,8 @@ export default function OnlineClassPage() {
       ) : !user.data ? (
         <Empty
           icon={<Lock size={32} aria-hidden="true" />}
-          title="Đăng nhập để xem lớp học online"
-          description="Chỉ học sinh được cấp quyền mới có thể xem danh sách lớp, lịch học và kỳ thi của lớp."
+          title="Đăng nhập để xem lớp học trực tuyến"
+          description="Chỉ học sinh được cấp quyền mới có thể truy cập lớp học."
           action={
             <Link className="button button-primary" href="/login?next=/online-class">
               Đăng nhập ngay
@@ -123,17 +123,17 @@ export default function OnlineClassPage() {
       ) : !classes.data?.permitted ? (
         <Empty
           icon={<Lock size={32} aria-hidden="true" />}
-          title="Chưa được cấp quyền lớp học online"
+          title="Chưa được cấp quyền lớp học trực tuyến"
           description={
             classes.data?.reason ??
-            'Tài khoản của bạn chưa được mở quyền tham gia lớp học online.'
+            'Tài khoản chưa được cấp quyền tham gia lớp học trực tuyến.'
           }
         />
       ) : !items.length ? (
         <Empty
           icon={<Calendar size={32} aria-hidden="true" />}
-          title="Chưa có lớp học online"
-          description="Khi giáo viên mở lớp học mới cho bạn, lớp học sẽ tự động hiển thị tại đây."
+          title="Chưa có lớp học trực tuyến"
+          description="Lớp học sẽ hiển thị tại đây khi giáo viên thêm bạn vào lớp."
         />
       ) : (
         <div style={{ display: 'grid', gap: '28px' }}>
@@ -147,7 +147,7 @@ export default function OnlineClassPage() {
                 <thead>
                   <tr>
                     <th>Lớp học</th>
-                    <th>Môn & Giảng viên</th>
+                    <th>Môn & Giáo viên</th>
                     <th>Nội dung</th>
                     <th style={{ textAlign: 'right' }}>Thao tác</th>
                   </tr>
@@ -159,9 +159,7 @@ export default function OnlineClassPage() {
                       <tr
                         key={cls.id}
                         style={
-                          isSelected
-                            ? { background: 'var(--surface-subtle, #f1f5f9)' }
-                            : undefined
+                          isSelected ? { background: 'var(--soft-blue)' } : undefined
                         }
                       >
                         <td>
@@ -297,11 +295,11 @@ export default function OnlineClassPage() {
                                   rel="noopener noreferrer"
                                   className="button button-primary button-small"
                                 >
-                                  <Video size={14} aria-hidden="true" /> Vào Google Meet{' '}
+                                  <Video size={14} aria-hidden="true" /> Vào phòng học{' '}
                                   <ExternalLink size={13} aria-hidden="true" />
                                 </a>
                               ) : (
-                                <span className="portal-table-sub">Chờ link Google Meet</span>
+                                <span className="portal-table-sub">Chưa có liên kết phòng học</span>
                               )
                             ) : item.status === 'UPCOMING' ? (
                               <span className="portal-table-sub">Mở trước giờ học 10 phút</span>
@@ -312,7 +310,7 @@ export default function OnlineClassPage() {
                                 rel="noopener noreferrer"
                                 className="button button-secondary button-small"
                               >
-                                <PlayCircle size={14} aria-hidden="true" /> Xem lại YouTube
+                                <PlayCircle size={14} aria-hidden="true" /> Xem lại bài giảng
                               </a>
                             ) : (
                               <span className="portal-table-sub">Chưa có video xem lại</span>
@@ -327,7 +325,7 @@ export default function OnlineClassPage() {
                 <Empty
                   icon={<Trophy size={28} aria-hidden="true" />}
                   title="Chưa có kỳ thi nào được gán cho lớp này"
-                  description="Khi giáo viên gán kỳ thi cho lớp học, danh sách kỳ thi sẽ hiển thị tại đây."
+                  description="Kỳ thi của lớp sẽ hiển thị tại đây khi được giáo viên gán."
                 />
               ) : (
                 <div className="portal-table-wrap">
@@ -377,13 +375,13 @@ export default function OnlineClassPage() {
                                 href={`/exams/${ct.examId}`}
                                 className="button button-primary button-small"
                               >
-                                <Trophy size={14} aria-hidden="true" /> Vào phòng thi
+                                <Trophy size={14} aria-hidden="true" /> Vào thi
                               </Link>
                             ) : ct.status === 'UPCOMING' ? (
                               <span className="portal-table-sub">Chờ đến giờ mở</span>
                             ) : (
                               <Link href="/contests" className="button button-secondary button-small">
-                                <Trophy size={14} aria-hidden="true" /> Xem kết quả / BXH
+                                <Trophy size={14} aria-hidden="true" /> Xem bảng xếp hạng
                               </Link>
                             )}
                           </td>

@@ -16,8 +16,10 @@ export default async function ExamInstructionsPage({
   const sp = await searchParams;
   const low = examCode.toLowerCase();
   if (!['vsat', 'vact', 'hsca', 'thpt'].includes(low)) notFound();
-  const exam = await publicApi<ExamDetail>(`/exams/${examId}`).catch(() => null);
+  const exam = await publicApi<ExamDetail>(`/exams/${encodeURIComponent(examId)}`).catch(
+    () => null,
+  );
   if (!exam) notFound();
-  const mode: Mode = sp.mode === 'SIMULATION' ? 'SIMULATION' : 'PRACTICE';
+  const mode: Mode = sp.mode === 'PRACTICE' ? 'PRACTICE' : 'SIMULATION';
   return <Instructions exam={exam} mode={mode} />;
 }

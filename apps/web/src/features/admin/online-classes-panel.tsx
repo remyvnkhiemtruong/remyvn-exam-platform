@@ -270,14 +270,14 @@ export function OnlineClassesPanel() {
           method: 'POST',
           body: JSON.stringify({ ...payload, published: true }),
         });
-        setNotice({ kind: 'success', text: `Đã tạo lớp học online "${payload.title}".` });
+        setNotice({ kind: 'success', text: `Đã tạo lớp học trực tuyến "${payload.title}".` });
       }
       resetForm();
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Lưu lớp học online thất bại.',
+        text: err instanceof Error ? err.message : 'Lưu lớp học trực tuyến thất bại.',
       });
     } finally {
       setBusy(false);
@@ -392,14 +392,14 @@ export function OnlineClassesPanel() {
       setNotice({
         kind: 'success',
         text: url
-          ? `Đã lưu link YouTube cho "${session.title}".`
-          : `Đã gỡ link YouTube cho "${session.title}".`,
+          ? `Đã lưu video xem lại cho "${session.title}".`
+          : `Đã gỡ video xem lại cho "${session.title}".`,
       });
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Cập nhật link YouTube thất bại.',
+        text: err instanceof Error ? err.message : 'Cập nhật video xem lại thất bại.',
       });
     } finally {
       setBusy(false);
@@ -514,7 +514,7 @@ export function OnlineClassesPanel() {
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2000);
     } catch {
-      setNotice({ kind: 'error', text: 'Không sao chép được link Google Meet.' });
+      setNotice({ kind: 'error', text: 'Không sao chép được liên kết phòng học.' });
     }
   }
 
@@ -573,12 +573,8 @@ export function OnlineClassesPanel() {
         <div className="admin-card-head">
           <h2>
             <PlusCircle size={18} aria-hidden="true" />{' '}
-            {editingId ? 'Chỉnh sửa lớp học online' : 'Tạo lớp học online mới'}
+            {editingId ? 'Chỉnh sửa lớp học trực tuyến' : 'Tạo lớp học trực tuyến'}
           </h2>
-          <p>
-            Quản lý toàn diện lớp học: lịch học Google Meet/YouTube, danh sách học sinh, kỳ thi gán
-            cho lớp và theo dõi bài làm / điểm số.
-          </p>
         </div>
         <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
           <label>
@@ -601,7 +597,7 @@ export function OnlineClassesPanel() {
             />
           </label>
           <label>
-            Giảng viên *
+            Giáo viên *
             <input
               className="admin-input"
               required
@@ -611,7 +607,7 @@ export function OnlineClassesPanel() {
             />
           </label>
           <label>
-            Link Google Meet mặc định (https://) *
+            Liên kết phòng học mặc định *
             <input
               className="admin-input"
               type="url"
@@ -649,7 +645,7 @@ export function OnlineClassesPanel() {
               onChange={(e) => setAccessMode(e.target.value as 'OPEN_TO_ALLOWED' | 'RESTRICTED')}
             >
               <option value="OPEN_TO_ALLOWED">Tất cả học sinh được cấp quyền</option>
-              <option value="RESTRICTED">Chỉ học sinh trong lớp / Khối-Lớp được phép</option>
+              <option value="RESTRICTED">Chỉ định theo học sinh, khối hoặc lớp</option>
             </select>
           </label>
           {accessMode === 'RESTRICTED' && (
@@ -687,7 +683,7 @@ export function OnlineClassesPanel() {
           <div className="admin-form-full admin-actions-inline">
             <button type="submit" className="button button-primary" disabled={busy}>
               <BookOpen size={16} aria-hidden="true" />{' '}
-              {editingId ? 'Lưu thay đổi lớp học' : 'Tạo lớp học online'}
+              {editingId ? 'Lưu thay đổi' : 'Tạo lớp học'}
             </button>
             {editingId && (
               <button
@@ -705,14 +701,14 @@ export function OnlineClassesPanel() {
 
       <section className="admin-card">
         <div className="admin-card-head">
-          <h2>Danh sách lớp học online ({filteredItems.length})</h2>
+          <h2>Danh sách lớp học ({filteredItems.length})</h2>
           <div className="admin-actions-inline" style={{ marginTop: '12px' }}>
             <input
               className="admin-input"
               style={{ maxWidth: '280px' }}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm tên lớp, môn học, giảng viên..."
+              placeholder="Tìm tên lớp, môn học, giáo viên..."
             />
             <select
               className="admin-select"
@@ -723,7 +719,7 @@ export function OnlineClassesPanel() {
               }
             >
               <option value="ALL">Tất cả trạng thái</option>
-              <option value="LIVE">Đang học (LIVE)</option>
+              <option value="LIVE">Đang diễn ra</option>
               <option value="UPCOMING">Sắp diễn ra</option>
               <option value="ENDED">Đã kết thúc</option>
             </select>
@@ -766,7 +762,7 @@ export function OnlineClassesPanel() {
                 return (
                   <tr
                     key={item.id}
-                    style={isSelected ? { background: 'var(--surface-subtle, #f8fafc)' } : undefined}
+                    style={isSelected ? { background: 'var(--soft-blue)' } : undefined}
                   >
                     <td>
                       <strong>{item.title}</strong>
@@ -777,7 +773,7 @@ export function OnlineClassesPanel() {
                     <td>
                       <div className="admin-actions-inline">
                         <span className="admin-tag admin-tag-muted">
-                          <Users size={12} aria-hidden="true" /> {item.memberCount ?? 0} HS
+                          <Users size={12} aria-hidden="true" /> {item.memberCount ?? 0} học sinh
                         </span>
                         <span className="admin-tag admin-tag-muted">
                           <Calendar size={12} aria-hidden="true" /> {item.sessions.length} buổi
@@ -795,7 +791,9 @@ export function OnlineClassesPanel() {
                         <span
                           className={`admin-tag ${item.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
                         >
-                          {item.accessMode === 'RESTRICTED' ? 'Riêng tư theo lớp' : 'Mở cho HS được phép'}
+                          {item.accessMode === 'RESTRICTED'
+                            ? 'Giới hạn theo lớp'
+                            : 'Mở cho học sinh được phép'}
                         </span>
                       </div>
                     </td>
@@ -848,7 +846,7 @@ export function OnlineClassesPanel() {
               {!listQuery.isPending && !listQuery.error && !filteredItems.length && (
                 <tr>
                   <td colSpan={4} className="admin-table-empty">
-                    Chưa có lớp học online phù hợp.
+                    Chưa có lớp học phù hợp.
                   </td>
                 </tr>
               )}
@@ -917,7 +915,7 @@ export function OnlineClassesPanel() {
                   />
                 </label>
                 <label>
-                  Link Google Meet (để trống dùng link mặc định)
+                  Liên kết phòng học (để trống dùng liên kết mặc định)
                   <input
                     className="admin-input"
                     type="url"
@@ -1023,13 +1021,13 @@ export function OnlineClassesPanel() {
                               }`}
                             >
                               {s.status === 'LIVE'
-                                ? 'Đang học'
+                                ? 'Đang diễn ra'
                                 : s.status === 'ENDED'
                                   ? 'Đã kết thúc'
                                   : 'Sắp diễn ra'}
                             </span>
                             {s.youtubeUrl && (
-                              <span className="admin-tag admin-tag-success">Có YouTube</span>
+                              <span className="admin-tag admin-tag-success">Có video xem lại</span>
                             )}
                           </div>
                         </td>
@@ -1041,7 +1039,7 @@ export function OnlineClassesPanel() {
                               rel="noopener noreferrer"
                               className="button button-secondary button-small"
                             >
-                              <ExternalLink size={14} aria-hidden="true" /> Meet
+                              <ExternalLink size={14} aria-hidden="true" /> Phòng học
                             </a>
                             <button
                               type="button"
@@ -1050,11 +1048,11 @@ export function OnlineClassesPanel() {
                             >
                               {copiedId === s.id ? (
                                 <>
-                                  <Check size={14} aria-hidden="true" /> Đã chép
+                                  <Check size={14} aria-hidden="true" /> Đã sao chép
                                 </>
                               ) : (
                                 <>
-                                  <Copy size={14} aria-hidden="true" /> Copy
+                                  <Copy size={14} aria-hidden="true" /> Sao chép
                                 </>
                               )}
                             </button>
@@ -1068,7 +1066,7 @@ export function OnlineClassesPanel() {
                               }}
                             >
                               <Youtube size={14} aria-hidden="true" />{' '}
-                              {s.youtubeUrl ? 'Sửa YT' : 'Import YT'}
+                              {s.youtubeUrl ? 'Sửa video' : 'Thêm video'}
                             </button>
                             <button
                               type="button"
@@ -1151,7 +1149,7 @@ export function OnlineClassesPanel() {
                     <tr>
                       <th>Học sinh</th>
                       <th>Khối / Lớp</th>
-                      <th>Quyền thi</th>
+                      <th>Quyền làm đề</th>
                       <th>Thao tác</th>
                     </tr>
                   </thead>
@@ -1190,7 +1188,7 @@ export function OnlineClassesPanel() {
                           <span
                             className={`admin-tag ${m.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
                           >
-                            {m.examAccess ? 'Đã mở quyền' : 'Chưa mở'}
+                            {m.examAccess ? 'Được làm đề' : 'Chưa cấp quyền'}
                           </span>
                         </td>
                         <td>

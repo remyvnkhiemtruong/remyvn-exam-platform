@@ -16,9 +16,10 @@ export interface RendererProps {
   disabled: boolean;
 }
 export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: RendererProps) {
-  const values: (boolean | null)[] = Array.isArray(value)
-    ? value.map((v) => (typeof v === 'boolean' ? v : null))
-    : q.statements!.map(() => null);
+  const statements = q.statements ?? [];
+  const values: (boolean | null)[] = Array.from({ length: statements.length }, (_, idx) =>
+    Array.isArray(value) && typeof value[idx] === 'boolean' ? value[idx] : null,
+  );
   return (
     <div className="table-scroll">
       <table className="tf-table">
@@ -30,7 +31,7 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
           </tr>
         </thead>
         <tbody>
-          {q.statements!.map((statement, i) => (
+          {statements.map((statement, i) => (
             <tr key={i}>
               {[true, false].map((choice) => (
                 <td key={String(choice)}>
@@ -50,7 +51,7 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
               ))}
               <td>
                 <strong>{i + 1}. </strong>
-                <RichContent content={stripLeadingPrefix(statement, /^\s*\d+[.)]\s+/)} />
+                <RichContent content={stripLeadingPrefix(statement, /^\s*(?:\d+|[a-dA-D])[.)]\s+/)} />
               </td>
             </tr>
           ))}
@@ -60,10 +61,11 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
   );
 }
 export function VSATSingleChoice({ question: q, value, onChange, disabled }: RendererProps) {
+  const options = q.options ?? [];
   return (
     <fieldset className="single-choice" disabled={disabled}>
       <legend className="sr-only">Đáp án câu {q.number}</legend>
-      {q.options!.map((o) => (
+      {options.map((o) => (
         <label key={o.id}>
           <input
             type="radio"
@@ -82,9 +84,10 @@ export function VSATSingleChoice({ question: q, value, onChange, disabled }: Ren
   );
 }
 export function VSATMatchingDropdown({ question: q, value, onChange, disabled }: RendererProps) {
-  const values: (string | null)[] = Array.isArray(value)
-    ? value.map((v) => (typeof v === 'string' ? v : null))
-    : q.items!.map(() => null);
+  const items = q.items ?? [];
+  const values: (string | null)[] = Array.from({ length: items.length }, (_, idx) =>
+    Array.isArray(value) && typeof value[idx] === 'string' ? value[idx] : null,
+  );
   return (
     <>
       <div className="table-scroll">

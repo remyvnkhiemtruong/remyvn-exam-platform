@@ -23,7 +23,6 @@ export function Failure({
               <RefreshCw size={14} aria-hidden="true" /> Thử lại
             </button>
           )}
-          <Link href="/help">Xem hướng dẫn hỗ trợ</Link>
         </div>
       </div>
     </div>
@@ -86,13 +85,13 @@ export function PageHeading({
 }: {
   eyebrow: string;
   title: string;
-  description: string;
+  description?: string;
 }) {
   return (
     <div className="page-heading">
       <p className="eyebrow">{eyebrow}</p>
       <h1>{title}</h1>
-      <p>{description}</p>
+      {description && <p>{description}</p>}
     </div>
   );
 }

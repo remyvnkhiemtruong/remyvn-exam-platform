@@ -270,8 +270,9 @@ export function AdminDashboard() {
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const isAdmin =
-    Boolean(user.data?.roles?.includes('ADMIN')) || Boolean(user.data?.roles?.includes('TEACHER'));
+  const isSuperAdmin = Boolean(user.data?.roles?.includes('ADMIN'));
+  const isAdmin = isSuperAdmin || Boolean(user.data?.roles?.includes('TEACHER'));
+  const [accessUserIdsDraft, setAccessUserIdsDraft] = useState<string[]>([]);
 
   const [bankType, setBankType] = useState<ContinuousType>('VSAT');
   const [genType, setGenType] = useState<ContinuousType>('VSAT');
@@ -279,13 +280,13 @@ export function AdminDashboard() {
 
   const subjectsQuery = useQuery({
     queryKey: ['admin-subjects', bankType],
-    queryFn: () => api<Subject[]>(`/exam-types/${bankType}/subjects`),
+    queryFn: () => api<Subject[]>(`/admin/exam-types/${bankType}/subjects`),
     enabled: isAdmin,
   });
 
   const genSubjectsQuery = useQuery({
     queryKey: ['admin-subjects', genType],
-    queryFn: () => api<Subject[]>(`/exam-types/${genType}/subjects`),
+    queryFn: () => api<Subject[]>(`/admin/exam-types/${genType}/subjects`),
     enabled: isAdmin && tab === 'generator',
   });
 
@@ -854,6 +855,7 @@ export function AdminDashboard() {
       setAccessModeDraft(cfg.accessMode);
       setAccessGradesDraft(cfg.grades);
       setAccessClassesDraft(cfg.classNames);
+      setAccessUserIdsDraft(cfg.users.map((u) => u.id));
     } catch (err) {
       showMsg('error', err instanceof Error ? err.message : 'Không tải được cấu hình phân quyền đề.');
     } finally {
@@ -872,7 +874,7 @@ export function AdminDashboard() {
           accessMode: accessModeDraft,
           grades: accessModeDraft === 'RESTRICTED' ? accessGradesDraft : [],
           classNames: accessModeDraft === 'RESTRICTED' ? accessClassesDraft : [],
-          userIds: [],
+          userIds: accessModeDraft === 'RESTRICTED' ? accessUserIdsDraft : [],
         }),
       });
       showMsg('success', 'Đã lưu cấu hình phân quyền truy cập đề thi.');
@@ -954,40 +956,39 @@ export function AdminDashboard() {
   const TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
     overview: {
       title: 'Tổng quan hệ thống',
-      subtitle: 'Số liệu thực tế từ cơ sở dữ liệu nền tảng thi trực tuyến',
+      subtitle: 'Thống kê hoạt động hệ thống',
     },
     contests: {
       title: 'Quản lý kỳ thi',
-      subtitle:
-        'Cấu hình cửa sổ thời gian (Window), mã truy cập riêng tư, đóng băng bảng xếp hạng và thi ảo sau kỳ thi',
+      subtitle: 'Quản lý lịch thi, khung giờ, mã truy cập và bảng xếp hạng',
     },
     exams: {
       title: 'Quản lý đề thi',
-      subtitle: 'Xuất bản, đặt mã kỳ thi, kết thúc kỳ thi và phân quyền theo khối/lớp',
+      subtitle: 'Xuất bản, đặt mã truy cập và phân quyền đề thi',
     },
     'online-classes': {
-      title: 'Lớp học online',
-      subtitle: 'Quản lý lịch Google Meet (tự mở khi đến giờ), phân quyền lớp và import link YouTube xem lại',
+      title: 'Lớp học trực tuyến',
+      subtitle: 'Quản lý lớp học, lịch học, học sinh và video xem lại',
     },
     'exam-settings': {
-      title: 'Cài đặt kỳ thi',
-      subtitle: 'Bật / tắt hiển thị từng kỳ thi (V-SAT, THPT, HSA, QDA, V-ACT, H-SCA) trên hệ thống',
+      title: 'Hiển thị loại kỳ thi',
+      subtitle: 'Bật hoặc tắt hiển thị các loại kỳ thi trên hệ thống',
     },
     import: {
       title: 'Nhập đề thi',
-      subtitle: 'Nhập đề thi JSON chuẩn 5 dạng V-SAT và tự động lưu vào Ngân hàng câu hỏi',
+      subtitle: 'Tải lên hoặc dán tệp JSON đề thi',
     },
     bank: {
       title: 'Ngân hàng câu hỏi',
-      subtitle: 'Quản lý câu hỏi theo môn, dạng bài và độ khó để phục vụ sinh đề ngẫu nhiên',
+      subtitle: 'Quản lý câu hỏi theo môn, dạng bài và độ khó',
     },
     generator: {
       title: 'Sinh đề thi ngẫu nhiên',
-      subtitle: 'Thiết lập ma trận số câu theo từng dạng và tạo đề mới.',
+      subtitle: 'Tạo đề mới từ ngân hàng câu hỏi theo ma trận',
     },
     users: {
-      title: 'Học sinh & Phân quyền',
-      subtitle: 'Cấp hoặc thu hồi quyền truy cập đề theo khối, lớp hoặc từng học sinh.',
+      title: 'Tài khoản & Phân quyền',
+      subtitle: 'Quản lý tài khoản và quyền làm đề theo khối, lớp',
     },
   };
 
@@ -1011,10 +1012,12 @@ export function AdminDashboard() {
     {
       label: 'HỌC SINH & PHÂN QUYỀN',
       items: [
-        { id: 'users', label: 'Tài khoản & Cấp quyền', icon: Users },
+        { id: 'users', label: 'Tài khoản & Phân quyền', icon: Users },
         { id: 'contests', label: 'Quản lý kỳ thi', icon: BookOpen },
-        { id: 'online-classes', label: 'Lớp học online', icon: BookOpen },
-        { id: 'exam-settings', label: 'Cài đặt kỳ thi', icon: BookOpen },
+        { id: 'online-classes', label: 'Lớp học trực tuyến', icon: BookOpen },
+        ...(isSuperAdmin
+          ? [{ id: 'exam-settings' as const, label: 'Hiển thị loại kỳ thi', icon: BookOpen }]
+          : []),
       ],
     },
   ];
@@ -1036,7 +1039,7 @@ export function AdminDashboard() {
           <button
             type="button"
             className="icon-button"
-            aria-label={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+            aria-label={sidebarCollapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'}
             onClick={() => {
               if (mobileDrawerOpen) setMobileDrawerOpen(false);
               else setSidebarCollapsed((v) => !v);
@@ -1091,7 +1094,7 @@ export function AdminDashboard() {
           className="button button-secondary button-small"
           onClick={() => setMobileDrawerOpen(true)}
         >
-          <Menu size={16} /> Menu quản trị
+          <Menu size={16} /> Danh mục quản trị
         </button>
         <strong>{TAB_TITLES[tab].title}</strong>
       </div>
@@ -1333,7 +1336,7 @@ export function AdminDashboard() {
                             disabled={busy}
                             onClick={() => void handleSetAccessCode(exam)}
                           >
-                            {exam.accessCode ? 'Đổi mã kỳ thi' : 'Đặt mã kỳ thi'}
+                            {exam.accessCode ? 'Đổi mã truy cập' : 'Đặt mã truy cập'}
                           </button>
                           <button
                             type="button"
@@ -1811,8 +1814,8 @@ export function AdminDashboard() {
                           value={newQShortType}
                           onChange={(e) => setNewQShortType(e.target.value as 'TEXT' | 'NUMBER')}
                         >
-                          <option value="TEXT">Văn bản (TEXT)</option>
-                          <option value="NUMBER">Số (NUMBER)</option>
+                          <option value="TEXT">Văn bản</option>
+                          <option value="NUMBER">Số</option>
                         </select>
                       </div>
                     )}
@@ -2488,7 +2491,7 @@ export function AdminDashboard() {
                                 disabled={busy}
                                 onClick={() => void handleToggleUserExamAccess(u)}
                               >
-                                {u.examAccess ? 'Thu hồi đề' : 'Cấp quyền đề'}
+                                {u.examAccess ? 'Thu hồi quyền' : 'Cấp quyền'}
                               </button>
                             )}
                             <button
@@ -2508,7 +2511,7 @@ export function AdminDashboard() {
                                 setResetPasswordVal('');
                               }}
                             >
-                              <KeyRound size={14} /> Đổi MK
+                              <KeyRound size={14} /> Đổi mật khẩu
                             </button>
                           </div>
                           {resetUserId === u.id && (

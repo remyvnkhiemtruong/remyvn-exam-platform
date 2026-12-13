@@ -34,6 +34,7 @@ export class AuthController {
     return this.auth.refresh(req, res);
   }
   @Post('change-password')
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
   @UseGuards(AuthGuard)
   changePassword(@Req() req: AuthRequest, @Body() body: unknown) {
     const input = z

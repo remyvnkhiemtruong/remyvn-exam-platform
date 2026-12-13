@@ -23,6 +23,10 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
       setError('Mật khẩu mới phải có ít nhất 8 ký tự.');
       return;
     }
+    if (newPassword === currentPassword) {
+      setError('Mật khẩu mới không được trùng mật khẩu hiện tại.');
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setError('Mật khẩu xác nhận không khớp.');
       return;
@@ -54,8 +58,7 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
         </div>
         <h2 id="first-login-title">Đổi mật khẩu lần đầu</h2>
         <p className="first-login-desc">
-          Để bảo mật tài khoản <strong>{user.username}</strong>, bạn bắt buộc phải đổi mật khẩu mới
-          trước khi tiếp tục sử dụng hệ thống.
+          Đổi mật khẩu cho tài khoản <strong>{user.username}</strong> trước khi tiếp tục.
         </p>
 
         <label>
@@ -63,6 +66,7 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
           <input
             type="password"
             required
+            maxLength={200}
             autoComplete="current-password"
             value={currentPassword}
             onChange={(e) => setCurrentPassword(e.target.value)}
@@ -74,6 +78,7 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
             type="password"
             required
             minLength={8}
+            maxLength={128}
             autoComplete="new-password"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
@@ -85,6 +90,7 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
             type="password"
             required
             minLength={8}
+            maxLength={128}
             autoComplete="new-password"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
@@ -97,9 +103,31 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
           </div>
         )}
 
-        <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? 'Đang cập nhật...' : 'Xác nhận đổi mật khẩu'}
-        </button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="submit"
+            className="button button-primary"
+            style={{ flex: 1 }}
+            disabled={busy}
+          >
+            {busy ? 'Đang cập nhật...' : 'Xác nhận đổi mật khẩu'}
+          </button>
+          <button
+            type="button"
+            className="button button-secondary"
+            disabled={busy}
+            onClick={async () => {
+              try {
+                await api('/auth/logout', { method: 'POST', body: '{}' });
+              } finally {
+                client.setQueryData(['me'], null);
+                location.assign('/login');
+              }
+            }}
+          >
+            Đăng xuất
+          </button>
+        </div>
       </form>
     </div>
   );

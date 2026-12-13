@@ -40,17 +40,26 @@ export function gradePaper(
       if (q.kind === 'TRUE_FALSE' && Array.isArray(value) && Array.isArray(solution.value)) {
         const expected = solution.value;
         const n = expected.filter((v, i) => value[i] !== null && value[i] === v).length;
-        points = round2(rule.trueFalse[n] ?? 0);
+        const ruleFull = rule.trueFalse[expected.length] ?? 0;
+        const rawPts = rule.trueFalse[n] ?? 0;
+        points =
+          ruleFull > 0 && q.maxPoints > 0 && Math.abs(ruleFull - q.maxPoints) > 1e-6
+            ? round2((rawPts / ruleFull) * q.maxPoints)
+            : round2(Math.min(rawPts, q.maxPoints));
       } else if (q.kind === 'MATCHING' && Array.isArray(value) && Array.isArray(solution.value)) {
         const expected = solution.value;
-        points = round2(
-          expected.filter((v, i) => value[i] !== null && value[i] === v).length * rule.matchingItem,
-        );
+        const matched = expected.filter((v, i) => value[i] !== null && value[i] === v).length;
+        const rawPts = matched * rule.matchingItem;
+        const fullRulePts = expected.length * rule.matchingItem;
+        points =
+          fullRulePts > 0 && q.maxPoints > 0 && Math.abs(fullRulePts - q.maxPoints) > 1e-6
+            ? round2((matched / expected.length) * q.maxPoints)
+            : round2(Math.min(rawPts, q.maxPoints));
       } else if (q.kind === 'SINGLE_CHOICE') {
-        const unit = rule.singleChoice > 0 ? rule.singleChoice : q.maxPoints;
+        const unit = q.maxPoints > 0 ? q.maxPoints : rule.singleChoice;
         points = value === solution.value ? round2(unit) : 0;
       } else if (q.kind === 'SHORT_ANSWER' && typeof value === 'string') {
-        const accepted = solution.accepted ?? [String(solution.value)];
+        const accepted = solution.accepted?.length ? solution.accepted : [String(solution.value)];
         const correct = accepted.some((expected) => {
           if (solution.normalization === 'NUMBER') {
             const actual = numericValue(value),
@@ -59,9 +68,9 @@ export function gradePaper(
           }
           return solution.normalization === 'TEXT'
             ? normalizeText(value) === normalizeText(expected)
-            : value === expected;
+            : value.trim() === expected.trim();
         });
-        const unit = rule.shortAnswer > 0 ? rule.shortAnswer : q.maxPoints;
+        const unit = q.maxPoints > 0 ? q.maxPoints : rule.shortAnswer;
         points = correct ? round2(unit) : 0;
       }
     }

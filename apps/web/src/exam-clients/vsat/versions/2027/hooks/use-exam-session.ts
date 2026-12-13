@@ -28,7 +28,7 @@ export function useExamSession(
     stopped = useRef(false),
     submitKey = useRef<string | null>(null),
     submittingRef = useRef(false),
-    lastExpiredTry = useRef(0);
+    lastExpiredTry = useRef(-Infinity);
   const persist = useCallback(() => {
     const state = useExamStore.getState();
     if (!state.attempt) return Promise.resolve();
@@ -54,37 +54,45 @@ export function useExamSession(
       setSync('Mất kết nối · đang giữ bản cục bộ');
       throw new Error('Chưa có kết nối mạng.');
     }
-    const changes: AnswerMap = Object.fromEntries(
-      [...state.dirty].map((id) => [id, state.answers[id]!]),
-    );
-    if (!Object.keys(changes).length) {
+    const dirtyIds = [...state.dirty];
+    if (!dirtyIds.length) {
       setSync('Đã lưu trên máy chủ');
       return;
     }
     const job = (async () => {
       setSync('Đang lưu...');
       try {
-        const response = await api<{ revision: number; serverTime: string }>(
-          `/attempts/${attemptId}/answers`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              baseRevision: revision.current,
-              changes,
-              currentQuestion: state.current,
-            }),
-          },
-        );
-        revision.current = response.revision;
-        clock.current = { serverTime: response.serverTime, receivedAt: performance.now() };
-        useExamStore.getState().acknowledge(changes);
-        await persist();
+        const CHUNK_SIZE = 40;
+        for (let offset = 0; offset < dirtyIds.length; offset += CHUNK_SIZE) {
+          const sliceIds = dirtyIds.slice(offset, offset + CHUNK_SIZE);
+          const latest = useExamStore.getState();
+          const changes: AnswerMap = Object.fromEntries(
+            sliceIds.filter((id) => latest.answers[id]).map((id) => [id, latest.answers[id]!]),
+          );
+          if (!Object.keys(changes).length) continue;
+          const response = await api<{ revision: number; serverTime: string }>(
+            `/attempts/${attemptId}/answers`,
+            {
+              method: 'PATCH',
+              body: JSON.stringify({
+                baseRevision: revision.current,
+                changes,
+                currentQuestion: latest.current,
+              }),
+            },
+          );
+          revision.current = response.revision;
+          clock.current = { serverTime: response.serverTime, receivedAt: performance.now() };
+          useExamStore.getState().acknowledge(changes);
+          await persist();
+        }
         setSync(
           useExamStore.getState().dirty.size ? 'Còn thay đổi chưa đồng bộ' : 'Đã lưu trên máy chủ',
         );
       } catch (e) {
         if (e instanceof ApiError && (e.status === 409 || e.status === 401 || e.status === 403)) {
           stopped.current = true;
+          useExamStore.getState().lock();
           setError(e.message);
         }
         setSync('Chưa đồng bộ · bản nháp cục bộ được giữ');

@@ -2,8 +2,19 @@
 
 import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Trophy, KeyRound, Trash2, CheckCircle2, PlusCircle, Database, FileText } from 'lucide-react';
+import {
+  Trophy,
+  KeyRound,
+  Trash2,
+  CheckCircle2,
+  PlusCircle,
+  Database,
+  FileText,
+  Pencil,
+  X,
+} from 'lucide-react';
 import { api } from '@/lib/api';
+import { formatExamCode } from '../../../../../packages/exam-config/src/index';
 
 type AdminContest = {
   id: string;
@@ -11,6 +22,7 @@ type AdminContest = {
   title: string;
   description: string;
   examId: string | null;
+  onlineClassId?: string | null;
   startsAt: string;
   endsAt: string;
   timeLimitMinutes: number | null;
@@ -28,23 +40,41 @@ type AdminContest = {
 
 type ExamSourceMode = 'EXISTING_EXAM' | 'QUESTION_BANK';
 
-const SUBJECT_OPTIONS = [
-  { slug: 'ngu-van', label: 'Ngữ văn' },
-  { slug: 'toan', label: 'Toán' },
-  { slug: 'tieng-anh', label: 'Tiếng Anh' },
-  { slug: 'vat-li', label: 'Vật lí' },
-  { slug: 'hoa-hoc', label: 'Hóa học' },
-  { slug: 'sinh-hoc', label: 'Sinh học' },
-  { slug: 'lich-su', label: 'Lịch sử' },
-  { slug: 'dia-li', label: 'Địa lí' },
-];
+const SUBJECTS_BY_TYPE: Record<string, Array<{ slug: string; label: string }>> = {
+  VSAT: [
+    { slug: 'ngu-van', label: 'Ngữ văn' },
+    { slug: 'toan', label: 'Toán' },
+    { slug: 'tieng-anh', label: 'Tiếng Anh' },
+    { slug: 'vat-li', label: 'Vật lí' },
+    { slug: 'hoa-hoc', label: 'Hóa học' },
+    { slug: 'sinh-hoc', label: 'Sinh học' },
+    { slug: 'lich-su', label: 'Lịch sử' },
+    { slug: 'dia-li', label: 'Địa lí' },
+  ],
+  THPT: [
+    { slug: 'thpt-ngu-van', label: 'Ngữ văn' },
+    { slug: 'thpt-toan', label: 'Toán' },
+    { slug: 'thpt-tieng-anh', label: 'Tiếng Anh' },
+    { slug: 'thpt-vat-li', label: 'Vật lí' },
+    { slug: 'thpt-hoa-hoc', label: 'Hóa học' },
+    { slug: 'thpt-sinh-hoc', label: 'Sinh học' },
+    { slug: 'thpt-lich-su', label: 'Lịch sử' },
+    { slug: 'thpt-dia-li', label: 'Địa lí' },
+  ],
+};
+
+function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export function ContestsPanel() {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
-  // Core contest fields
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -65,7 +95,7 @@ export function ContestsPanel() {
   const [examId, setExamId] = useState('');
 
   // Question Bank generator config
-  const [bankTypeCode, setBankTypeCode] = useState('VSAT');
+  const [bankTypeCode, setBankTypeCode] = useState<'VSAT' | 'THPT'>('VSAT');
   const [bankSubjectSlug, setBankSubjectSlug] = useState('ngu-van');
   const [bankDifficulty, setBankDifficulty] = useState<'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED'>(
     'ALL',
@@ -74,7 +104,8 @@ export function ContestsPanel() {
   const [countTrueFalse, setCountTrueFalse] = useState('9');
   const [countSingleChoice, setCountSingleChoice] = useState('6');
   const [countMatching, setCountMatching] = useState('1');
-  const [countShortAnswer, setCountShortAnswer] = useState('5');
+  const [countShortAnswer, setCountShortAnswer] = useState('4');
+  const [countEssay, setCountEssay] = useState('1');
 
   const listQuery = useQuery({
     queryKey: ['admin-contests'],
@@ -102,36 +133,97 @@ export function ContestsPanel() {
     void queryClient.invalidateQueries({ queryKey: ['admin-exams-options'] });
   }
 
-  function applyVsatPreset(subject: string) {
-    setBankTypeCode('VSAT');
-    setBankSubjectSlug(subject);
-    if (subject === 'ngu-van') {
-      setCountTrueFalse('9');
-      setCountSingleChoice('6');
-      setCountMatching('1');
-      setCountShortAnswer('5');
-      setTimeLimitMinutes('90');
+  function resetForm() {
+    setEditingId(null);
+    setCode('');
+    setTitle('');
+    setExamId('');
+    setDescription('');
+    setStartsAt('');
+    setEndsAt('');
+    setTimeLimitMinutes('90');
+    setIsPrivate(true);
+    setAccessCode('');
+    setScoreboardVisibility('HIDDEN');
+    setFreezeBeforeEndMinutes('30');
+    setAllowVirtualAfterEnd(true);
+    setOnlineClassId('');
+    setSourceMode('EXISTING_EXAM');
+  }
+
+  function startEdit(item: AdminContest) {
+    setEditingId(item.id);
+    setSourceMode('EXISTING_EXAM');
+    setCode(item.code);
+    setTitle(item.title);
+    setExamId(item.examId ?? '');
+    setOnlineClassId(item.onlineClassId ?? '');
+    setDescription(item.description);
+    setStartsAt(toLocalInput(item.startsAt));
+    setEndsAt(toLocalInput(item.endsAt));
+    setTimeLimitMinutes(item.timeLimitMinutes ? String(item.timeLimitMinutes) : '');
+    setIsPrivate(item.isPrivate);
+    setAccessCode(item.accessCode ?? '');
+    setScoreboardVisibility(item.scoreboardVisibility);
+    setFreezeBeforeEndMinutes(String(item.freezeBeforeEndMinutes));
+    setAllowVirtualAfterEnd(item.allowVirtualAfterEnd);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleBankTypeChange(nextType: 'VSAT' | 'THPT') {
+    setBankTypeCode(nextType);
+    const list = SUBJECTS_BY_TYPE[nextType] ?? [];
+    const firstSlug = list[0]?.slug ?? 'ngu-van';
+    setBankSubjectSlug(firstSlug);
+    if (nextType === 'THPT') {
+      setCountTrueFalse('4');
+      setCountSingleChoice('12');
+      setCountMatching('0');
+      setCountShortAnswer('6');
+      setCountEssay('0');
+      setTimeLimitMinutes('50');
     } else {
       setCountTrueFalse('9');
       setCountSingleChoice('6');
-      setCountMatching('5');
-      setCountShortAnswer('5');
+      setCountMatching('1');
+      setCountShortAnswer('4');
+      setCountEssay('1');
       setTimeLimitMinutes('90');
     }
   }
 
-  async function handleCreate(e: FormEvent) {
+  function handleSubjectChange(nextSlug: string) {
+    setBankSubjectSlug(nextSlug);
+    if (bankTypeCode === 'VSAT') {
+      if (nextSlug === 'ngu-van') {
+        setCountTrueFalse('9');
+        setCountSingleChoice('6');
+        setCountMatching('1');
+        setCountShortAnswer('4');
+        setCountEssay('1');
+      } else {
+        setCountTrueFalse('9');
+        setCountSingleChoice('6');
+        setCountMatching('5');
+        setCountShortAnswer('5');
+        setCountEssay('0');
+      }
+      setTimeLimitMinutes('90');
+    }
+  }
+
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!startsAt || !endsAt) {
-      setNotice({ kind: 'error', text: 'Vui lòng chọn thời gian mở và kết thúc kỳ thi.' });
+      setNotice({ kind: 'error', text: 'Vui lòng chọn thời gian bắt đầu và kết thúc kỳ thi.' });
       return;
     }
     if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) {
       setNotice({ kind: 'error', text: 'Thời điểm kết thúc phải sau thời điểm bắt đầu.' });
       return;
     }
-    if (sourceMode === 'EXISTING_EXAM' && !examId) {
-      setNotice({ kind: 'error', text: 'Vui lòng chọn một đề thi từ Kho đề.' });
+    if (!editingId && sourceMode === 'EXISTING_EXAM' && !examId) {
+      setNotice({ kind: 'error', text: 'Vui lòng chọn một đề thi từ kho đề.' });
       return;
     }
 
@@ -140,12 +232,13 @@ export function ContestsPanel() {
     try {
       let resolvedExamId = examId || null;
 
-      if (sourceMode === 'QUESTION_BANK') {
+      if (!editingId && sourceMode === 'QUESTION_BANK') {
         const blueprint = [
-          { kind: 'TRUE_FALSE', count: Number(countTrueFalse) || 0, sectionTitle: 'Phần I. Trắc nghiệm Đúng/Sai' },
-          { kind: 'SINGLE_CHOICE', count: Number(countSingleChoice) || 0, sectionTitle: 'Phần II. Trắc nghiệm nhiều lựa chọn' },
-          { kind: 'MATCHING', count: Number(countMatching) || 0, sectionTitle: 'Phần III. Câu hỏi ghép hợp' },
-          { kind: 'SHORT_ANSWER', count: Number(countShortAnswer) || 0, sectionTitle: 'Phần IV. Trả lời ngắn / Tự luận' },
+          { kind: 'TRUE_FALSE', count: Number(countTrueFalse) || 0, sectionTitle: 'Phần I. Trắc nghiệm Đúng / Sai' },
+          { kind: 'SINGLE_CHOICE', count: Number(countSingleChoice) || 0, sectionTitle: 'Phần II. Trắc nghiệm 4 lựa chọn' },
+          { kind: 'MATCHING', count: Number(countMatching) || 0, sectionTitle: 'Phần III. Câu hỏi ghép cặp' },
+          { kind: 'SHORT_ANSWER', count: Number(countShortAnswer) || 0, sectionTitle: 'Phần IV. Trả lời ngắn' },
+          { kind: 'ESSAY', count: Number(countEssay) || 0, sectionTitle: 'Phần V. Tự luận' },
         ]
           .filter((b) => b.count > 0)
           .map((b) => ({
@@ -157,7 +250,7 @@ export function ContestsPanel() {
         if (!blueprint.length) {
           setNotice({
             kind: 'error',
-            text: 'Vui lòng nhập ít nhất 1 câu hỏi khi sinh đề từ Ngân hàng câu hỏi.',
+            text: 'Vui lòng nhập ít nhất 1 câu hỏi khi sinh đề từ ngân hàng câu hỏi.',
           });
           setBusy(false);
           return;
@@ -166,73 +259,68 @@ export function ContestsPanel() {
         const generated = await api<{ id?: string; examId?: string }>('/admin/exams/generate', {
           method: 'POST',
           body: JSON.stringify({
-            title: `[Đề kỳ thi] ${title.trim()}`,
+            title: `[Đề kỳ thi] ${title.trim()}`.slice(0, 200),
             typeCode: bankTypeCode,
             subjectSlug: bankSubjectSlug,
             year: new Date().getFullYear(),
             difficulty: bankDifficulty === 'ALL' ? 'STANDARD' : bankDifficulty,
             minutes: Number(timeLimitMinutes) || 90,
             published: false,
-            description: `Đề nội bộ sinh tự động từ Ngân hàng câu hỏi cho kỳ thi ${code.trim().toUpperCase()}`,
+            description: `Đề nội bộ sinh tự động cho kỳ thi ${code.trim().toUpperCase()}`,
             blueprint,
           }),
         });
         resolvedExamId = generated.examId ?? generated.id ?? null;
         if (!resolvedExamId) {
-          throw new Error('Không nhận được mã đề thi sau khi sinh từ Ngân hàng câu hỏi.');
+          throw new Error('Không nhận được mã đề thi sau khi sinh từ ngân hàng câu hỏi.');
         }
       }
 
-      const createdContest = await api<{ id: string }>('/admin/contests', {
-        method: 'POST',
-        body: JSON.stringify({
-          code: code.trim().toUpperCase(),
-          title: title.trim(),
-          examId: resolvedExamId,
-          description: description.trim(),
-          startsAt: new Date(startsAt).toISOString(),
-          endsAt: new Date(endsAt).toISOString(),
-          timeLimitMinutes: timeLimitMinutes ? Number(timeLimitMinutes) : null,
-          isPrivate,
-          accessCode: accessCode.trim() ? accessCode.trim().toUpperCase() : null,
-          scoreboardVisibility,
-          freezeBeforeEndMinutes: Number(freezeBeforeEndMinutes) || 0,
-          allowVirtualAfterEnd,
-          published: true,
-        }),
-      });
+      const payload = {
+        title: title.trim(),
+        examId: resolvedExamId,
+        onlineClassId: onlineClassId || null,
+        description: description.trim(),
+        startsAt: new Date(startsAt).toISOString(),
+        endsAt: new Date(endsAt).toISOString(),
+        timeLimitMinutes: timeLimitMinutes ? Number(timeLimitMinutes) : null,
+        isPrivate,
+        accessCode: accessCode.trim() ? accessCode.trim().toUpperCase() : null,
+        scoreboardVisibility,
+        freezeBeforeEndMinutes: Number(freezeBeforeEndMinutes) || 0,
+        allowVirtualAfterEnd,
+      };
 
-      let classAssignWarning = '';
-      if (onlineClassId && createdContest?.id) {
-        try {
-          await api(`/admin/online-classes/${onlineClassId}/contests`, {
-            method: 'POST',
-            body: JSON.stringify({ contestId: createdContest.id }),
-          });
-        } catch {
-          classAssignWarning =
-            ' (Lưu ý: chưa gán được vào lớp học online, bạn có thể gán lại trong mục Lớp học online.)';
-        }
+      if (editingId) {
+        await api(`/admin/contests/${editingId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        setNotice({ kind: 'success', text: `Đã cập nhật kỳ thi "${payload.title}".` });
+      } else {
+        await api('/admin/contests', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...payload,
+            code: code.trim().toUpperCase(),
+            published: true,
+          }),
+        });
+        setNotice({
+          kind: 'success',
+          text:
+            sourceMode === 'QUESTION_BANK'
+              ? 'Đã sinh đề nội bộ từ ngân hàng câu hỏi và tạo kỳ thi thành công.'
+              : 'Đã tạo kỳ thi thành công.',
+        });
       }
 
-      setCode('');
-      setTitle('');
-      setExamId('');
-      setDescription('');
-      setAccessCode('');
-      setOnlineClassId('');
-      setNotice({
-        kind: 'success',
-        text:
-          (sourceMode === 'QUESTION_BANK'
-            ? 'Đã sinh đề nội bộ từ Ngân hàng câu hỏi và tạo kỳ thi thành công.'
-            : 'Đã tạo kỳ thi thành công.') + classAssignWarning,
-      });
+      resetForm();
       refresh();
     } catch (err) {
       setNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Không tạo được kỳ thi.',
+        text: err instanceof Error ? err.message : 'Lưu kỳ thi thất bại.',
       });
     } finally {
       setBusy(false);
@@ -250,7 +338,7 @@ export function ContestsPanel() {
       });
       setNotice({
         kind: 'success',
-        text: `Đã kết thúc kỳ thi "${item.title}".${item.allowVirtualAfterEnd ? ' Chế độ thi ảo / luyện tập đã sẵn sàng.' : ''}`,
+        text: `Đã kết thúc kỳ thi "${item.title}".${item.allowVirtualAfterEnd ? ' Chế độ luyện tập đã mở.' : ''}`,
       });
       refresh();
     } catch (err) {
@@ -265,7 +353,7 @@ export function ContestsPanel() {
 
   async function handleUpdateAccessCode(item: AdminContest) {
     const nextCode = window.prompt(
-      `Nhập mã truy cập (Access Code) cho kỳ thi "${item.title}" (để trống để bỏ mã):`,
+      `Nhập mã truy cập cho kỳ thi "${item.title}" (để trống để bỏ mã):`,
       item.accessCode ?? '',
     );
     if (nextCode === null) return;
@@ -328,6 +416,7 @@ export function ContestsPanel() {
     try {
       await api(`/admin/contests/${item.id}`, { method: 'DELETE' });
       setNotice({ kind: 'success', text: `Đã xóa kỳ thi "${item.title}".` });
+      if (editingId === item.id) resetForm();
       refresh();
     } catch (err) {
       setNotice({
@@ -340,6 +429,7 @@ export function ContestsPanel() {
   }
 
   const examMap = new Map((examsQuery.data?.items ?? []).map((ex) => [ex.id, ex]));
+  const subjectOptions = SUBJECTS_BY_TYPE[bankTypeCode] ?? [];
 
   return (
     <div className="admin-section">
@@ -355,55 +445,55 @@ export function ContestsPanel() {
       <section className="admin-card">
         <div className="admin-card-head">
           <h2>
-            <PlusCircle size={18} aria-hidden="true" /> Tạo kỳ thi mới
+            <PlusCircle size={18} aria-hidden="true" />{' '}
+            {editingId ? 'Chỉnh sửa kỳ thi' : 'Tạo kỳ thi mới'}
           </h2>
-          <p>
-            Chọn đề có sẵn từ Kho đề nội bộ hoặc sinh đề tự động từ Ngân hàng câu hỏi. Đề trong kho
-            luôn ở chế độ riêng tư và chỉ mở trong khung giờ kỳ thi.
-          </p>
+          <p>Chọn đề từ kho đề nội bộ hoặc sinh tự động từ ngân hàng câu hỏi.</p>
         </div>
 
-        <form className="admin-form-grid" onSubmit={(e) => void handleCreate(e)}>
-          {/* Nguồn đề thi */}
-          <div className="admin-form-full" style={{ marginBottom: '4px' }}>
-            <div style={{ fontWeight: 600, marginBottom: '8px', fontSize: '0.9rem' }}>
-              Nguồn đề thi cho kỳ thi *
+        <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
+          {!editingId && (
+            <div className="admin-form-full" style={{ marginBottom: '4px' }}>
+              <div style={{ fontWeight: 600, marginBottom: '8px', fontSize: '0.9rem' }}>
+                Nguồn đề thi *
+              </div>
+              <div className="admin-actions-inline">
+                <button
+                  type="button"
+                  className={`button button-small ${
+                    sourceMode === 'EXISTING_EXAM' ? 'button-primary' : 'button-secondary'
+                  }`}
+                  onClick={() => setSourceMode('EXISTING_EXAM')}
+                >
+                  <FileText size={14} aria-hidden="true" /> Chọn đề có sẵn từ kho đề
+                </button>
+                <button
+                  type="button"
+                  className={`button button-small ${
+                    sourceMode === 'QUESTION_BANK' ? 'button-primary' : 'button-secondary'
+                  }`}
+                  onClick={() => setSourceMode('QUESTION_BANK')}
+                >
+                  <Database size={14} aria-hidden="true" /> Sinh đề từ ngân hàng câu hỏi
+                </button>
+              </div>
             </div>
-            <div className="admin-actions-inline">
-              <button
-                type="button"
-                className={`button button-small ${
-                  sourceMode === 'EXISTING_EXAM' ? 'button-primary' : 'button-secondary'
-                }`}
-                onClick={() => setSourceMode('EXISTING_EXAM')}
-              >
-                <FileText size={14} aria-hidden="true" /> Chọn đề có sẵn từ Kho đề
-              </button>
-              <button
-                type="button"
-                className={`button button-small ${
-                  sourceMode === 'QUESTION_BANK' ? 'button-primary' : 'button-secondary'
-                }`}
-                onClick={() => setSourceMode('QUESTION_BANK')}
-              >
-                <Database size={14} aria-hidden="true" /> Sinh đề từ Ngân hàng câu hỏi
-              </button>
-            </div>
-          </div>
+          )}
 
-          {sourceMode === 'EXISTING_EXAM' ? (
+          {editingId || sourceMode === 'EXISTING_EXAM' ? (
             <label className="admin-form-full">
-              Chọn đề thi từ Kho đề nội bộ *
+              Đề thi áp dụng *
               <select
                 className="admin-select"
-                required
+                required={!editingId}
                 value={examId}
                 onChange={(e) => setExamId(e.target.value)}
               >
-                <option value="">-- Chọn một đề thi trong Kho đề --</option>
+                <option value="">-- Chọn một đề thi trong kho đề --</option>
                 {examsQuery.data?.items.map((ex) => (
                   <option key={ex.id} value={ex.id}>
-                    [{ex.typeCode}] {ex.title} {ex.published ? '(Công khai)' : '(Kho nội bộ)'}
+                    [{formatExamCode(ex.typeCode)}] {ex.title}{' '}
+                    {ex.published ? '(Công khai)' : '(Kho nội bộ)'}
                   </option>
                 ))}
               </select>
@@ -411,11 +501,11 @@ export function ContestsPanel() {
           ) : (
             <>
               <label>
-                Cấu trúc kỳ thi
+                Loại kỳ thi
                 <select
                   className="admin-select"
                   value={bankTypeCode}
-                  onChange={(e) => setBankTypeCode(e.target.value)}
+                  onChange={(e) => handleBankTypeChange(e.target.value as 'VSAT' | 'THPT')}
                 >
                   <option value="VSAT">V-SAT (Đánh giá đầu vào đại học)</option>
                   <option value="THPT">THPT (Tốt nghiệp THPT)</option>
@@ -426,9 +516,9 @@ export function ContestsPanel() {
                 <select
                   className="admin-select"
                   value={bankSubjectSlug}
-                  onChange={(e) => applyVsatPreset(e.target.value)}
+                  onChange={(e) => handleSubjectChange(e.target.value)}
                 >
-                  {SUBJECT_OPTIONS.map((s) => (
+                  {subjectOptions.map((s) => (
                     <option key={s.slug} value={s.slug}>
                       {s.label}
                     </option>
@@ -448,7 +538,7 @@ export function ContestsPanel() {
                 >
                   <option value="ALL">Tất cả mức độ</option>
                   <option value="BASIC">Cơ bản</option>
-                  <option value="STANDARD">Chuẩn</option>
+                  <option value="STANDARD">Tiêu chuẩn</option>
                   <option value="ADVANCED">Nâng cao</option>
                 </select>
               </label>
@@ -462,7 +552,7 @@ export function ContestsPanel() {
                 />
               </label>
               <label>
-                Số câu Đúng/Sai
+                Số câu Đúng / Sai
                 <input
                   className="admin-input"
                   type="number"
@@ -484,7 +574,7 @@ export function ContestsPanel() {
                 />
               </label>
               <label>
-                Số câu Ghép hợp (Matching)
+                Số câu Ghép cặp
                 <input
                   className="admin-input"
                   type="number"
@@ -505,14 +595,26 @@ export function ContestsPanel() {
                   onChange={(e) => setCountShortAnswer(e.target.value)}
                 />
               </label>
+              <label>
+                Số câu Tự luận
+                <input
+                  className="admin-input"
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={countEssay}
+                  onChange={(e) => setCountEssay(e.target.value)}
+                />
+              </label>
             </>
           )}
 
           <label>
-            Mã kỳ thi (Contest Code) *
+            Mã kỳ thi *
             <input
               className="admin-input"
               required
+              disabled={Boolean(editingId)}
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}
               placeholder="VD: VSAT_VAN_DOT1"
@@ -529,7 +631,7 @@ export function ContestsPanel() {
             />
           </label>
           <label>
-            Gán cho Lớp học online (tùy chọn)
+            Gán cho lớp học trực tuyến (tùy chọn)
             <select
               className="admin-select"
               value={onlineClassId}
@@ -544,7 +646,7 @@ export function ContestsPanel() {
             </select>
           </label>
           <label>
-            Mở cửa sổ kỳ thi (Starts At) *
+            Thời gian bắt đầu *
             <input
               className="admin-input"
               type="datetime-local"
@@ -554,7 +656,7 @@ export function ContestsPanel() {
             />
           </label>
           <label>
-            Đóng cửa sổ kỳ thi (Ends At) *
+            Thời gian kết thúc *
             <input
               className="admin-input"
               type="datetime-local"
@@ -564,7 +666,7 @@ export function ContestsPanel() {
             />
           </label>
           <label>
-            Thời gian làm bài cá nhân (phút · Window)
+            Thời gian làm bài (phút)
             <input
               className="admin-input"
               type="number"
@@ -576,7 +678,7 @@ export function ContestsPanel() {
             />
           </label>
           <label>
-            Mã truy cập riêng tư (Access Code)
+            Mã truy cập (tùy chọn)
             <input
               className="admin-input"
               value={accessCode}
@@ -585,7 +687,7 @@ export function ContestsPanel() {
             />
           </label>
           <label>
-            Chế độ Bảng xếp hạng (Scoreboard)
+            Hiển thị bảng xếp hạng
             <select
               className="admin-select"
               value={scoreboardVisibility}
@@ -617,7 +719,7 @@ export function ContestsPanel() {
               checked={isPrivate}
               onChange={(e) => setIsPrivate(e.target.checked)}
             />
-            Kỳ thi riêng tư (chỉ học sinh được cấp quyền + có mã)
+            Kỳ thi riêng tư (chỉ học sinh được cấp quyền)
           </label>
           <label className="admin-check">
             <input
@@ -625,7 +727,7 @@ export function ContestsPanel() {
               checked={allowVirtualAfterEnd}
               onChange={(e) => setAllowVirtualAfterEnd(e.target.checked)}
             />
-            Mở Thi ảo / Luyện tập (Virtual Contest) sau khi kỳ thi kết thúc
+            Mở luyện tập sau khi kỳ thi kết thúc
           </label>
           <label className="admin-form-full">
             Thể lệ & Ghi chú kỳ thi
@@ -637,13 +739,25 @@ export function ContestsPanel() {
               placeholder="Quy định làm bài, cách tính điểm và công bố bảng xếp hạng..."
             />
           </label>
-          <div className="admin-form-full">
+          <div className="admin-form-full admin-actions-inline">
             <button type="submit" className="button button-primary" disabled={busy}>
               <Trophy size={16} aria-hidden="true" />{' '}
-              {sourceMode === 'QUESTION_BANK'
-                ? 'Sinh đề từ Ngân hàng & Tạo kỳ thi'
-                : 'Tạo kỳ thi'}
+              {editingId
+                ? 'Lưu thay đổi kỳ thi'
+                : sourceMode === 'QUESTION_BANK'
+                  ? 'Sinh đề từ ngân hàng & Tạo kỳ thi'
+                  : 'Tạo kỳ thi'}
             </button>
+            {editingId && (
+              <button
+                type="button"
+                className="button button-secondary"
+                disabled={busy}
+                onClick={resetForm}
+              >
+                <X size={16} aria-hidden="true" /> Hủy chỉnh sửa
+              </button>
+            )}
           </div>
         </form>
       </section>
@@ -657,7 +771,7 @@ export function ContestsPanel() {
             <thead>
               <tr>
                 <th>Kỳ thi & Đề áp dụng</th>
-                <th>Cửa sổ & Thời lượng</th>
+                <th>Khung giờ & Thời lượng</th>
                 <th>Trạng thái & Cấu hình</th>
                 <th>Thao tác</th>
               </tr>
@@ -693,7 +807,7 @@ export function ContestsPanel() {
                       <div className="admin-sub">Mã: {item.code}</div>
                       {linkedExam && (
                         <div className="admin-sub">
-                          Đề: [{linkedExam.typeCode}] {linkedExam.title}
+                          Đề: [{formatExamCode(linkedExam.typeCode)}] {linkedExam.title}
                         </div>
                       )}
                     </td>
@@ -719,7 +833,7 @@ export function ContestsPanel() {
                         </span>
                         {item.accessCode && (
                           <span className="admin-tag admin-tag-danger">
-                            Access: {item.accessCode}
+                            Mã truy cập: {item.accessCode}
                           </span>
                         )}
                         <span
@@ -730,12 +844,20 @@ export function ContestsPanel() {
                           {item.scoreboardPublished ? 'BXH: Đã công bố' : 'BXH: Đang ẩn'}
                         </span>
                         {item.virtualAvailable && (
-                          <span className="admin-tag admin-tag-success">Mở Thi ảo / Luyện tập</span>
+                          <span className="admin-tag admin-tag-success">Mở luyện tập</span>
                         )}
                       </div>
                     </td>
                     <td>
                       <div className="admin-actions-inline">
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          disabled={busy}
+                          onClick={() => startEdit(item)}
+                        >
+                          <Pencil size={14} aria-hidden="true" /> Sửa
+                        </button>
                         {item.status === 'RUNNING' && (
                           <button
                             type="button"

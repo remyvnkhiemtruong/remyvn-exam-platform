@@ -92,7 +92,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
           </Link>
           <button
             className="icon-button mobile-menu"
-            aria-label={menu ? 'Đóng menu' : 'Mở menu'}
+            aria-label={menu ? 'Đóng danh mục' : 'Mở danh mục'}
             aria-expanded={menu}
             aria-controls="portal-navigation"
             onClick={() => setMenu(!menu)}
@@ -116,7 +116,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                 onClick={() => setMenu(false)}
                 aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
               >
-                Dashboard Quản trị
+                Quản trị
               </Link>
             ) : (
               <>
@@ -165,7 +165,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                     onClick={() => setMenu(false)}
                     aria-current={pathname.startsWith('/online-class') ? 'page' : undefined}
                   >
-                    Học online
+                    Lớp học trực tuyến
                   </Link>
                 )}
               </>

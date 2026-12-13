@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { formatExamCode } from '../../../../../packages/exam-config/src/index';
 
 type AdminExamTypeRow = {
   code: string;
@@ -59,11 +60,8 @@ export function ExamSettingsPanel() {
       )}
       <section className="admin-card">
         <div className="admin-card-head">
-          <h2>Cài đặt hiển thị kỳ thi</h2>
-          <p>
-            Chọn kỳ thi nào được phép hiển thị trên hệ thống. Các kỳ thi đang tắt sẽ bị ẩn khỏi
-            menu và danh mục của học sinh.
-          </p>
+          <h2>Hiển thị loại kỳ thi</h2>
+          <p>Loại kỳ thi đang tắt sẽ ẩn khỏi thanh điều hướng và danh mục của học sinh.</p>
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -102,7 +100,7 @@ export function ExamSettingsPanel() {
                 return (
                   <tr key={item.code}>
                     <td>
-                      <strong>{item.code}</strong>
+                      <strong>{formatExamCode(item.code)}</strong>
                     </td>
                     <td>
                       <strong>{item.name}</strong>

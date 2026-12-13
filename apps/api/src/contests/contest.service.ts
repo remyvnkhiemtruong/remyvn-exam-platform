@@ -13,6 +13,7 @@ export interface CreateContestInput {
   title: string;
   description?: string;
   examId?: string | null;
+  onlineClassId?: string | null;
   startsAt: string;
   endsAt: string;
   timeLimitMinutes?: number | null;
@@ -82,6 +83,7 @@ export class ContestService {
       if (isStaff) return true;
       if (!actor || !actor.active) return false;
       if (c.onlineClass) {
+        if (!c.onlineClass.published) return false;
         const isMember = c.onlineClass.members.length > 0;
         const gradeOk = actor.grade !== null && c.onlineClass.allowedGrades.includes(actor.grade);
         const classOk =
@@ -89,7 +91,10 @@ export class ContestService {
           c.onlineClass.allowedClasses.some(
             (cls) => cls.toUpperCase() === actor.className!.toUpperCase(),
           );
-        return isMember || (c.onlineClass.accessMode !== 'RESTRICTED' && actor.examAccess) || gradeOk || classOk;
+        return (
+          isMember ||
+          (actor.examAccess && (c.onlineClass.accessMode !== 'RESTRICTED' || gradeOk || classOk))
+        );
       }
       return actor.examAccess;
     });
@@ -129,6 +134,20 @@ export class ContestService {
     if (endsAt.getTime() <= startsAt.getTime()) {
       throw new BadRequestException('Thời điểm kết thúc kỳ thi phải sau thời điểm bắt đầu.');
     }
+    if (input.examId?.trim()) {
+      const examExists = await this.db.exam.findUnique({
+        where: { id: input.examId.trim() },
+        select: { id: true },
+      });
+      if (!examExists) throw new BadRequestException('Đề thi được chọn không tồn tại.');
+    }
+    if (input.onlineClassId) {
+      const clsExists = await this.db.onlineClass.findUnique({
+        where: { id: input.onlineClassId },
+        select: { id: true },
+      });
+      if (!clsExists) throw new BadRequestException('Lớp học trực tuyến được chọn không tồn tại.');
+    }
     const created = await this.db.$transaction(async (tx) => {
       const row = await tx.contest.create({
         data: {
@@ -136,6 +155,7 @@ export class ContestService {
           title: input.title.trim(),
           description: input.description?.trim() ?? '',
           examId: input.examId?.trim() || null,
+          onlineClassId: input.onlineClassId ?? null,
           startsAt,
           endsAt,
           timeLimitMinutes: input.timeLimitMinutes ?? null,
@@ -176,6 +196,7 @@ export class ContestService {
           ...(input.title !== undefined ? { title: input.title.trim() } : {}),
           ...(input.description !== undefined ? { description: input.description.trim() } : {}),
           ...(input.examId !== undefined ? { examId: input.examId?.trim() || null } : {}),
+          ...(input.onlineClassId !== undefined ? { onlineClassId: input.onlineClassId } : {}),
           ...(input.startsAt !== undefined ? { startsAt } : {}),
           ...(input.endsAt !== undefined ? { endsAt } : {}),
           ...(input.timeLimitMinutes !== undefined ? { timeLimitMinutes: input.timeLimitMinutes } : {}),

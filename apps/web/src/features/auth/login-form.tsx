@@ -50,7 +50,7 @@ export function LoginForm() {
         <LockKeyhole size={27} aria-hidden="true" />
       </span>
       <h1>Hệ thống Thi trực tuyến</h1>
-      <p className="login-description">Đăng nhập để tham gia kỳ thi và lớp học online.</p>
+      <p className="login-description">Đăng nhập để tham gia kỳ thi và lớp học trực tuyến.</p>
       <label>
         Tên đăng nhập
         <input
