@@ -1737,3 +1737,48 @@ html {
   height: 100%;
   border: 0;
 }
+
+
+/* ==========================================================================
+   HCMUE Management System Inspired Full-Viewport Login & Input Polish
+   ========================================================================== */
+.portal-shell .login-page {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: var(--background);
+}
+.portal-shell .login-panel {
+  width: 100%;
+  max-width: 420px;
+  margin: 0;
+  padding: 32px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-xs);
+}
+.portal-shell .login-panel h1 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-align: center;
+}
+.portal-shell .login-panel .login-description {
+  text-align: center;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.portal-shell .login-panel .login-icon {
+  margin: 0 auto 12px;
+}
+@media (max-width: 640px) {
+  .portal-shell input,
+  .portal-shell select,
+  .portal-shell textarea {
+    font-size: 16px;
+    min-height: 42px;
+  }
+}

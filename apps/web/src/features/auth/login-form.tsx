@@ -50,8 +50,8 @@ export function LoginForm() {
       <span className="login-icon">
         <LockKeyhole size={27} aria-hidden="true" />
       </span>
-      <h1>Đăng nhập</h1>
-      <p className="login-description">Mở bài làm và kết quả cá nhân.</p>
+      <h1>Hệ thống Thi trực tuyến</h1>
+      <p className="login-description">Đăng nhập để tham gia kỳ thi và lớp học online.</p>
       <label>
         Tên đăng nhập
         <input
@@ -105,9 +105,6 @@ export function LoginForm() {
         {isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
       </Button>
       <p className="login-note">Quên mật khẩu? Liên hệ quản trị viên.</p>
-      <Link className="text-link" href="/help">
-        Hướng dẫn đăng nhập và làm bài
-      </Link>
     </form>
   );
 }
