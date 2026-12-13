@@ -120,18 +120,23 @@ export class OnlineClassService {
               youtubeUrl: sStatus === 'ENDED' ? (s.youtubeUrl ?? null) : null,
             };
           }),
-          contests: c.contests.map((ct) => ({
-            id: ct.id,
-            code: ct.code,
-            title: ct.title,
-            description: ct.description,
-            examId: ct.examId,
-            startsAt: ct.startsAt.toISOString(),
-            endsAt: ct.endsAt.toISOString(),
-            timeLimitMinutes: ct.timeLimitMinutes,
-            isPrivate: ct.isPrivate,
-            status: computeContestStatus(ct.startsAt, ct.endsAt, now),
-          })),
+          contests: c.contests.map((ct) => {
+            const ctStatus = computeContestStatus(ct.startsAt, ct.endsAt, now);
+            return {
+              id: ct.id,
+              code: ct.code,
+              title: ct.title,
+              description: ct.description,
+              examId: ctStatus === 'UPCOMING' && !isStaff ? null : ct.examId,
+              startsAt: ct.startsAt.toISOString(),
+              endsAt: ct.endsAt.toISOString(),
+              timeLimitMinutes: ct.timeLimitMinutes,
+              isPrivate: ct.isPrivate,
+              requiresAccessCode: Boolean(ct.accessCode?.trim()),
+              scoreboardAvailable: ctStatus === 'ENDED' && ct.scoreboardPublished,
+              status: ctStatus,
+            };
+          }),
         };
       }),
     };
@@ -543,6 +548,7 @@ export class OnlineClassService {
           where: { examId: { not: null } },
           select: { id: true, code: true, title: true, examId: true },
         },
+        members: { select: { userId: true } },
       },
     });
     if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
@@ -557,9 +563,13 @@ export class OnlineClassService {
       };
     }
 
+    const memberIds = cls.members.map((m) => m.userId);
     const contestByExamId = new Map(cls.contests.map((c) => [c.examId!, c]));
     const attempts = await this.db.examAttempt.findMany({
-      where: { version: { examId: { in: examIds } } },
+      where: {
+        version: { examId: { in: examIds } },
+        ...(memberIds.length > 0 ? { userId: { in: memberIds } } : {}),
+      },
       orderBy: { startedAt: 'desc' },
       take: 200,
       include: {

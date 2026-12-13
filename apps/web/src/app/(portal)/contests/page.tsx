@@ -1,8 +1,9 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Calendar, Clock3, KeyRound, Lock, Trophy } from 'lucide-react';
+import { ArrowRight, Calendar, Clock3, KeyRound, Lock, Trophy, X } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
@@ -23,13 +24,44 @@ type PublicContest = {
   scoreboardAvailable?: boolean;
 };
 
+type ScoreboardResponse = {
+  contestId: string;
+  title: string;
+  status: string;
+  scoreboardPublished: boolean;
+  entries: Array<{
+    rank: number;
+    username: string;
+    fullName: string;
+    className: string;
+    score: number;
+    maxPoints: number;
+    elapsedSeconds: number;
+    submittedAt: string | null;
+  }>;
+};
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}p ${String(s).padStart(2, '0')}s`;
+}
+
 export default function ContestsPage() {
   const user = useUser();
+  const [scoreboardContest, setScoreboardContest] = useState<PublicContest | null>(null);
+
   const contests = useQuery({
     queryKey: ['public-contests'],
     queryFn: () => api<{ items: PublicContest[] }>('/contests'),
     enabled: !!user.data,
     refetchInterval: 30000,
+  });
+
+  const scoreboardQuery = useQuery({
+    queryKey: ['contest-scoreboard', scoreboardContest?.id],
+    queryFn: () => api<ScoreboardResponse>(`/contests/${scoreboardContest!.id}/scoreboard`),
+    enabled: Boolean(scoreboardContest?.id),
   });
 
   const running = contests.data?.items.filter((c) => c.status === 'RUNNING') ?? [];
@@ -83,7 +115,10 @@ export default function ContestsPage() {
                   <article key={c.id} className="online-class-card">
                     <div className="online-class-top">
                       <span className="eyebrow">MÃ: {c.code}</span>
-                      <span className="status-badge status-badge-progress">Đang diễn ra</span>
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                        {c.isPrivate && <span className="status-badge">Riêng tư</span>}
+                        <span className="status-badge status-badge-progress">Đang diễn ra</span>
+                      </div>
                     </div>
                     <h3>{c.title}</h3>
                     {c.description && <p className="online-class-desc">{c.description}</p>}
@@ -94,16 +129,20 @@ export default function ContestsPage() {
                     </p>
                     {c.requiresAccessCode && (
                       <p className="exam-meta">
-                        <KeyRound size={14} aria-hidden="true" /> Yêu cầu nhập mã kỳ thi
+                        <KeyRound size={14} aria-hidden="true" /> Yêu cầu nhập mã kỳ thi khi vào
+                        phòng
                       </p>
                     )}
                     <div className="online-class-actions">
-                      <Link
-                        className="button button-primary"
-                        href={c.examId ? `/exams/${c.examId}` : '/exams'}
-                      >
-                        Vào thi <ArrowRight size={16} aria-hidden="true" />
-                      </Link>
+                      {c.examId ? (
+                        <Link className="button button-primary" href={`/exams/${c.examId}`}>
+                          Vào thi <ArrowRight size={16} aria-hidden="true" />
+                        </Link>
+                      ) : (
+                        <span className="detail-mode-note">
+                          Kỳ thi chưa được gắn đề thi. Vui lòng liên hệ giáo viên.
+                        </span>
+                      )}
                     </div>
                   </article>
                 ))}
@@ -121,7 +160,10 @@ export default function ContestsPage() {
                   <article key={c.id} className="online-class-card">
                     <div className="online-class-top">
                       <span className="eyebrow">MÃ: {c.code}</span>
-                      <span className="status-badge">Sắp diễn ra</span>
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                        {c.isPrivate && <span className="status-badge">Riêng tư</span>}
+                        <span className="status-badge">Sắp diễn ra</span>
+                      </div>
                     </div>
                     <h3>{c.title}</h3>
                     {c.description && <p className="online-class-desc">{c.description}</p>}
@@ -157,18 +199,22 @@ export default function ContestsPage() {
                       {new Date(c.endsAt).toLocaleString('vi-VN')}
                     </p>
                     <div className="online-class-actions">
-                      {c.virtualAvailable && (
+                      {c.virtualAvailable && c.examId && (
                         <Link
                           className="button button-secondary button-small"
-                          href={c.examId ? `/exams/${c.examId}` : '/exams'}
+                          href={`/exams/${c.examId}`}
                         >
                           Thi ảo / Luyện tập <ArrowRight size={15} aria-hidden="true" />
                         </Link>
                       )}
                       {c.scoreboardAvailable && (
-                        <span className="exam-meta">
-                          <Trophy size={14} aria-hidden="true" /> Bảng xếp hạng đã công bố
-                        </span>
+                        <button
+                          type="button"
+                          className="button button-primary button-small"
+                          onClick={() => setScoreboardContest(c)}
+                        >
+                          <Trophy size={14} aria-hidden="true" /> Xem bảng xếp hạng
+                        </button>
                       )}
                     </div>
                   </article>
@@ -176,6 +222,103 @@ export default function ContestsPage() {
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {scoreboardContest && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Bảng xếp hạng ${scoreboardContest.title}`}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            display: 'grid',
+            placeItems: 'center',
+            padding: '16px',
+            zIndex: 60,
+          }}
+          onClick={() => setScoreboardContest(null)}
+        >
+          <div
+            className="admin-card"
+            style={{
+              width: '100%',
+              maxWidth: '760px',
+              maxHeight: '85vh',
+              overflow: 'auto',
+              padding: '24px',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '16px',
+              }}
+            >
+              <div>
+                <span className="eyebrow">BẢNG XẾP HẠNG CHÍNH THỨC</span>
+                <h2 style={{ margin: '4px 0 0' }}>{scoreboardContest.title}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Đóng bảng xếp hạng"
+                onClick={() => setScoreboardContest(null)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {scoreboardQuery.isPending ? (
+              <p className="detail-mode-note">Đang tải bảng xếp hạng...</p>
+            ) : scoreboardQuery.error ? (
+              <Failure
+                message={scoreboardQuery.error.message}
+                onRetry={() => void scoreboardQuery.refetch()}
+              />
+            ) : !scoreboardQuery.data?.entries.length ? (
+              <p className="detail-mode-note">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Hạng</th>
+                      <th>Thí sinh</th>
+                      <th>Lớp</th>
+                      <th>Điểm</th>
+                      <th>Thời gian</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {scoreboardQuery.data.entries.map((row) => (
+                      <tr key={`${row.rank}-${row.username}`}>
+                        <td>
+                          <strong>#{row.rank}</strong>
+                        </td>
+                        <td>
+                          <strong>{row.fullName}</strong>
+                          <div className="admin-sub">{row.username}</div>
+                        </td>
+                        <td>{row.className || '—'}</td>
+                        <td>
+                          <strong>
+                            {row.score} / {row.maxPoints}
+                          </strong>
+                        </td>
+                        <td>{formatDuration(row.elapsedSeconds)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

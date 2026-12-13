@@ -58,22 +58,51 @@ export class ContestService {
     };
   }
 
-  async listPublic() {
+  async listPublic(userId: string, roles: string[]) {
+    const isStaff = roles.includes('ADMIN') || roles.includes('TEACHER');
+    const actor = isStaff
+      ? null
+      : await this.db.user.findUnique({
+          where: { id: userId },
+          select: { active: true, examAccess: true, grade: true, className: true },
+        });
     const rows = await this.db.contest.findMany({
       where: { published: true },
       orderBy: { startsAt: 'desc' },
+      include: {
+        onlineClass: {
+          include: {
+            members: { where: { userId }, select: { id: true } },
+          },
+        },
+      },
     });
     const now = Date.now();
+    const visible = rows.filter((c) => {
+      if (isStaff) return true;
+      if (!actor || !actor.active) return false;
+      if (c.onlineClass) {
+        const isMember = c.onlineClass.members.length > 0;
+        const gradeOk = actor.grade !== null && c.onlineClass.allowedGrades.includes(actor.grade);
+        const classOk =
+          Boolean(actor.className) &&
+          c.onlineClass.allowedClasses.some(
+            (cls) => cls.toUpperCase() === actor.className!.toUpperCase(),
+          );
+        return isMember || (c.onlineClass.accessMode !== 'RESTRICTED' && actor.examAccess) || gradeOk || classOk;
+      }
+      return actor.examAccess;
+    });
     return {
       serverTime: new Date(now).toISOString(),
-      items: rows.map((c) => {
+      items: visible.map((c) => {
         const status = contestStatus(c.startsAt, c.endsAt, now);
         return {
           id: c.id,
           code: c.code,
           title: c.title,
           description: c.description,
-          examId: c.examId,
+          examId: status === 'UPCOMING' && !isStaff ? null : c.examId,
           startsAt: c.startsAt.toISOString(),
           endsAt: c.endsAt.toISOString(),
           timeLimitMinutes: c.timeLimitMinutes,
@@ -208,18 +237,37 @@ export class ContestService {
     const attempts = await this.db.examAttempt.findMany({
       where: {
         version: { examId: c.examId },
+        mode: 'SIMULATION',
         status: { in: ['SUBMITTED', 'EXPIRED'] },
+        startedAt: { gte: c.startsAt, lte: c.endsAt },
       },
-      include: { user: { select: { username: true, fullName: true, className: true } } },
+      include: { user: { select: { id: true, username: true, fullName: true, className: true } } },
     });
-    const entries = attempts
-      .map((a) => {
-        const g = (a.grade ?? {}) as { totalPoints?: number | null; autoPoints?: number; maxPoints?: number };
-        const score = g.totalPoints ?? g.autoPoints ?? 0;
-        const elapsedSeconds = a.submittedAt
-          ? Math.max(0, Math.floor((a.submittedAt.getTime() - a.startedAt.getTime()) / 1000))
-          : 0;
-        return {
+    const bestByUser = new Map<
+      string,
+      {
+        username: string;
+        fullName: string;
+        className: string;
+        score: number;
+        maxPoints: number;
+        elapsedSeconds: number;
+        submittedAt: string | null;
+      }
+    >();
+    for (const a of attempts) {
+      const g = (a.grade ?? {}) as { totalPoints?: number | null; autoPoints?: number; maxPoints?: number };
+      const score = g.totalPoints ?? g.autoPoints ?? 0;
+      const elapsedSeconds = a.submittedAt
+        ? Math.max(0, Math.floor((a.submittedAt.getTime() - a.startedAt.getTime()) / 1000))
+        : 0;
+      const prev = bestByUser.get(a.user.id);
+      if (
+        !prev ||
+        score > prev.score ||
+        (score === prev.score && elapsedSeconds < prev.elapsedSeconds)
+      ) {
+        bestByUser.set(a.user.id, {
           username: a.user.username,
           fullName: a.user.fullName,
           className: a.user.className ?? '',
@@ -227,8 +275,10 @@ export class ContestService {
           maxPoints: g.maxPoints ?? 0,
           elapsedSeconds,
           submittedAt: a.submittedAt?.toISOString() ?? null,
-        };
-      })
+        });
+      }
+    }
+    const entries = Array.from(bestByUser.values())
       .sort((x, y) => y.score - x.score || x.elapsedSeconds - y.elapsedSeconds)
       .map((row, idx) => ({ rank: idx + 1, ...row }));
     return {

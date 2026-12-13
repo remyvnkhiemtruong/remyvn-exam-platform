@@ -223,11 +223,64 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         'Tài khoản quản trị viên và giáo viên chỉ sử dụng cho trang Quản trị, không tham gia làm bài thi.',
       );
     }
+    const nowDate = new Date();
+    const [runningContest, virtualContest] = await Promise.all([
+      this.db.contest.findFirst({
+        where: {
+          examId,
+          published: true,
+          startsAt: { lte: nowDate },
+          endsAt: { gte: nowDate },
+        },
+        include: {
+          onlineClass: {
+            include: {
+              members: { where: { userId }, select: { id: true } },
+            },
+          },
+        },
+      }),
+      this.db.contest.findFirst({
+        where: {
+          examId,
+          published: true,
+          endsAt: { lt: nowDate },
+          allowVirtualAfterEnd: true,
+        },
+        include: {
+          onlineClass: {
+            include: {
+              members: { where: { userId }, select: { id: true } },
+            },
+          },
+        },
+      }),
+    ]);
+    const activeContest = runningContest ?? virtualContest;
+    const isEnrolledClassMember = Boolean(activeContest?.onlineClass?.members.length);
+
     if (!isStaff) {
-      if (!actor.examAccess) {
+      if (!actor.examAccess && !isEnrolledClassMember) {
         throw new ForbiddenException(
           'Tài khoản của bạn chưa được cấp quyền truy cập đề thi. Vui lòng liên hệ giáo viên hoặc quản trị viên để mở quyền.',
         );
+      }
+      if (activeContest?.onlineClass) {
+        const cls = activeContest.onlineClass;
+        const classGradeOk = actor.grade !== null && cls.allowedGrades.includes(actor.grade);
+        const classNameOk =
+          Boolean(actor.className) &&
+          cls.allowedClasses.some((c) => c.toUpperCase() === actor.className!.toUpperCase());
+        const classPermitted =
+          isEnrolledClassMember ||
+          (cls.accessMode !== 'RESTRICTED' && actor.examAccess) ||
+          classGradeOk ||
+          classNameOk;
+        if (!classPermitted) {
+          throw new ForbiddenException(
+            'Kỳ thi này chỉ dành cho học sinh thuộc lớp học online được gán.',
+          );
+        }
       }
       const examAccessInfo = await this.db.exam.findUnique({
         where: { id: examId },
@@ -236,7 +289,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
           accessGrants: { select: { userId: true, className: true, grade: true } },
         },
       });
-      if (examAccessInfo?.accessMode === 'RESTRICTED') {
+      if (examAccessInfo?.accessMode === 'RESTRICTED' && !isEnrolledClassMember) {
         const permitted = examAccessInfo.accessGrants.some(
           (g) =>
             (g.userId && g.userId === actor.id) ||
@@ -254,15 +307,16 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       where: { id: examId },
       select: { releaseAt: true, accessCode: true },
     });
-    const requiredCode = examPolicy?.accessCode?.trim();
+    const requiredCode = activeContest?.accessCode?.trim() || examPolicy?.accessCode?.trim();
     if (requiredCode && accessCode?.trim().toUpperCase() !== requiredCode.toUpperCase()) {
       throw new ForbiddenException('Mã kỳ thi không chính xác hoặc chưa được nhập.');
     }
     const examEnded =
-      examPolicy?.releaseAt !== null &&
-      examPolicy?.releaseAt !== undefined &&
-      examPolicy.releaseAt.getTime() <= Date.now();
-    if (mode === 'PRACTICE' && !examEnded) {
+      (examPolicy?.releaseAt !== null &&
+        examPolicy?.releaseAt !== undefined &&
+        examPolicy.releaseAt.getTime() <= Date.now()) ||
+      Boolean(!runningContest && virtualContest);
+    if (mode === 'PRACTICE' && (runningContest || !examEnded)) {
       throw new ForbiddenException(
         'Chế độ luyện tập hiện đang tắt và chỉ khả dụng sau khi kỳ thi kết thúc.',
       );
@@ -297,6 +351,13 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       return await this.db.$transaction(async (tx) => {
         const startedAt = new Date();
         const phase = rules ? initialPhase(rules, startedAt.getTime()) : undefined;
+        const durationMinutes = activeContest?.timeLimitMinutes ?? detail.minutes;
+        const rawDeadlineMs = phase
+          ? new Date(phase.deadline).getTime()
+          : startedAt.getTime() + durationMinutes * 60000;
+        const effectiveDeadlineMs = runningContest
+          ? Math.min(rawDeadlineMs, runningContest.endsAt.getTime())
+          : rawDeadlineMs;
         const a = await tx.examAttempt.create({
           data: {
             userId,
@@ -304,9 +365,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
             startKey: key,
             mode,
             startedAt,
-            deadline: phase
-              ? new Date(phase.deadline)
-              : new Date(startedAt.getTime() + detail.minutes * 60000),
+            deadline: new Date(effectiveDeadlineMs),
             ...(phase ? { phase: json(phase) } : {}),
           },
         });
@@ -538,6 +597,21 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       where: { id },
       include: { version: { include: { exam: true } } },
     });
+    const now = new Date();
+    const runningContest = await this.db.contest.findFirst({
+      where: {
+        examId: stored.version.examId,
+        published: true,
+        startsAt: { lte: now },
+        endsAt: { gte: now },
+      },
+      select: { id: true },
+    });
+    if (runningContest) {
+      throw new ForbiddenException(
+        'Không được xem đáp án trong khi kỳ thi đang diễn ra. Vui lòng quay lại sau khi kỳ thi kết thúc.',
+      );
+    }
     if (!this.allowReview(stored.version.exam))
       throw new ForbiddenException('Đáp án chưa đến thời điểm công bố.');
     return { paper: a.paper, answers: a.answers, solutions: stored.version.answerKey };

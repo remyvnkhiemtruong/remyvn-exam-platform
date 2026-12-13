@@ -168,6 +168,9 @@ export default function OnlineClassPage() {
               return (
                 <article
                   key={cls.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   className="online-class-card"
                   style={{
                     cursor: 'pointer',
@@ -175,6 +178,12 @@ export default function OnlineClassPage() {
                     boxShadow: isSelected ? '0 0 0 2px rgba(30, 58, 95, 0.15)' : undefined,
                   }}
                   onClick={() => setSelectedId(cls.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedId(cls.id);
+                    }
+                  }}
                 >
                   <div className="online-class-top">
                     <span className="eyebrow">
@@ -219,9 +228,11 @@ export default function OnlineClassPage() {
                   </span>
                   <h2 style={{ margin: '4px 0 0' }}>{selectedClass.title}</h2>
                 </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div role="tablist" style={{ display: 'flex', gap: '8px' }}>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'schedule'}
                     className={`button button-small ${activeTab === 'schedule' ? 'button-primary' : 'button-secondary'}`}
                     onClick={() => setActiveTab('schedule')}
                   >
@@ -229,6 +240,8 @@ export default function OnlineClassPage() {
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'contests'}
                     className={`button button-small ${activeTab === 'contests' ? 'button-primary' : 'button-secondary'}`}
                     onClick={() => setActiveTab('contests')}
                   >
@@ -273,19 +286,24 @@ export default function OnlineClassPage() {
                           })}
                         </p>
 
-                        {item.status === 'LIVE' && item.meetUrl && (
-                          <div className="online-class-actions">
-                            <a
-                              href={item.meetUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="button button-primary"
-                            >
-                              <Video size={17} aria-hidden="true" /> Vào lớp Google Meet{' '}
-                              <ExternalLink size={15} aria-hidden="true" />
-                            </a>
-                          </div>
-                        )}
+                        {item.status === 'LIVE' &&
+                          (item.meetUrl ? (
+                            <div className="online-class-actions">
+                              <a
+                                href={item.meetUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="button button-primary"
+                              >
+                                <Video size={17} aria-hidden="true" /> Vào lớp Google Meet{' '}
+                                <ExternalLink size={15} aria-hidden="true" />
+                              </a>
+                            </div>
+                          ) : (
+                            <p className="detail-mode-note">
+                              Buổi học đang diễn ra. Đang chờ giáo viên cập nhật link Google Meet.
+                            </p>
+                          ))}
 
                         {item.status === 'UPCOMING' && (
                           <p className="detail-mode-note">
@@ -365,10 +383,22 @@ export default function OnlineClassPage() {
                         {ct.timeLimitMinutes ? ` · ${ct.timeLimitMinutes} phút` : ''}
                       </p>
                       <div className="online-class-actions">
-                        <Link href="/contests" className="button button-primary button-small">
-                          <Trophy size={15} aria-hidden="true" />{' '}
-                          {ct.status === 'RUNNING' ? 'Vào phòng thi' : 'Xem chi tiết kỳ thi'}
-                        </Link>
+                        {ct.status === 'RUNNING' && ct.examId ? (
+                          <Link
+                            href={`/exams/${ct.examId}`}
+                            className="button button-primary button-small"
+                          >
+                            <Trophy size={15} aria-hidden="true" /> Vào phòng thi
+                          </Link>
+                        ) : ct.status === 'UPCOMING' ? (
+                          <span className="detail-mode-note">
+                            Nút Vào phòng thi sẽ mở khi đến giờ bắt đầu.
+                          </span>
+                        ) : (
+                          <Link href="/contests" className="button button-secondary button-small">
+                            <Trophy size={15} aria-hidden="true" /> Xem kết quả / BXH
+                          </Link>
+                        )}
                       </div>
                     </article>
                   ))}

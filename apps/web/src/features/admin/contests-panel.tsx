@@ -202,11 +202,17 @@ export function ContestsPanel() {
         }),
       });
 
+      let classAssignWarning = '';
       if (onlineClassId && createdContest?.id) {
-        await api(`/admin/online-classes/${onlineClassId}/contests`, {
-          method: 'POST',
-          body: JSON.stringify({ contestId: createdContest.id }),
-        });
+        try {
+          await api(`/admin/online-classes/${onlineClassId}/contests`, {
+            method: 'POST',
+            body: JSON.stringify({ contestId: createdContest.id }),
+          });
+        } catch {
+          classAssignWarning =
+            ' (Lưu ý: chưa gán được vào lớp học online, bạn có thể gán lại trong mục Lớp học online.)';
+        }
       }
 
       setCode('');
@@ -218,9 +224,9 @@ export function ContestsPanel() {
       setNotice({
         kind: 'success',
         text:
-          sourceMode === 'QUESTION_BANK'
+          (sourceMode === 'QUESTION_BANK'
             ? 'Đã sinh đề nội bộ từ Ngân hàng câu hỏi và tạo kỳ thi chuẩn VNOJ thành công.'
-            : 'Đã tạo kỳ thi theo quy tắc VNOJ thành công.',
+            : 'Đã tạo kỳ thi theo quy tắc VNOJ thành công.') + classAssignWarning,
       });
       refresh();
     } catch (err) {
@@ -592,17 +598,19 @@ export function ContestsPanel() {
               <option value="VISIBLE">Công khai trực tiếp</option>
             </select>
           </label>
-          <label>
-            Đóng băng trước giờ kết thúc (phút)
-            <input
-              className="admin-input"
-              type="number"
-              min={0}
-              max={180}
-              value={freezeBeforeEndMinutes}
-              onChange={(e) => setFreezeBeforeEndMinutes(e.target.value)}
-            />
-          </label>
+          {scoreboardVisibility === 'FROZEN' && (
+            <label>
+              Đóng băng trước giờ kết thúc (phút)
+              <input
+                className="admin-input"
+                type="number"
+                min={0}
+                max={180}
+                value={freezeBeforeEndMinutes}
+                onChange={(e) => setFreezeBeforeEndMinutes(e.target.value)}
+              />
+            </label>
+          )}
           <label className="admin-check">
             <input
               type="checkbox"

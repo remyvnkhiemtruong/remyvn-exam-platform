@@ -170,23 +170,45 @@ export class CatalogService {
       select: { ...visibleSelect, published: true },
     });
     if (!exam) throw new NotFoundException('Đề thi không tồn tại hoặc chưa phát hành.');
-    if (!exam.published) {
-      const now = new Date();
-      const activeContest = await this.db.contest.findFirst({
+    const now = new Date();
+    const [runningContest, virtualContest] = await Promise.all([
+      this.db.contest.findFirst({
         where: {
           examId: id,
           published: true,
-          OR: [
-            { startsAt: { lte: now }, endsAt: { gte: now } },
-            { endsAt: { lt: now }, allowVirtualAfterEnd: true },
-          ],
+          startsAt: { lte: now },
+          endsAt: { gte: now },
         },
-        select: { id: true },
-      });
-      if (!activeContest) {
-        throw new NotFoundException('Đề thi đang nằm trong kho nội bộ và chưa đến giờ mở kỳ thi.');
-      }
+        select: { id: true, accessCode: true, timeLimitMinutes: true },
+      }),
+      this.db.contest.findFirst({
+        where: {
+          examId: id,
+          published: true,
+          endsAt: { lt: now },
+          allowVirtualAfterEnd: true,
+        },
+        select: { id: true, accessCode: true, timeLimitMinutes: true },
+      }),
+    ]);
+    if (!exam.published && !runningContest && !virtualContest) {
+      throw new NotFoundException('Đề thi đang nằm trong kho nội bộ và chưa đến giờ mở kỳ thi.');
     }
-    return summarize(exam);
+    const base = summarize(exam);
+    const activeContest = runningContest ?? virtualContest;
+    const requiresAccessCode = Boolean(
+      exam.accessCode?.trim() || activeContest?.accessCode?.trim(),
+    );
+    const modes: Array<'SIMULATION' | 'PRACTICE'> = runningContest
+      ? ['SIMULATION']
+      : virtualContest
+        ? ['SIMULATION', 'PRACTICE']
+        : base.modes;
+    return {
+      ...base,
+      minutes: activeContest?.timeLimitMinutes ?? base.minutes,
+      requiresAccessCode,
+      modes,
+    };
   }
 }

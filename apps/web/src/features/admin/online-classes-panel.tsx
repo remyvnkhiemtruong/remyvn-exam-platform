@@ -1107,28 +1107,39 @@ export function OnlineClassesPanel() {
                   className="admin-select"
                   style={{ maxWidth: '200px' }}
                   value={memberMode}
-                  onChange={(e) =>
-                    setMemberMode(e.target.value as 'username' | 'className' | 'grade')
-                  }
+                  onChange={(e) => {
+                    const next = e.target.value as 'username' | 'className' | 'grade';
+                    setMemberMode(next);
+                    setMemberInput(next === 'grade' ? '12' : '');
+                  }}
                 >
                   <option value="username">Thêm theo Tên đăng nhập</option>
                   <option value="className">Thêm cả Lớp (VD: 12A1)</option>
                   <option value="grade">Thêm cả Khối (10/11/12)</option>
                 </select>
-                <input
-                  className="admin-input"
-                  style={{ maxWidth: '280px' }}
-                  required
-                  value={memberInput}
-                  onChange={(e) => setMemberInput(e.target.value)}
-                  placeholder={
-                    memberMode === 'username'
-                      ? 'VD: hocsinh.remy2026'
-                      : memberMode === 'className'
-                        ? 'VD: 12A1'
-                        : 'VD: 12'
-                  }
-                />
+                {memberMode === 'grade' ? (
+                  <select
+                    className="admin-select"
+                    style={{ maxWidth: '180px' }}
+                    value={memberInput || '12'}
+                    onChange={(e) => setMemberInput(e.target.value)}
+                  >
+                    <option value="10">Khối 10</option>
+                    <option value="11">Khối 11</option>
+                    <option value="12">Khối 12</option>
+                  </select>
+                ) : (
+                  <input
+                    className="admin-input"
+                    style={{ maxWidth: '280px' }}
+                    required
+                    value={memberInput}
+                    onChange={(e) => setMemberInput(e.target.value)}
+                    placeholder={
+                      memberMode === 'username' ? 'VD: hocsinh.remy2026' : 'VD: 12A1'
+                    }
+                  />
+                )}
                 <button type="submit" className="button button-primary button-small" disabled={busy}>
                   <UserPlus size={14} aria-hidden="true" /> Thêm vào lớp
                 </button>
@@ -1149,6 +1160,20 @@ export function OnlineClassesPanel() {
                       <tr>
                         <td colSpan={4} className="admin-table-empty">
                           Đang tải danh sách học sinh...
+                        </td>
+                      </tr>
+                    )}
+                    {membersQuery.error && (
+                      <tr>
+                        <td colSpan={4} className="admin-table-empty">
+                          Không tải được danh sách học sinh.{' '}
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => void membersQuery.refetch()}
+                          >
+                            Thử lại
+                          </button>
                         </td>
                       </tr>
                     )}
@@ -1321,6 +1346,20 @@ export function OnlineClassesPanel() {
                       <tr>
                         <td colSpan={5} className="admin-table-empty">
                           Đang tải danh sách bài làm...
+                        </td>
+                      </tr>
+                    )}
+                    {submissionsQuery.error && (
+                      <tr>
+                        <td colSpan={5} className="admin-table-empty">
+                          Không tải được danh sách bài làm.{' '}
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => void submissionsQuery.refetch()}
+                          >
+                            Thử lại
+                          </button>
                         </td>
                       </tr>
                     )}

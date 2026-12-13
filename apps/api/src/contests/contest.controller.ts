@@ -58,8 +58,8 @@ export class ContestController {
 
   @UseGuards(AuthGuard)
   @Get('contests')
-  listPublic() {
-    return this.contests.listPublic();
+  listPublic(@Req() req: AuthRequest) {
+    return this.contests.listPublic(req.user.id, req.user.roles);
   }
 
   @UseGuards(AuthGuard)
