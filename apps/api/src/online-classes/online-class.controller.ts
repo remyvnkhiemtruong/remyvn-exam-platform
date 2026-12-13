@@ -34,7 +34,8 @@ const baseOnlineClassSchema = z
   .object({
     title: z.string().trim().min(3).max(200),
     subjectName: z.string().trim().min(2).max(100),
-    teacherName: z.string().trim().min(2).max(120),
+    teacherName: z.string().trim().max(200).default(''),
+    teacherIds: z.array(z.string().uuid()).max(20).optional(),
     description: z.string().trim().max(2000).optional(),
     startsAt: z.string().datetime(),
     endsAt: z.string().datetime(),
@@ -96,9 +97,15 @@ export class OnlineClassController {
   }
 
   @UseGuards(AdminGuard)
+  @Get('admin/online-classes/teachers')
+  listAvailableTeachers() {
+    return this.service.listAvailableTeachers();
+  }
+
+  @UseGuards(AdminGuard)
   @Get('admin/online-classes')
-  listForAdmin() {
-    return this.service.listForAdmin();
+  listForAdmin(@Req() req: AuthRequest) {
+    return this.service.listForAdmin(req.user.id);
   }
 
   @UseGuards(AdminGuard)
@@ -169,8 +176,8 @@ export class OnlineClassController {
 
   @UseGuards(AdminGuard)
   @Get('admin/online-classes/:id/members')
-  listMembers(@Param('id') id: string) {
-    return this.service.listMembers(id);
+  listMembers(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.service.listMembers(req.user.id, id);
   }
 
   @UseGuards(AdminGuard)
@@ -192,7 +199,7 @@ export class OnlineClassController {
 
   @UseGuards(AdminGuard)
   @Get('admin/online-classes/:id/submissions')
-  listSubmissions(@Param('id') id: string) {
-    return this.service.listSubmissions(id);
+  listSubmissions(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.service.listSubmissions(req.user.id, id);
   }
 }

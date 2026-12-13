@@ -29,6 +29,7 @@ model User {
   questionBank QuestionBankItem[]
   examGrants ExamAccessGrant[]
   classMemberships OnlineClassMember[]
+  teachingClasses OnlineClassTeacher[]
   @@index([grade,className,examAccess])
 }
 model Session {
@@ -207,12 +208,24 @@ model OnlineClass {
   sessions OnlineClassSession[]
   contests Contest[]
   members OnlineClassMember[]
+  teachers OnlineClassTeacher[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt])
 }
 
 model OnlineClassMember {
+  id String @id @default(uuid())
+  classId String
+  onlineClass OnlineClass @relation(fields:[classId],references:[id],onDelete:Cascade)
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  addedAt DateTime @default(now())
+  @@unique([classId,userId])
+  @@index([userId])
+}
+
+model OnlineClassTeacher {
   id String @id @default(uuid())
   classId String
   onlineClass OnlineClass @relation(fields:[classId],references:[id],onDelete:Cascade)

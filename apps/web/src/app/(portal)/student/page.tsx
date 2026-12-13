@@ -1,10 +1,11 @@
 'use client';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure } from '@/components/common';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowRight, BookOpen, Clock3, CheckCircle2, ShieldAlert } from 'lucide-react';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -12,7 +13,14 @@ import {
 } from '../../../../../../packages/exam-config/src/index';
 export default function Student() {
   const [filter, setFilter] = useState('ALL');
+  const router = useRouter();
   const user = useUser();
+  const isStaff = Boolean(
+    user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
+  );
+  useEffect(() => {
+    if (isStaff) router.replace('/admin');
+  }, [isStaff, router]);
   const attempts = useQuery({
     queryKey: ['my-attempts'],
     queryFn: () =>
@@ -25,7 +33,7 @@ export default function Student() {
           typeCode?: string;
         }[];
       }>('/student/attempts'),
-    enabled: !!user.data,
+    enabled: !!user.data && !isStaff,
   });
   const onlineClasses = useQuery({
     queryKey: ['student-profile-classes'],
@@ -34,8 +42,9 @@ export default function Student() {
         permitted: boolean;
         items: Array<{ id: string; title: string; subjectName: string; teacherName: string }>;
       }>('/online-classes'),
-    enabled: !!user.data,
+    enabled: !!user.data && !isStaff,
   });
+  if (isStaff) return null;
   return (
     <div className="container section student-dashboard">
       <div className="dashboard-heading">
@@ -226,10 +235,10 @@ export default function Student() {
           ) : (
             <Empty
               title="Bạn chưa làm bài nào"
-              description="Chọn một đề để bắt đầu lượt luyện tập đầu tiên."
+              description="Theo dõi lịch kỳ thi để bắt đầu lượt làm bài."
               action={
-                <Link className="button button-primary" href="/exams">
-                  Khám phá kho đề
+                <Link className="button button-primary" href="/contests">
+                  Xem lịch kỳ thi
                 </Link>
               }
             />

@@ -81,7 +81,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
       </a>
       <header className="site-header">
         <div className="container header-inner">
-          <Link href="/" className="brand">
+          <Link href={isStaff ? '/admin' : '/contests'} className="brand">
             <span className="brand-icon">
               <BookOpen size={23} />
             </span>
@@ -181,9 +181,13 @@ export function SiteShell({ children }: { children: ReactNode }) {
             </button>
             {user.data ? (
               <>
-                <Link className="account-name" href="/student">
-                  {user.data.fullName}
-                </Link>
+                {isStaff ? (
+                  <span className="account-name">{user.data.fullName}</span>
+                ) : (
+                  <Link className="account-name" href="/student">
+                    {user.data.fullName}
+                  </Link>
+                )}
                 <button
                   className="icon-button"
                   aria-label="Đăng xuất"

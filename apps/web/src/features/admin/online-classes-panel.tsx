@@ -63,11 +63,20 @@ type AdminClassContest = {
   status: 'UPCOMING' | 'RUNNING' | 'ENDED';
 };
 
+type AssignedTeacher = {
+  id: string;
+  username: string;
+  fullName: string;
+  email?: string;
+  roles?: string[];
+};
+
 type AdminOnlineClass = {
   id: string;
   title: string;
   subjectName: string;
   teacherName: string;
+  teachers?: AssignedTeacher[];
   description: string;
   startsAt: string;
   endsAt: string;
@@ -156,6 +165,7 @@ export function OnlineClassesPanel() {
   const [title, setTitle] = useState('');
   const [subjectName, setSubjectName] = useState('Ngữ văn');
   const [teacherName, setTeacherName] = useState('');
+  const [selectedTeacherIds, setSelectedTeacherIds] = useState<string[]>([]);
   const [description, setDescription] = useState('');
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState('');
@@ -219,6 +229,11 @@ export function OnlineClassesPanel() {
     );
   }, [queryClient]);
 
+  const teachersQuery = useQuery({
+    queryKey: ['admin-online-class-teachers'],
+    queryFn: () => api<{ items: AssignedTeacher[] }>('/admin/online-classes/teachers'),
+  });
+
   const listQuery = useQuery({
     queryKey: ['admin-online-classes'],
     queryFn: () => api<{ items: AdminOnlineClass[] }>('/admin/online-classes'),
@@ -281,6 +296,7 @@ export function OnlineClassesPanel() {
     setTitle('');
     setSubjectName('Ngữ văn');
     setTeacherName(user.data?.fullName ?? '');
+    setSelectedTeacherIds(user.data?.id ? [user.data.id] : []);
     setDescription('');
     const now = new Date();
     const end = new Date(now.getTime() + 90 * 24 * 3600 * 1000);
@@ -302,6 +318,7 @@ export function OnlineClassesPanel() {
     setTitle(item.title);
     setSubjectName(item.subjectName);
     setTeacherName(item.teacherName);
+    setSelectedTeacherIds((item.teachers ?? []).map((t) => t.id));
     setDescription(item.description);
     setStartsAt(toLocalInput(new Date(item.startsAt)));
     setEndsAt(toLocalInput(new Date(item.endsAt)));
@@ -367,10 +384,17 @@ export function OnlineClassesPanel() {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
 
+      const availableTeachers = teachersQuery.data?.items ?? [];
+      const selectedTeacherNames = availableTeachers
+        .filter((t) => selectedTeacherIds.includes(t.id))
+        .map((t) => t.fullName)
+        .join(', ');
+
       const payload = {
         title: title.trim(),
         subjectName: subjectName.trim(),
-        teacherName: teacherName.trim(),
+        teacherName: (teacherName.trim() || selectedTeacherNames || 'Giáo viên phụ trách').trim(),
+        teacherIds: selectedTeacherIds,
         description: description.trim(),
         startsAt: new Date(startsAt).toISOString(),
         endsAt: new Date(endsAt).toISOString(),
@@ -861,9 +885,9 @@ export function OnlineClassesPanel() {
             </div>
             <div className="admin-sub">
               {googleQuery.data?.connected
-                ? 'Tự động tạo phòng Google Meet + mời đúng email học sinh trong lớp, và đồng bộ video ghi hình từ Drive (khóa tải xuống, chỉ email lớp được xem).'
+                ? 'Tự động hóa đang bật: Tự tạo Google Meet + mời email trước giờ học 30 phút · Tự quét & nhúng video Drive sau khi kết thúc 2 tiếng.'
                 : googleQuery.data?.configured
-                  ? 'Kết nối 1 lần tài khoản Gmail của bạn để bật tạo Meet tự động và đồng bộ video ghi hình từ Google Drive.'
+                  ? 'Kết nối 1 lần tài khoản Gmail của bạn để bật tự tạo Meet trước 30 phút và tự quét + nhúng video Drive sau 2 tiếng.'
                   : `Cần thêm GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET trên máy chủ. Redirect URI: ${googleQuery.data?.redirectUri ?? 'https://thi.tmkhiem.id.vn/api/v1/admin/google/callback'}`}
             </div>
           </div>
@@ -963,14 +987,73 @@ export function OnlineClassesPanel() {
                 onChange={(e) => setSubjectName(e.target.value)}
               />
             </label>
+            <div className="admin-form-full">
+              <div style={{ fontWeight: 600, fontSize: '0.84rem', marginBottom: '6px' }}>
+                Phân công giáo viên giảng dạy (chọn 1 hoặc nhiều)
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-subtle, var(--surface-alt))',
+                }}
+              >
+                {(teachersQuery.data?.items ?? []).map((t) => {
+                  const checked = selectedTeacherIds.includes(t.id);
+                  return (
+                    <label
+                      key={t.id}
+                      style={{
+                        display: 'inline-flex',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '5px 10px',
+                        borderRadius: '6px',
+                        border: `1px solid ${checked ? 'var(--primary)' : 'var(--border)'}`,
+                        background: checked ? 'var(--soft-blue)' : 'var(--surface)',
+                        cursor: 'pointer',
+                        fontSize: '0.84rem',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...selectedTeacherIds, t.id]
+                            : selectedTeacherIds.filter((id) => id !== t.id);
+                          setSelectedTeacherIds(next);
+                          const names = (teachersQuery.data?.items ?? [])
+                            .filter((item) => next.includes(item.id))
+                            .map((item) => item.fullName)
+                            .join(', ');
+                          setTeacherName(names);
+                        }}
+                      />
+                      <span>
+                        <strong>{t.fullName}</strong>{' '}
+                        <span className="admin-sub">({t.username})</span>
+                      </span>
+                    </label>
+                  );
+                })}
+                {!(teachersQuery.data?.items ?? []).length && (
+                  <span className="admin-sub">Chưa có tài khoản giáo viên nào.</span>
+                )}
+              </div>
+            </div>
             <label>
-              Giáo viên *
+              Tên giáo viên hiển thị
               <input
                 className="admin-input"
-                required
                 value={teacherName}
                 onChange={(e) => setTeacherName(e.target.value)}
-                placeholder="VD: ThS. Lê Nguyễn Thế Bảo"
+                placeholder="Tự điền theo giáo viên đã chọn ở trên"
               />
             </label>
             <label>

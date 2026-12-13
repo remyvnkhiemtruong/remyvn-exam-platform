@@ -1,4 +1,10 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { DbService } from '../common/db.service.ts';
 
 const EARLY_JOIN_MS = 10 * 60 * 1000; // Allow joining Google Meet 10 minutes before start
@@ -7,6 +13,7 @@ export interface CreateOnlineClassInput {
   title: string;
   subjectName: string;
   teacherName: string;
+  teacherIds?: string[];
   description?: string;
   startsAt: string;
   endsAt: string;
@@ -142,12 +149,61 @@ export class OnlineClassService {
     };
   }
 
-  async listForAdmin() {
+  private async getActorRoles(actorId: string): Promise<string[]> {
+    const actor = await this.db.user.findUnique({
+      where: { id: actorId },
+      select: { roles: true },
+    });
+    return actor?.roles ?? [];
+  }
+
+  async assertCanManageClass(actorId: string, classId: string) {
+    const roles = await this.getActorRoles(actorId);
+    if (roles.includes('ADMIN')) return;
+    const assigned = await this.db.onlineClassTeacher.findUnique({
+      where: { classId_userId: { classId, userId: actorId } },
+      select: { id: true },
+    });
+    if (!assigned) {
+      throw new ForbiddenException('Bạn không được phân công giảng dạy lớp học này.');
+    }
+  }
+
+  async listAvailableTeachers() {
+    const users = await this.db.user.findMany({
+      where: {
+        active: true,
+        OR: [{ roles: { has: 'TEACHER' } }, { roles: { has: 'ADMIN' } }],
+      },
+      orderBy: { fullName: 'asc' },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        email: true,
+        roles: true,
+      },
+    });
+    return { items: users };
+  }
+
+  async listForAdmin(actorId: string) {
+    const roles = await this.getActorRoles(actorId);
+    const isSuperAdmin = roles.includes('ADMIN');
     const rows = await this.db.onlineClass.findMany({
+      where: isSuperAdmin ? undefined : { teachers: { some: { userId: actorId } } },
       orderBy: { startsAt: 'desc' },
       include: {
         sessions: { orderBy: { startsAt: 'asc' } },
         contests: { orderBy: { startsAt: 'desc' } },
+        teachers: {
+          orderBy: { addedAt: 'asc' },
+          include: {
+            user: {
+              select: { id: true, username: true, fullName: true, email: true },
+            },
+          },
+        },
         _count: { select: { members: true } },
       },
     });
@@ -160,6 +216,12 @@ export class OnlineClassService {
           title: c.title,
           subjectName: c.subjectName,
           teacherName: c.teacherName,
+          teachers: c.teachers.map((t) => ({
+            id: t.user.id,
+            username: t.user.username,
+            fullName: t.user.fullName,
+            email: t.user.email ?? '',
+          })),
           description: c.description,
           startsAt: c.startsAt.toISOString(),
           endsAt: c.endsAt.toISOString(),
@@ -204,12 +266,32 @@ export class OnlineClassService {
     if (endsAt.getTime() <= startsAt.getTime()) {
       throw new BadRequestException('Thời gian kết thúc phải sau thời gian bắt đầu.');
     }
+    const roles = await this.getActorRoles(actorId);
+    const isSuperAdmin = roles.includes('ADMIN');
+    const teacherIds = Array.from(
+      new Set([...(input.teacherIds ?? []), ...(!isSuperAdmin ? [actorId] : [])]),
+    );
+    const validTeachers = teacherIds.length
+      ? await this.db.user.findMany({
+          where: {
+            id: { in: teacherIds },
+            active: true,
+            OR: [{ roles: { has: 'TEACHER' } }, { roles: { has: 'ADMIN' } }],
+          },
+          select: { id: true, fullName: true },
+        })
+      : [];
+    const resolvedTeacherName =
+      input.teacherName.trim() ||
+      validTeachers.map((t) => t.fullName).join(', ') ||
+      'Giáo viên phụ trách';
+
     return this.db.$transaction(async (tx) => {
       const row = await tx.onlineClass.create({
         data: {
           title: input.title,
           subjectName: input.subjectName,
-          teacherName: input.teacherName,
+          teacherName: resolvedTeacherName,
           description: input.description ?? '',
           startsAt,
           endsAt,
@@ -221,12 +303,22 @@ export class OnlineClassService {
           published: input.published ?? true,
         },
       });
+      if (validTeachers.length > 0) {
+        await tx.onlineClassTeacher.createMany({
+          data: validTeachers.map((t) => ({ classId: row.id, userId: t.id })),
+          skipDuplicates: true,
+        });
+      }
       await tx.auditLog.create({
         data: {
           userId: actorId,
           event: 'ADMIN_ONLINE_CLASS_CREATED',
           resourceId: row.id,
-          metadata: { title: row.title, accessMode: row.accessMode },
+          metadata: {
+            title: row.title,
+            accessMode: row.accessMode,
+            teacherCount: validTeachers.length,
+          },
         },
       });
       return row;
@@ -234,6 +326,7 @@ export class OnlineClassService {
   }
 
   async update(actorId: string, id: string, input: Partial<CreateOnlineClassInput>) {
+    await this.assertCanManageClass(actorId, id);
     const existing = await this.db.onlineClass.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy lớp học online.');
     const startsAt = input.startsAt ? new Date(input.startsAt) : existing.startsAt;
@@ -241,13 +334,37 @@ export class OnlineClassService {
     if (endsAt.getTime() <= startsAt.getTime()) {
       throw new BadRequestException('Thời gian kết thúc phải sau thời gian bắt đầu.');
     }
+
+    let validTeachers: Array<{ id: string; fullName: string }> | null = null;
+    if (input.teacherIds !== undefined) {
+      const uniqueIds = Array.from(new Set(input.teacherIds));
+      validTeachers = uniqueIds.length
+        ? await this.db.user.findMany({
+            where: {
+              id: { in: uniqueIds },
+              active: true,
+              OR: [{ roles: { has: 'TEACHER' } }, { roles: { has: 'ADMIN' } }],
+            },
+            select: { id: true, fullName: true },
+          })
+        : [];
+    }
+
+    const resolvedTeacherName =
+      input.teacherName !== undefined
+        ? input.teacherName.trim() ||
+          (validTeachers?.length ? validTeachers.map((t) => t.fullName).join(', ') : existing.teacherName)
+        : validTeachers && validTeachers.length > 0
+          ? validTeachers.map((t) => t.fullName).join(', ')
+          : undefined;
+
     return this.db.$transaction(async (tx) => {
       const row = await tx.onlineClass.update({
         where: { id },
         data: {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.subjectName !== undefined ? { subjectName: input.subjectName } : {}),
-          ...(input.teacherName !== undefined ? { teacherName: input.teacherName } : {}),
+          ...(resolvedTeacherName !== undefined ? { teacherName: resolvedTeacherName } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.startsAt !== undefined ? { startsAt } : {}),
           ...(input.endsAt !== undefined ? { endsAt } : {}),
@@ -263,6 +380,15 @@ export class OnlineClassService {
           ...(input.published !== undefined ? { published: input.published } : {}),
         },
       });
+      if (validTeachers !== null) {
+        await tx.onlineClassTeacher.deleteMany({ where: { classId: id } });
+        if (validTeachers.length > 0) {
+          await tx.onlineClassTeacher.createMany({
+            data: validTeachers.map((t) => ({ classId: id, userId: t.id })),
+            skipDuplicates: true,
+          });
+        }
+      }
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -276,6 +402,7 @@ export class OnlineClassService {
   }
 
   async remove(actorId: string, id: string) {
+    await this.assertCanManageClass(actorId, id);
     const existing = await this.db.onlineClass.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy lớp học online.');
     await this.db.$transaction(async (tx) => {
@@ -293,6 +420,7 @@ export class OnlineClassService {
   }
 
   async createSession(actorId: string, classId: string, input: CreateOnlineClassSessionInput) {
+    await this.assertCanManageClass(actorId, classId);
     const cls = await this.db.onlineClass.findUnique({ where: { id: classId } });
     if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
     const startsAt = new Date(input.startsAt);
@@ -330,6 +458,7 @@ export class OnlineClassService {
     sessionId: string,
     input: Partial<CreateOnlineClassSessionInput>,
   ) {
+    await this.assertCanManageClass(actorId, classId);
     const existing = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
     });
@@ -366,6 +495,7 @@ export class OnlineClassService {
   }
 
   async removeSession(actorId: string, classId: string, sessionId: string) {
+    await this.assertCanManageClass(actorId, classId);
     const existing = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
     });
@@ -385,6 +515,7 @@ export class OnlineClassService {
   }
 
   async assignContest(actorId: string, classId: string, contestId: string) {
+    await this.assertCanManageClass(actorId, classId);
     const [cls, contest] = await Promise.all([
       this.db.onlineClass.findUnique({ where: { id: classId } }),
       this.db.contest.findUnique({ where: { id: contestId } }),
@@ -412,6 +543,7 @@ export class OnlineClassService {
   }
 
   async unassignContest(actorId: string, classId: string, contestId: string) {
+    await this.assertCanManageClass(actorId, classId);
     const contest = await this.db.contest.findFirst({
       where: { id: contestId, onlineClassId: classId },
     });
@@ -433,7 +565,8 @@ export class OnlineClassService {
     });
   }
 
-  async listMembers(classId: string) {
+  async listMembers(actorId: string, classId: string) {
+    await this.assertCanManageClass(actorId, classId);
     const cls = await this.db.onlineClass.findUnique({ where: { id: classId } });
     if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
     const rows = await this.db.onlineClassMember.findMany({
@@ -475,6 +608,7 @@ export class OnlineClassService {
     classId: string,
     input: { username?: string; className?: string; grade?: number },
   ) {
+    await this.assertCanManageClass(actorId, classId);
     const cls = await this.db.onlineClass.findUnique({ where: { id: classId } });
     if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
 
@@ -529,6 +663,7 @@ export class OnlineClassService {
   }
 
   async removeMember(actorId: string, classId: string, userId: string) {
+    await this.assertCanManageClass(actorId, classId);
     const existing = await this.db.onlineClassMember.findUnique({
       where: { classId_userId: { classId, userId } },
     });
@@ -547,7 +682,8 @@ export class OnlineClassService {
     return { deleted: true };
   }
 
-  async listSubmissions(classId: string) {
+  async listSubmissions(actorId: string, classId: string) {
+    await this.assertCanManageClass(actorId, classId);
     const cls = await this.db.onlineClass.findUnique({
       where: { id: classId },
       include: {

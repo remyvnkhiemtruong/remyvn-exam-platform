@@ -1,8 +1,11 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -76,8 +79,103 @@ function extractDriveFileId(input?: string): string | null {
 }
 
 @Injectable()
-export class GoogleService {
+export class GoogleService implements OnModuleInit, OnModuleDestroy {
+  private autoTimer: ReturnType<typeof setInterval> | null = null;
+  private autoRunning = false;
+
   constructor(@Inject(DbService) private db: DbService) {}
+
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    // Lightweight Zero-RAM automation ticker every 2 minutes:
+    // 1) Auto-create Google Meet 30 minutes before session start
+    // 2) Auto-scan Google Drive 2 hours after session end and embed replay video
+    this.autoTimer = setInterval(() => {
+      void this.runAutoSyncCycle();
+    }, 2 * 60_000);
+    this.autoTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.autoTimer) {
+      clearInterval(this.autoTimer);
+      this.autoTimer = null;
+    }
+  }
+
+  private async runAutoSyncCycle() {
+    if (this.autoRunning) return;
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) return;
+    this.autoRunning = true;
+    try {
+      const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
+      if (!integration?.refreshToken) return;
+
+      const now = Date.now();
+
+      // 1. Auto-create Google Meet + invite emails 30 minutes before session starts
+      const thirtyMinAhead = new Date(now + 30 * 60_000);
+      const upcomingSessions = await this.db.onlineClassSession.findMany({
+        where: {
+          googleEventId: null,
+          startsAt: { lte: thirtyMinAhead },
+          endsAt: { gt: new Date(now) },
+        },
+        orderBy: { startsAt: 'asc' },
+        take: 5,
+        select: { id: true, classId: true },
+      });
+      for (const s of upcomingSessions) {
+        try {
+          await this.createOrSyncMeetForSession(null, s.classId, s.id);
+        } catch {
+          // Keep ticker resilient; will retry next cycle if transient
+        }
+      }
+
+      // 2. Auto-scan Google Drive 2 hours after session ends (up to 48 hours window)
+      const twoHoursAgo = new Date(now - 2 * 3600_000);
+      const fortyEightHoursAgo = new Date(now - 48 * 3600_000);
+      const endedSessions = await this.db.onlineClassSession.findMany({
+        where: {
+          googleDriveFileId: null,
+          youtubeUrl: null,
+          endsAt: { lte: twoHoursAgo, gte: fortyEightHoursAgo },
+        },
+        orderBy: { endsAt: 'desc' },
+        take: 5,
+        select: { id: true, classId: true },
+      });
+      for (const s of endedSessions) {
+        try {
+          await this.syncDriveRecordingForSession(null, s.classId, s.id);
+        } catch {
+          // Recording may not be uploaded/ready yet; retry next cycle
+        }
+      }
+    } catch {
+      // Never crash background ticker
+    } finally {
+      this.autoRunning = false;
+    }
+  }
+
+  private async assertCanManageClass(actorId: string | null, classId: string) {
+    if (!actorId) return; // Internal automated scheduler
+    const actor = await this.db.user.findUnique({
+      where: { id: actorId },
+      select: { roles: true },
+    });
+    if (actor?.roles.includes('ADMIN')) return;
+    const assigned = await this.db.onlineClassTeacher.findUnique({
+      where: { classId_userId: { classId, userId: actorId } },
+      select: { id: true },
+    });
+    if (!assigned) {
+      throw new ForbiddenException('Bạn không được phân công giảng dạy lớp học này.');
+    }
+  }
 
   async getStatus() {
     const cfg = getGoogleConfig();
@@ -254,10 +352,17 @@ export class GoogleService {
       where: { classId },
       include: { user: { select: { id: true, email: true, active: true } } },
     });
+    const teachers = await this.db.onlineClassTeacher.findMany({
+      where: { classId },
+      include: { user: { select: { id: true, email: true, active: true } } },
+    });
 
     const userMap = new Map<string, { email: string | null; active: boolean }>();
     for (const m of members) {
       userMap.set(m.user.id, { email: m.user.email, active: m.user.active });
+    }
+    for (const t of teachers) {
+      userMap.set(t.user.id, { email: t.user.email, active: t.user.active });
     }
 
     if (cls) {
@@ -303,7 +408,8 @@ export class GoogleService {
     return { emails, missingEmailCount, totalMembers: activeUsers.length };
   }
 
-  async createOrSyncMeetForSession(actorId: string, classId: string, sessionId: string) {
+  async createOrSyncMeetForSession(actorId: string | null, classId: string, sessionId: string) {
+    await this.assertCanManageClass(actorId, classId);
     const session = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
       include: { onlineClass: { select: { title: true, subjectName: true, teacherName: true } } },
@@ -376,7 +482,12 @@ export class GoogleService {
           userId: actorId,
           event: 'ADMIN_GOOGLE_MEET_SYNCED',
           resourceId: sessionId,
-          metadata: { classId, googleEventId: data.id, invitedCount: emails.length },
+          metadata: {
+            classId,
+            googleEventId: data.id,
+            invitedCount: emails.length,
+            automated: actorId === null,
+          },
         },
       });
     });
@@ -390,11 +501,12 @@ export class GoogleService {
   }
 
   async syncDriveRecordingForSession(
-    actorId: string,
+    actorId: string | null,
     classId: string,
     sessionId: string,
     manualDriveLinkOrId?: string,
   ) {
+    await this.assertCanManageClass(actorId, classId);
     const session = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
     });
@@ -472,7 +584,12 @@ export class GoogleService {
           userId: actorId,
           event: 'ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED',
           resourceId: sessionId,
-          metadata: { classId, fileId, grantedEmailsCount },
+          metadata: {
+            classId,
+            fileId,
+            grantedEmailsCount,
+            automated: actorId === null,
+          },
         },
       });
     });
