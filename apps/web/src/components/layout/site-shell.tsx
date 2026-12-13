@@ -210,7 +210,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
       <footer className="site-footer">
         <div className="container footer-top">
           <div>
-            <Link className="brand" href="/">
+            <Link className="brand" href={isStaff ? '/admin' : '/contests'}>
               <span className="brand-icon" aria-hidden="true">
                 <BookOpen size={18} />
               </span>
