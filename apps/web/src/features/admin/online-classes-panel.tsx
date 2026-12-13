@@ -17,6 +17,9 @@ import {
   Calendar,
   Trophy,
   BookOpen,
+  Users,
+  ClipboardCheck,
+  UserPlus,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 
@@ -57,8 +60,38 @@ type AdminOnlineClass = {
   allowedClasses: string[];
   published: boolean;
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
+  memberCount: number;
   sessions: AdminClassSession[];
   contests: AdminClassContest[];
+};
+
+type ClassMember = {
+  id: string;
+  userId: string;
+  username: string;
+  fullName: string;
+  grade: number | null;
+  className: string;
+  examAccess: boolean;
+  active: boolean;
+  addedAt: string;
+};
+
+type ClassSubmission = {
+  attemptId: string;
+  contestCode: string;
+  contestTitle: string;
+  examTitle: string;
+  userId: string;
+  username: string;
+  fullName: string;
+  className: string;
+  status: string;
+  score: number | null;
+  maxPoints: number;
+  startedAt: string;
+  submittedAt: string | null;
+  elapsedSeconds: number;
 };
 
 type ContestOption = {
@@ -85,7 +118,9 @@ export function OnlineClassesPanel() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED'>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
-  const [detailTab, setDetailTab] = useState<'sessions' | 'contests'>('sessions');
+  const [detailTab, setDetailTab] = useState<'sessions' | 'members' | 'contests' | 'submissions'>(
+    'sessions',
+  );
 
   // Inline YouTube editor for sessions
   const [youtubeEditId, setYoutubeEditId] = useState<string | null>(null);
@@ -111,6 +146,10 @@ export function OnlineClassesPanel() {
   const [sessionMeetUrl, setSessionMeetUrl] = useState('');
   const [sessionDesc, setSessionDesc] = useState('');
 
+  // Add Member form state
+  const [memberMode, setMemberMode] = useState<'username' | 'className' | 'grade'>('username');
+  const [memberInput, setMemberInput] = useState('');
+
   // Assign Contest state
   const [assignContestId, setAssignContestId] = useState('');
 
@@ -124,8 +163,36 @@ export function OnlineClassesPanel() {
     queryFn: () => api<{ items: ContestOption[] }>('/admin/contests'),
   });
 
+  const allItems = listQuery.data?.items ?? [];
+  const selectedClass = allItems.find((c) => c.id === selectedClassId) ?? allItems[0] ?? null;
+
+  const membersQuery = useQuery({
+    queryKey: ['admin-online-class-members', selectedClass?.id],
+    queryFn: () =>
+      api<{ items: ClassMember[] }>(`/admin/online-classes/${selectedClass!.id}/members`),
+    enabled: Boolean(selectedClass?.id) && detailTab === 'members',
+  });
+
+  const submissionsQuery = useQuery({
+    queryKey: ['admin-online-class-submissions', selectedClass?.id],
+    queryFn: () =>
+      api<{
+        stats: { totalAttempts: number; submittedCount: number; averageScore: number | null };
+        items: ClassSubmission[];
+      }>(`/admin/online-classes/${selectedClass!.id}/submissions`),
+    enabled: Boolean(selectedClass?.id) && detailTab === 'submissions',
+  });
+
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['admin-online-classes'] });
+    if (selectedClass?.id) {
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-online-class-members', selectedClass.id],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-online-class-submissions', selectedClass.id],
+      });
+    }
   }
 
   function resetForm() {
@@ -257,6 +324,60 @@ export function OnlineClassesPanel() {
     }
   }
 
+  async function handleAddMember(e: FormEvent, cls: AdminOnlineClass) {
+    e.preventDefault();
+    if (!memberInput.trim()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const payload =
+        memberMode === 'username'
+          ? { username: memberInput.trim() }
+          : memberMode === 'className'
+            ? { className: memberInput.trim() }
+            : { grade: Number(memberInput.trim()) };
+      const res = await api<{ addedCount: number; matchedCount: number }>(
+        `/admin/online-classes/${cls.id}/members`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      );
+      setMemberInput('');
+      setNotice({
+        kind: 'success',
+        text: `Đã thêm ${res.addedCount} học sinh mới (khớp ${res.matchedCount}) vào lớp "${cls.title}".`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Thêm học sinh vào lớp thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveMember(cls: AdminOnlineClass, m: ClassMember) {
+    if (!window.confirm(`Xóa học sinh "${m.fullName}" (${m.username}) khỏi lớp "${cls.title}"?`))
+      return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/online-classes/${cls.id}/members/${m.userId}`, { method: 'DELETE' });
+      setNotice({ kind: 'success', text: `Đã xóa "${m.fullName}" khỏi lớp.` });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Xóa học sinh khỏi lớp thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSaveSessionYoutube(clsId: string, session: AdminClassSession) {
     setBusy(true);
     setNotice(null);
@@ -367,7 +488,8 @@ export function OnlineClassesPanel() {
   }
 
   async function handleDelete(item: AdminOnlineClass) {
-    if (!window.confirm(`Xóa lớp học "${item.title}" cùng toàn bộ lịch học của lớp?`)) return;
+    if (!window.confirm(`Xóa lớp học "${item.title}" cùng toàn bộ lịch học và danh sách lớp?`))
+      return;
     setBusy(true);
     setNotice(null);
     try {
@@ -396,7 +518,6 @@ export function OnlineClassesPanel() {
     }
   }
 
-  const allItems = listQuery.data?.items ?? [];
   const filteredItems = allItems.filter((item) => {
     if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
     if (search.trim()) {
@@ -410,12 +531,9 @@ export function OnlineClassesPanel() {
     return true;
   });
 
-  const selectedClass = allItems.find((c) => c.id === selectedClassId) ?? allItems[0] ?? null;
   const totalSessions = allItems.reduce((sum, c) => sum + c.sessions.length, 0);
+  const totalMembers = allItems.reduce((sum, c) => sum + (c.memberCount ?? 0), 0);
   const totalAssignedContests = allItems.reduce((sum, c) => sum + c.contests.length, 0);
-  const liveCount = allItems.filter(
-    (c) => c.status === 'LIVE' || c.sessions.some((s) => s.status === 'LIVE'),
-  ).length;
 
   const availableContests = (contestsQuery.data?.items ?? []).filter(
     (ct) => !selectedClass?.contests.some((assigned) => assigned.id === ct.id),
@@ -438,12 +556,12 @@ export function OnlineClassesPanel() {
           <strong>{allItems.length}</strong>
         </div>
         <div className="admin-stat-card">
-          <span>Lịch học đã tạo</span>
-          <strong>{totalSessions}</strong>
+          <span>Học sinh ghi danh</span>
+          <strong>{totalMembers}</strong>
         </div>
         <div className="admin-stat-card">
-          <span>Đang diễn ra (LIVE)</span>
-          <strong>{liveCount}</strong>
+          <span>Lịch học đã tạo</span>
+          <strong>{totalSessions}</strong>
         </div>
         <div className="admin-stat-card">
           <span>Kỳ thi đã gán</span>
@@ -458,8 +576,8 @@ export function OnlineClassesPanel() {
             {editingId ? 'Chỉnh sửa lớp học online' : 'Tạo lớp học online mới'}
           </h2>
           <p>
-            Quản lý lớp học, phân quyền theo khối/lớp, sau đó thêm lịch học và gán kỳ thi trực tiếp
-            cho từng lớp bên dưới.
+            Quản lý toàn diện lớp học: lịch học Google Meet/YouTube, danh sách học sinh, kỳ thi gán
+            cho lớp và theo dõi bài làm / điểm số.
           </p>
         </div>
         <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
@@ -531,7 +649,7 @@ export function OnlineClassesPanel() {
               onChange={(e) => setAccessMode(e.target.value as 'OPEN_TO_ALLOWED' | 'RESTRICTED')}
             >
               <option value="OPEN_TO_ALLOWED">Tất cả học sinh được cấp quyền</option>
-              <option value="RESTRICTED">Giới hạn theo Khối / Lớp</option>
+              <option value="RESTRICTED">Chỉ học sinh trong lớp / Khối-Lớp được phép</option>
             </select>
           </label>
           {accessMode === 'RESTRICTED' && (
@@ -616,7 +734,7 @@ export function OnlineClassesPanel() {
             <thead>
               <tr>
                 <th>Lớp học</th>
-                <th>Lịch học & Kỳ thi</th>
+                <th>Quy mô & Nội dung</th>
                 <th>Phân quyền</th>
                 <th>Thao tác</th>
               </tr>
@@ -659,7 +777,10 @@ export function OnlineClassesPanel() {
                     <td>
                       <div className="admin-actions-inline">
                         <span className="admin-tag admin-tag-muted">
-                          <Calendar size={12} aria-hidden="true" /> {item.sessions.length} buổi học
+                          <Users size={12} aria-hidden="true" /> {item.memberCount ?? 0} HS
+                        </span>
+                        <span className="admin-tag admin-tag-muted">
+                          <Calendar size={12} aria-hidden="true" /> {item.sessions.length} buổi
                         </span>
                         <span className="admin-tag admin-tag-success">
                           <Trophy size={12} aria-hidden="true" /> {item.contests.length} kỳ thi
@@ -674,9 +795,7 @@ export function OnlineClassesPanel() {
                         <span
                           className={`admin-tag ${item.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
                         >
-                          {item.accessMode === 'RESTRICTED'
-                            ? `Giới hạn (${[...item.allowedGrades.map((g) => `K${g}`), ...item.allowedClasses].join(', ') || 'Chưa chọn'})`
-                            : 'Học sinh được phép'}
+                          {item.accessMode === 'RESTRICTED' ? 'Riêng tư theo lớp' : 'Mở cho HS được phép'}
                         </span>
                       </div>
                     </td>
@@ -742,7 +861,7 @@ export function OnlineClassesPanel() {
         <section className="admin-card">
           <div className="admin-card-head">
             <h2>
-              Chi tiết lớp: {selectedClass.title}{' '}
+              Quản lý lớp: {selectedClass.title}{' '}
               <span className="admin-sub" style={{ fontWeight: 400 }}>
                 ({selectedClass.subjectName} · {selectedClass.teacherName})
               </span>
@@ -753,21 +872,34 @@ export function OnlineClassesPanel() {
                 className={`button button-small ${detailTab === 'sessions' ? 'button-primary' : 'button-secondary'}`}
                 onClick={() => setDetailTab('sessions')}
               >
-                <Calendar size={14} aria-hidden="true" /> Lịch học của lớp (
-                {selectedClass.sessions.length})
+                <Calendar size={14} aria-hidden="true" /> Lịch học ({selectedClass.sessions.length})
+              </button>
+              <button
+                type="button"
+                className={`button button-small ${detailTab === 'members' ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setDetailTab('members')}
+              >
+                <Users size={14} aria-hidden="true" /> Học sinh ({selectedClass.memberCount ?? 0})
               </button>
               <button
                 type="button"
                 className={`button button-small ${detailTab === 'contests' ? 'button-primary' : 'button-secondary'}`}
                 onClick={() => setDetailTab('contests')}
               >
-                <Trophy size={14} aria-hidden="true" /> Kỳ thi gán cho lớp (
-                {selectedClass.contests.length})
+                <Trophy size={14} aria-hidden="true" /> Kỳ thi ({selectedClass.contests.length})
+              </button>
+              <button
+                type="button"
+                className={`button button-small ${detailTab === 'submissions' ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setDetailTab('submissions')}
+              >
+                <ClipboardCheck size={14} aria-hidden="true" /> Bài làm & Điểm số
               </button>
             </div>
           </div>
 
-          {detailTab === 'sessions' ? (
+          {/* TAB 1: LỊCH HỌC */}
+          {detailTab === 'sessions' && (
             <div>
               <form
                 className="admin-form-grid"
@@ -785,7 +917,7 @@ export function OnlineClassesPanel() {
                   />
                 </label>
                 <label>
-                  Link Google Meet (để trống sẽ dùng link mặc định của lớp)
+                  Link Google Meet (để trống dùng link mặc định)
                   <input
                     className="admin-input"
                     type="url"
@@ -953,8 +1085,7 @@ export function OnlineClassesPanel() {
                     {!selectedClass.sessions.length && (
                       <tr>
                         <td colSpan={4} className="admin-table-empty">
-                          Chưa có buổi học nào trong lịch của lớp này. Hãy thêm buổi học đầu tiên ở
-                          trên.
+                          Chưa có buổi học nào trong lịch của lớp này.
                         </td>
                       </tr>
                     )}
@@ -962,7 +1093,108 @@ export function OnlineClassesPanel() {
                 </table>
               </div>
             </div>
-          ) : (
+          )}
+
+          {/* TAB 2: HỌC SINH */}
+          {detailTab === 'members' && (
+            <div>
+              <form
+                className="admin-actions-inline"
+                style={{ marginBottom: '16px', flexWrap: 'wrap' }}
+                onSubmit={(e) => void handleAddMember(e, selectedClass)}
+              >
+                <select
+                  className="admin-select"
+                  style={{ maxWidth: '200px' }}
+                  value={memberMode}
+                  onChange={(e) =>
+                    setMemberMode(e.target.value as 'username' | 'className' | 'grade')
+                  }
+                >
+                  <option value="username">Thêm theo Tên đăng nhập</option>
+                  <option value="className">Thêm cả Lớp (VD: 12A1)</option>
+                  <option value="grade">Thêm cả Khối (10/11/12)</option>
+                </select>
+                <input
+                  className="admin-input"
+                  style={{ maxWidth: '280px' }}
+                  required
+                  value={memberInput}
+                  onChange={(e) => setMemberInput(e.target.value)}
+                  placeholder={
+                    memberMode === 'username'
+                      ? 'VD: hocsinh.remy2026'
+                      : memberMode === 'className'
+                        ? 'VD: 12A1'
+                        : 'VD: 12'
+                  }
+                />
+                <button type="submit" className="button button-primary button-small" disabled={busy}>
+                  <UserPlus size={14} aria-hidden="true" /> Thêm vào lớp
+                </button>
+              </form>
+
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Học sinh</th>
+                      <th>Khối / Lớp</th>
+                      <th>Quyền thi</th>
+                      <th>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {membersQuery.isPending && (
+                      <tr>
+                        <td colSpan={4} className="admin-table-empty">
+                          Đang tải danh sách học sinh...
+                        </td>
+                      </tr>
+                    )}
+                    {membersQuery.data?.items.map((m) => (
+                      <tr key={m.id}>
+                        <td>
+                          <strong>{m.fullName}</strong>
+                          <div className="admin-sub">{m.username}</div>
+                        </td>
+                        <td>
+                          {m.grade ? `Khối ${m.grade}` : '—'} {m.className ? `· ${m.className}` : ''}
+                        </td>
+                        <td>
+                          <span
+                            className={`admin-tag ${m.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                          >
+                            {m.examAccess ? 'Đã mở quyền' : 'Chưa mở'}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void handleRemoveMember(selectedClass, m)}
+                          >
+                            <Trash2 size={14} aria-hidden="true" /> Xóa khỏi lớp
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {!membersQuery.isPending && !membersQuery.data?.items.length && (
+                      <tr>
+                        <td colSpan={4} className="admin-table-empty">
+                          Chưa có học sinh nào được thêm trực tiếp vào lớp này.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: KỲ THI */}
+          {detailTab === 'contests' && (
             <div>
               <div className="admin-actions-inline" style={{ marginBottom: '16px' }}>
                 <select
@@ -1040,6 +1272,99 @@ export function OnlineClassesPanel() {
                       <tr>
                         <td colSpan={4} className="admin-table-empty">
                           Chưa có kỳ thi nào được gán cho lớp này.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: BÀI LÀM & ĐIỂM SỐ */}
+          {detailTab === 'submissions' && (
+            <div>
+              {submissionsQuery.data?.stats && (
+                <div className="admin-stats-grid" style={{ marginBottom: '16px' }}>
+                  <div className="admin-stat-card">
+                    <span>Tổng lượt làm bài</span>
+                    <strong>{submissionsQuery.data.stats.totalAttempts}</strong>
+                  </div>
+                  <div className="admin-stat-card">
+                    <span>Đã nộp bài</span>
+                    <strong>{submissionsQuery.data.stats.submittedCount}</strong>
+                  </div>
+                  <div className="admin-stat-card">
+                    <span>Điểm trung bình</span>
+                    <strong>
+                      {submissionsQuery.data.stats.averageScore !== null
+                        ? submissionsQuery.data.stats.averageScore
+                        : '—'}
+                    </strong>
+                  </div>
+                </div>
+              )}
+
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Học sinh</th>
+                      <th>Kỳ thi / Đề thi</th>
+                      <th>Trạng thái</th>
+                      <th>Điểm số</th>
+                      <th>Thời gian nộp</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {submissionsQuery.isPending && (
+                      <tr>
+                        <td colSpan={5} className="admin-table-empty">
+                          Đang tải danh sách bài làm...
+                        </td>
+                      </tr>
+                    )}
+                    {submissionsQuery.data?.items.map((sub) => (
+                      <tr key={sub.attemptId}>
+                        <td>
+                          <strong>{sub.fullName}</strong>
+                          <div className="admin-sub">
+                            {sub.username} {sub.className ? `· ${sub.className}` : ''}
+                          </div>
+                        </td>
+                        <td>
+                          <strong>{sub.contestTitle}</strong>
+                          <div className="admin-sub">{sub.examTitle}</div>
+                        </td>
+                        <td>
+                          <span
+                            className={`admin-tag ${
+                              sub.status === 'SUBMITTED' ? 'admin-tag-success' : 'admin-tag-muted'
+                            }`}
+                          >
+                            {sub.status === 'SUBMITTED'
+                              ? 'Đã nộp'
+                              : sub.status === 'EXPIRED'
+                                ? 'Hết giờ'
+                                : 'Đang làm'}
+                          </span>
+                        </td>
+                        <td>
+                          <strong>
+                            {sub.score !== null ? `${sub.score} / ${sub.maxPoints}` : '—'}
+                          </strong>
+                        </td>
+                        <td>
+                          {sub.submittedAt
+                            ? new Date(sub.submittedAt).toLocaleString('vi-VN')
+                            : 'Chưa nộp'}
+                        </td>
+                      </tr>
+                    ))}
+                    {!submissionsQuery.isPending && !submissionsQuery.data?.items.length && (
+                      <tr>
+                        <td colSpan={5} className="admin-table-empty">
+                          Chưa có bài làm nào từ các kỳ thi được gán cho lớp này.
                         </td>
                       </tr>
                     )}

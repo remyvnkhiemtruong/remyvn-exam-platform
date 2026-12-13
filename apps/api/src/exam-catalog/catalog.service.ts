@@ -166,10 +166,27 @@ export class CatalogService {
   }
   async detail(id: string) {
     const exam = await this.db.exam.findFirst({
-      where: { id, published: true, type: { status: 'ACTIVE' } },
-      select: visibleSelect,
+      where: { id, type: { status: 'ACTIVE' } },
+      select: { ...visibleSelect, published: true },
     });
     if (!exam) throw new NotFoundException('Đề thi không tồn tại hoặc chưa phát hành.');
+    if (!exam.published) {
+      const now = new Date();
+      const activeContest = await this.db.contest.findFirst({
+        where: {
+          examId: id,
+          published: true,
+          OR: [
+            { startsAt: { lte: now }, endsAt: { gte: now } },
+            { endsAt: { lt: now }, allowVirtualAfterEnd: true },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!activeContest) {
+        throw new NotFoundException('Đề thi đang nằm trong kho nội bộ và chưa đến giờ mở kỳ thi.');
+      }
+    }
     return summarize(exam);
   }
 }

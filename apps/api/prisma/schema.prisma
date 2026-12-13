@@ -23,6 +23,7 @@ model User {
   logs AuditLog[]
   questionBank QuestionBankItem[]
   examGrants ExamAccessGrant[]
+  classMemberships OnlineClassMember[]
   @@index([grade,className,examAccess])
 }
 model Session {
@@ -200,9 +201,21 @@ model OnlineClass {
   published Boolean @default(true)
   sessions OnlineClassSession[]
   contests Contest[]
+  members OnlineClassMember[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt])
+}
+
+model OnlineClassMember {
+  id String @id @default(uuid())
+  classId String
+  onlineClass OnlineClass @relation(fields:[classId],references:[id],onDelete:Cascade)
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  addedAt DateTime @default(now())
+  @@unique([classId,userId])
+  @@index([userId])
 }
 
 model OnlineClassSession {

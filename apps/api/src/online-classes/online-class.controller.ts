@@ -75,6 +75,14 @@ const assignContestSchema = z
   })
   .strict();
 
+const addMembersSchema = z
+  .object({
+    username: z.string().trim().min(1).max(60).optional(),
+    className: z.string().trim().min(1).max(30).optional(),
+    grade: z.number().int().min(10).max(12).optional(),
+  })
+  .strict();
+
 @ApiTags('OnlineClasses')
 @ApiCookieAuth('exam_session')
 @Controller()
@@ -157,5 +165,34 @@ export class OnlineClassController {
     @Param('contestId') contestId: string,
   ) {
     return this.service.unassignContest(req.user.id, id, contestId);
+  }
+
+  @UseGuards(AdminGuard)
+  @Get('admin/online-classes/:id/members')
+  listMembers(@Param('id') id: string) {
+    return this.service.listMembers(id);
+  }
+
+  @UseGuards(AdminGuard)
+  @Post('admin/online-classes/:id/members')
+  addMembers(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = addMembersSchema.parse(body);
+    return this.service.addMembers(req.user.id, id, input);
+  }
+
+  @UseGuards(AdminGuard)
+  @Delete('admin/online-classes/:id/members/:userId')
+  removeMember(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+  ) {
+    return this.service.removeMember(req.user.id, id, userId);
+  }
+
+  @UseGuards(AdminGuard)
+  @Get('admin/online-classes/:id/submissions')
+  listSubmissions(@Param('id') id: string) {
+    return this.service.listSubmissions(id);
   }
 }

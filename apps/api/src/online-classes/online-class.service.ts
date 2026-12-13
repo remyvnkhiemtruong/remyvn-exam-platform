@@ -52,14 +52,6 @@ export class OnlineClassService {
       return { permitted: false, reason: 'Tài khoản không hợp lệ hoặc đã bị khóa.', items: [] };
     }
     const isStaff = actor.roles.includes('ADMIN') || actor.roles.includes('TEACHER');
-    if (!isStaff && !actor.examAccess) {
-      return {
-        permitted: false,
-        reason:
-          'Tài khoản của bạn chưa được cấp quyền tham gia lớp học online. Vui lòng liên hệ giáo viên hoặc quản trị viên.',
-        items: [],
-      };
-    }
 
     const rows = await this.db.onlineClass.findMany({
       where: { published: true },
@@ -70,12 +62,18 @@ export class OnlineClassService {
           where: { published: true },
           orderBy: { startsAt: 'asc' },
         },
+        members: {
+          where: { userId },
+          select: { id: true },
+        },
       },
     });
 
     const now = Date.now();
     const visible = rows.filter((c) => {
       if (isStaff) return true;
+      if (c.members.length > 0) return true;
+      if (!actor.examAccess) return false;
       if (c.accessMode !== 'RESTRICTED') return true;
       const gradeOk = actor.grade !== null && c.allowedGrades.includes(actor.grade);
       const classOk =
@@ -83,6 +81,15 @@ export class OnlineClassService {
         c.allowedClasses.some((cls) => cls.toUpperCase() === actor.className!.toUpperCase());
       return gradeOk || classOk;
     });
+
+    if (!isStaff && !actor.examAccess && visible.length === 0) {
+      return {
+        permitted: false,
+        reason:
+          'Tài khoản của bạn chưa được cấp quyền tham gia lớp học online. Vui lòng liên hệ giáo viên hoặc quản trị viên.',
+        items: [],
+      };
+    }
 
     return {
       permitted: true,
@@ -136,6 +143,7 @@ export class OnlineClassService {
       include: {
         sessions: { orderBy: { startsAt: 'asc' } },
         contests: { orderBy: { startsAt: 'desc' } },
+        _count: { select: { members: true } },
       },
     });
     const now = Date.now();
@@ -157,6 +165,7 @@ export class OnlineClassService {
           allowedClasses: c.allowedClasses,
           published: c.published,
           status,
+          memberCount: c._count.members,
           sessions: c.sessions.map((s) => ({
             id: s.id,
             title: s.title,
@@ -412,5 +421,195 @@ export class OnlineClassService {
       });
       return updated;
     });
+  }
+
+  async listMembers(classId: string) {
+    const cls = await this.db.onlineClass.findUnique({ where: { id: classId } });
+    if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
+    const rows = await this.db.onlineClassMember.findMany({
+      where: { classId },
+      orderBy: { addedAt: 'desc' },
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            grade: true,
+            className: true,
+            examAccess: true,
+            active: true,
+          },
+        },
+      },
+    });
+    return {
+      items: rows.map((m) => ({
+        id: m.id,
+        userId: m.userId,
+        username: m.user.username,
+        fullName: m.user.fullName,
+        grade: m.user.grade,
+        className: m.user.className ?? '',
+        examAccess: m.user.examAccess,
+        active: m.user.active,
+        addedAt: m.addedAt.toISOString(),
+      })),
+    };
+  }
+
+  async addMembers(
+    actorId: string,
+    classId: string,
+    input: { username?: string; className?: string; grade?: number },
+  ) {
+    const cls = await this.db.onlineClass.findUnique({ where: { id: classId } });
+    if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
+
+    let users: Array<{ id: string }> = [];
+    if (input.username?.trim()) {
+      const u = await this.db.user.findUnique({
+        where: { username: input.username.trim() },
+        select: { id: true },
+      });
+      if (!u) throw new NotFoundException(`Không tìm thấy tài khoản "${input.username.trim()}".`);
+      users = [u];
+    } else if (input.className?.trim()) {
+      users = await this.db.user.findMany({
+        where: {
+          className: { equals: input.className.trim(), mode: 'insensitive' },
+          active: true,
+        },
+        select: { id: true },
+      });
+      if (!users.length) {
+        throw new NotFoundException(`Không tìm thấy học sinh nào thuộc lớp "${input.className.trim()}".`);
+      }
+    } else if (input.grade !== undefined) {
+      users = await this.db.user.findMany({
+        where: { grade: input.grade, active: true },
+        select: { id: true },
+      });
+      if (!users.length) {
+        throw new NotFoundException(`Không tìm thấy học sinh nào thuộc khối ${input.grade}.`);
+      }
+    } else {
+      throw new BadRequestException('Vui lòng nhập tên đăng nhập, lớp hoặc khối học sinh cần thêm.');
+    }
+
+    const result = await this.db.$transaction(async (tx) => {
+      const created = await tx.onlineClassMember.createMany({
+        data: users.map((u) => ({ classId, userId: u.id })),
+        skipDuplicates: true,
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_ONLINE_CLASS_MEMBERS_ADDED',
+          resourceId: classId,
+          metadata: { addedCount: created.count, input },
+        },
+      });
+      return created;
+    });
+
+    return { addedCount: result.count, matchedCount: users.length };
+  }
+
+  async removeMember(actorId: string, classId: string, userId: string) {
+    const existing = await this.db.onlineClassMember.findUnique({
+      where: { classId_userId: { classId, userId } },
+    });
+    if (!existing) throw new NotFoundException('Học sinh không có trong danh sách lớp này.');
+    await this.db.$transaction(async (tx) => {
+      await tx.onlineClassMember.delete({ where: { id: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_ONLINE_CLASS_MEMBER_REMOVED',
+          resourceId: classId,
+          metadata: { removedUserId: userId },
+        },
+      });
+    });
+    return { deleted: true };
+  }
+
+  async listSubmissions(classId: string) {
+    const cls = await this.db.onlineClass.findUnique({
+      where: { id: classId },
+      include: {
+        contests: {
+          where: { examId: { not: null } },
+          select: { id: true, code: true, title: true, examId: true },
+        },
+      },
+    });
+    if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
+
+    const examIds = Array.from(
+      new Set(cls.contests.map((c) => c.examId).filter((id): id is string => Boolean(id))),
+    );
+    if (!examIds.length) {
+      return {
+        stats: { totalAttempts: 0, submittedCount: 0, averageScore: null },
+        items: [],
+      };
+    }
+
+    const contestByExamId = new Map(cls.contests.map((c) => [c.examId!, c]));
+    const attempts = await this.db.examAttempt.findMany({
+      where: { version: { examId: { in: examIds } } },
+      orderBy: { startedAt: 'desc' },
+      take: 200,
+      include: {
+        user: { select: { id: true, username: true, fullName: true, className: true } },
+        version: {
+          select: {
+            examId: true,
+            exam: { select: { title: true, typeCode: true } },
+          },
+        },
+      },
+    });
+
+    const items = attempts.map((a) => {
+      const ct = contestByExamId.get(a.version.examId);
+      const g = (a.grade ?? {}) as { totalPoints?: number | null; autoPoints?: number; maxPoints?: number };
+      const score = a.status === 'IN_PROGRESS' ? null : (g.totalPoints ?? g.autoPoints ?? 0);
+      const elapsedSeconds = a.submittedAt
+        ? Math.max(0, Math.floor((a.submittedAt.getTime() - a.startedAt.getTime()) / 1000))
+        : 0;
+      return {
+        attemptId: a.id,
+        contestCode: ct?.code ?? '',
+        contestTitle: ct?.title ?? a.version.exam.title,
+        examTitle: a.version.exam.title,
+        userId: a.user.id,
+        username: a.user.username,
+        fullName: a.user.fullName,
+        className: a.user.className ?? '',
+        status: a.status,
+        score,
+        maxPoints: g.maxPoints ?? 0,
+        startedAt: a.startedAt.toISOString(),
+        submittedAt: a.submittedAt?.toISOString() ?? null,
+        elapsedSeconds,
+      };
+    });
+
+    const scored = items.filter((i) => i.score !== null);
+    const averageScore = scored.length
+      ? Math.round((scored.reduce((s, i) => s + (i.score ?? 0), 0) / scored.length) * 100) / 100
+      : null;
+
+    return {
+      stats: {
+        totalAttempts: items.length,
+        submittedCount: scored.length,
+        averageScore,
+      },
+      items,
+    };
   }
 }
