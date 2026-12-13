@@ -656,6 +656,8 @@ export class AdminService {
           accessMode: e.accessMode,
           grantCount: e._count.accessGrants,
           reviewPolicy: e.reviewPolicy,
+          releaseAt: e.releaseAt?.toISOString() ?? null,
+          examEnded: e.releaseAt !== null && e.releaseAt.getTime() <= Date.now(),
           minutes: v?.minutes ?? 0,
           maxPoints: v?.maxPoints ?? 0,
           version: v?.version ?? 0,
@@ -677,12 +679,24 @@ export class AdminService {
       difficulty?: string;
       published?: boolean;
       reviewPolicy?: string;
+      releaseAt?: string | null;
     },
   ) {
     const existing = await this.db.exam.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy đề thi.');
+    const data: Prisma.ExamUpdateInput = {
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.year !== undefined ? { year: input.year } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.difficulty !== undefined ? { difficulty: input.difficulty } : {}),
+      ...(input.published !== undefined ? { published: input.published } : {}),
+      ...(input.reviewPolicy !== undefined ? { reviewPolicy: input.reviewPolicy } : {}),
+      ...(input.releaseAt !== undefined
+        ? { releaseAt: input.releaseAt === null ? null : new Date(input.releaseAt) }
+        : {}),
+    };
     const updated = await this.db.$transaction(async (tx) => {
-      const exam = await tx.exam.update({ where: { id }, data: input });
+      const exam = await tx.exam.update({ where: { id }, data });
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -698,6 +712,8 @@ export class AdminService {
       title: updated.title,
       published: updated.published,
       difficulty: updated.difficulty,
+      releaseAt: updated.releaseAt?.toISOString() ?? null,
+      examEnded: updated.releaseAt !== null && updated.releaseAt.getTime() <= Date.now(),
       updatedAt: updated.updatedAt.toISOString(),
     };
   }

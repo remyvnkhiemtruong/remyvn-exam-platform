@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
 import type { ExamDetail, Mode } from '@/lib/types';
 export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
+  const effectiveMode: Mode =
+    mode === 'PRACTICE' && !exam.modes.includes('PRACTICE') ? 'SIMULATION' : mode;
   const user = useUser(),
     router = useRouter(),
     key = useRef<string | null>(null),
@@ -34,7 +36,7 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
     try {
       const attempt = await api<{ id: string }>(`/exams/${exam.id}/attempts`, {
         method: 'POST',
-        body: JSON.stringify({ mode, idempotencyKey: key.current }),
+        body: JSON.stringify({ mode: effectiveMode, idempotencyKey: key.current }),
       });
       const slug = (exam.typeCode ?? 'VSAT').toLowerCase();
       router.push(`/${slug}/exam-room/${attempt.id}`);
@@ -52,7 +54,7 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
         <h2>{exam.title}</h2>
         <p>
           {exam.subjectName} · {exam.minutes} phút · {exam.questionCount} câu ·{' '}
-          {mode === 'SIMULATION' ? 'Thi thử' : 'Luyện tập'}
+          {effectiveMode === 'SIMULATION' ? 'Thi thử' : 'Luyện tập'}
         </p>
         <p>
           Thí sinh:{' '}
@@ -101,7 +103,7 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
         !user.isPending && (
           <Link
             className="button button-primary"
-            href={`/login?next=${encodeURIComponent(`/${(exam.typeCode ?? 'VSAT').toLowerCase()}/instructions/${exam.id}?mode=${mode}`)}`}
+            href={`/login?next=${encodeURIComponent(`/${(exam.typeCode ?? 'VSAT').toLowerCase()}/instructions/${exam.id}?mode=${effectiveMode}`)}`}
           >
             Đăng nhập để bắt đầu
           </Link>

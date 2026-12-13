@@ -245,6 +245,19 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         }
       }
     }
+    const examPolicy = await this.db.exam.findUnique({
+      where: { id: examId },
+      select: { releaseAt: true },
+    });
+    const examEnded =
+      examPolicy?.releaseAt !== null &&
+      examPolicy?.releaseAt !== undefined &&
+      examPolicy.releaseAt.getTime() <= Date.now();
+    if (mode === 'PRACTICE' && !examEnded) {
+      throw new ForbiddenException(
+        'Chế độ luyện tập hiện đang tắt và chỉ khả dụng sau khi kỳ thi kết thúc.',
+      );
+    }
     const existing = await this.db.examAttempt.findUnique({
       where: { userId_startKey: { userId, startKey: key } },
       include: { version: { select: { examId: true } } },
@@ -370,7 +383,10 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       structureVersion: a.version.structureVersion,
       uiVersion: a.version.uiVersion,
       sections: (a.version.paper as unknown as Paper).sections,
-      modes: ['PRACTICE', 'SIMULATION'],
+      modes:
+        metadata.releaseAt !== null && metadata.releaseAt.getTime() <= Date.now()
+          ? ['SIMULATION', 'PRACTICE']
+          : ['SIMULATION'],
       reviewPolicy: metadata.reviewPolicy,
       releaseAt: metadata.releaseAt?.toISOString() ?? null,
     };

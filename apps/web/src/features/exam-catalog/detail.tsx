@@ -5,7 +5,8 @@ import { ArrowRight, Clock3, FileText, Layers3, Trophy } from 'lucide-react';
 import type { ExamDetail, Mode } from '@/lib/types';
 import { EXAM_KIND_LABELS, formatExamCode } from '../../../../../packages/exam-config/src/index';
 export function ExamDetailView({ exam }: { exam: ExamDetail }) {
-  const [mode, setMode] = useState<Mode>('PRACTICE');
+  const practiceAvailable = exam.modes.includes('PRACTICE');
+  const [mode, setMode] = useState<Mode>('SIMULATION');
   const code = exam.typeCode ?? 'VSAT';
   const slug = code.toLowerCase();
   const sectioned = code === 'HSA' || code === 'QDA';
@@ -76,15 +77,20 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
                     onChange={() => setMode(m)}
                   />
                   <span>
-                    <strong>{m === 'PRACTICE' ? 'Luyện tập' : 'Thi thử'}</strong>
+                    <strong>{m === 'PRACTICE' ? 'Luyện tập' : 'Thi chính thức / Thi thử'}</strong>
                     <small>
                       {m === 'PRACTICE'
-                        ? 'Làm lại đề; xem đáp án đã công bố.'
-                        : 'Hết giờ, bài tự kết thúc.'}
+                        ? 'Làm lại đề sau khi kỳ thi kết thúc; xem đáp án đã công bố.'
+                        : 'Tính giờ chuẩn quy chế; hết giờ bài tự kết thúc.'}
                     </small>
                   </span>
                 </label>
               ))}
+              {!practiceAvailable && (
+                <p className="detail-mode-note">
+                  Chế độ luyện tập hiện đang tắt và chỉ khả dụng sau khi kỳ thi kết thúc.
+                </p>
+              )}
             </fieldset>
           )}
           {sectioned && (

@@ -213,6 +213,7 @@ export class AdminController {
         difficulty: difficultyEnum.optional(),
         published: z.boolean().optional(),
         reviewPolicy: reviewPolicyEnum.optional(),
+        releaseAt: z.string().datetime().nullable().optional(),
       })
       .strict()
       .parse(body);

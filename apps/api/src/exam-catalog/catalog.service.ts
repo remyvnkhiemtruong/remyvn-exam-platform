@@ -60,7 +60,10 @@ export function summarize(exam: CatalogExam): ExamDetail {
     structureVersion: v.structureVersion,
     uiVersion: v.uiVersion,
     sections: paper.sections,
-    modes: ['PRACTICE', 'SIMULATION'],
+    modes:
+      exam.releaseAt !== null && exam.releaseAt.getTime() <= Date.now()
+        ? ['SIMULATION', 'PRACTICE']
+        : ['SIMULATION'],
     reviewPolicy: exam.reviewPolicy,
     releaseAt: exam.releaseAt?.toISOString() ?? null,
   };

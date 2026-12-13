@@ -176,6 +176,8 @@ type AdminExamRow = {
   kind: string;
   difficulty: string;
   published: boolean;
+  releaseAt?: string | null;
+  examEnded?: boolean;
   accessMode: 'OPEN_TO_ALLOWED' | 'RESTRICTED';
   grantCount: number;
   minutes: number;
@@ -479,6 +481,29 @@ export function AdminDashboard() {
       refreshAll();
     } catch (e) {
       showMsg('error', e instanceof Error ? e.message : 'Cập nhật thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleExamEnded(exam: AdminExamRow) {
+    setBusy(true);
+    setNotice(null);
+    const nextEnded = !exam.examEnded;
+    try {
+      await api(`/admin/exams/${exam.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ releaseAt: nextEnded ? new Date().toISOString() : null }),
+      });
+      showMsg(
+        'success',
+        nextEnded
+          ? `Đã kết thúc kỳ thi "${exam.title}" và mở chế độ luyện tập.`
+          : `Đã mở lại kỳ thi "${exam.title}" và tắt chế độ luyện tập.`,
+      );
+      refreshAll();
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Cập nhật trạng thái kỳ thi thất bại.');
     } finally {
       setBusy(false);
     }
@@ -1207,6 +1232,11 @@ export function AdminDashboard() {
                             {exam.published ? 'Đã xuất bản' : 'Bản nháp'}
                           </span>
                           <span
+                            className={`admin-tag ${exam.examEnded ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                          >
+                            {exam.examEnded ? 'Đã kết thúc · Mở luyện tập' : 'Đang thi · Tắt luyện tập'}
+                          </span>
+                          <span
                             className={`admin-tag ${exam.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
                           >
                             {exam.accessMode === 'RESTRICTED'
@@ -1224,6 +1254,14 @@ export function AdminDashboard() {
                             onClick={() => void handleTogglePublish(exam)}
                           >
                             {exam.published ? 'Ẩn đề' : 'Xuất bản'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void handleToggleExamEnded(exam)}
+                          >
+                            {exam.examEnded ? 'Mở lại kỳ thi' : 'Kết thúc kỳ thi'}
                           </button>
                           <button
                             type="button"
