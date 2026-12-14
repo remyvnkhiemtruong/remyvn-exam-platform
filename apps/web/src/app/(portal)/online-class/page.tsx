@@ -27,6 +27,15 @@ type StudentSession = {
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
   meetUrl: string | null;
   youtubeUrl: string | null;
+  minAttendanceMinutes?: number;
+  attendanceSyncedAt?: string | null;
+  myAttendance?: {
+    status: 'PRESENT' | 'PARTIAL' | 'ABSENT' | 'EXCUSED';
+    durationSeconds: number;
+    durationMinutes: number;
+    source: string;
+    note: string | null;
+  } | null;
 };
 
 type StudentClassContest = {
@@ -393,21 +402,42 @@ export default function OnlineClassPage() {
                             </div>
                           </td>
                           <td>
-                            <span
-                              className={`status-badge ${
-                                item.status === 'LIVE'
-                                  ? 'status-badge-progress'
+                            <div className="portal-table-badges">
+                              <span
+                                className={`status-badge ${
+                                  item.status === 'LIVE'
+                                    ? 'status-badge-progress'
+                                    : item.status === 'ENDED'
+                                      ? 'status-badge-done'
+                                      : ''
+                                }`}
+                              >
+                                {item.status === 'LIVE'
+                                  ? 'Đang diễn ra'
                                   : item.status === 'ENDED'
-                                    ? 'status-badge-done'
-                                    : ''
-                              }`}
-                            >
-                              {item.status === 'LIVE'
-                                ? 'Đang diễn ra'
-                                : item.status === 'ENDED'
-                                  ? 'Đã kết thúc'
-                                  : 'Sắp diễn ra'}
-                            </span>
+                                    ? 'Đã kết thúc'
+                                    : 'Sắp diễn ra'}
+                              </span>
+                              {item.myAttendance && (
+                                <span
+                                  className={`status-badge ${
+                                    item.myAttendance.status === 'PRESENT'
+                                      ? 'status-badge-done'
+                                      : item.myAttendance.status === 'PARTIAL'
+                                        ? 'status-badge-progress'
+                                        : ''
+                                  }`}
+                                >
+                                  {item.myAttendance.status === 'PRESENT'
+                                    ? `Đã điểm danh (${item.myAttendance.durationMinutes} phút)`
+                                    : item.myAttendance.status === 'PARTIAL'
+                                      ? `Chưa đủ ${item.minAttendanceMinutes ?? 30} phút (${item.myAttendance.durationMinutes} phút)`
+                                      : item.myAttendance.status === 'EXCUSED'
+                                        ? 'Nghỉ có phép'
+                                        : 'Vắng mặt'}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             {item.status === 'LIVE' ? (

@@ -30,6 +30,7 @@ import {
 import { api } from '@/lib/api';
 import { useUser } from '@/components/providers';
 import { EssayGradingModal } from './essay-grading-modal';
+import { SessionAttendanceModal } from './session-attendance-modal';
 
 type AdminClassSession = {
   id: string;
@@ -41,6 +42,10 @@ type AdminClassSession = {
   youtubeUrl: string | null;
   googleEventId?: string | null;
   googleDriveFileId?: string | null;
+  minAttendanceMinutes?: number;
+  attendanceSyncedAt?: string | null;
+  attendancePresentCount?: number;
+  attendanceTotalCount?: number;
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
 };
 
@@ -167,6 +172,11 @@ export function OnlineClassesPanel() {
     'sessions',
   );
   const [gradingAttemptId, setGradingAttemptId] = useState<string | null>(null);
+  const [attendanceSession, setAttendanceSession] = useState<{
+    classId: string;
+    sessionId: string;
+    classTitle: string;
+  } | null>(null);
 
   // Inline YouTube editor & Drive recording sync drawer for sessions
   const [youtubeEditId, setYoutubeEditId] = useState<string | null>(null);
@@ -1661,23 +1671,27 @@ export function OnlineClassesPanel() {
                                 <RefreshCw size={13} aria-hidden="true" /> Tự tìm bản ghi gần giờ
                                 học
                               </button>
-                              <input
-                                className="admin-input"
-                                style={{ maxWidth: '280px' }}
-                                value={driveLinkDraft}
-                                onChange={(e) => setDriveLinkDraft(e.target.value)}
-                                placeholder="Hoặc dán liên kết hoặc mã tệp Google Drive..."
-                              />
-                              <button
-                                type="button"
-                                className="button button-secondary button-small"
-                                disabled={busy || !driveLinkDraft.trim()}
-                                onClick={() =>
-                                  void handleGoogleDriveSync(selectedClass.id, s, driveLinkDraft)
-                                }
-                              >
-                                Đồng bộ theo liên kết
-                              </button>
+                              {isSuperAdmin && (
+                                <>
+                                  <input
+                                    className="admin-input"
+                                    style={{ maxWidth: '280px' }}
+                                    value={driveLinkDraft}
+                                    onChange={(e) => setDriveLinkDraft(e.target.value)}
+                                    placeholder="Hoặc dán liên kết hoặc mã tệp Google Drive..."
+                                  />
+                                  <button
+                                    type="button"
+                                    className="button button-secondary button-small"
+                                    disabled={busy || !driveLinkDraft.trim()}
+                                    onClick={() =>
+                                      void handleGoogleDriveSync(selectedClass.id, s, driveLinkDraft)
+                                    }
+                                  >
+                                    Đồng bộ theo liên kết
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 className="button button-secondary button-small"
@@ -1724,10 +1738,30 @@ export function OnlineClassesPanel() {
                                 </span>
                               )
                             )}
+                            {s.attendanceSyncedAt && (
+                              <span className="admin-tag admin-tag-info">
+                                Điểm danh: {s.attendancePresentCount ?? 0}/
+                                {s.attendanceTotalCount ?? selectedClass.memberCount}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td>
                           <div className="admin-actions-inline">
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
+                              onClick={() =>
+                                setAttendanceSession({
+                                  classId: selectedClass.id,
+                                  sessionId: s.id,
+                                  classTitle: selectedClass.title,
+                                })
+                              }
+                            >
+                              <ClipboardCheck size={14} aria-hidden="true" /> Điểm danh
+                            </button>
                             {googleQuery.data?.connected && (
                               <>
                                 <button
@@ -2189,6 +2223,16 @@ export function OnlineClassesPanel() {
         onClose={() => setGradingAttemptId(null)}
         onGraded={() => {
           setNotice({ kind: 'success', text: 'Đã lưu điểm chấm tự luận thành công.' });
+          refresh();
+        }}
+      />
+      <SessionAttendanceModal
+        classId={attendanceSession?.classId ?? null}
+        sessionId={attendanceSession?.sessionId ?? null}
+        classTitle={attendanceSession?.classTitle ?? ''}
+        googleConnected={Boolean(googleQuery.data?.connected)}
+        onClose={() => setAttendanceSession(null)}
+        onSynced={() => {
           refresh();
         }}
       />

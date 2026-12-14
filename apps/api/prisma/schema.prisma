@@ -20,6 +20,7 @@ model User {
   email String?
   schoolName String?
   note String?
+  googleMeetUserId String?
   examAccess Boolean @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -30,7 +31,9 @@ model User {
   examGrants ExamAccessGrant[]
   classMemberships OnlineClassMember[]
   teachingClasses OnlineClassTeacher[]
+  attendances OnlineClassAttendance[]
   @@index([grade,className,examAccess])
+  @@index([googleMeetUserId])
 }
 model Session {
   id String @id @default(uuid())
@@ -259,11 +262,36 @@ model OnlineClassSession {
   googleSyncAttempts Int @default(0)
   googleSyncNextAt DateTime?
   googleSyncError String?
+  minAttendanceMinutes Int @default(30)
+  attendanceSyncedAt DateTime?
+  attendances OnlineClassAttendance[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([classId,startsAt])
   @@index([startsAt,endsAt])
   @@index([endsAt])
+}
+
+model OnlineClassAttendance {
+  id String @id @default(uuid())
+  sessionId String
+  session OnlineClassSession @relation(fields:[sessionId],references:[id],onDelete:Cascade)
+  userId String?
+  user User? @relation(fields:[userId],references:[id],onDelete:Cascade)
+  googleUserId String?
+  meetDisplayName String @default("")
+  durationSeconds Int @default(0)
+  firstJoinedAt DateTime?
+  lastLeftAt DateTime?
+  joinCount Int @default(0)
+  status String @default("ABSENT")
+  source String @default("GOOGLE_MEET")
+  note String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([sessionId,status])
+  @@index([sessionId,userId])
+  @@index([sessionId,googleUserId])
 }
 
 model GoogleIntegration {

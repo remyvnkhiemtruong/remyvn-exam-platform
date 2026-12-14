@@ -482,6 +482,39 @@
   color: var(--portal-error);
 }
 
+.admin-tag-warning {
+  background: var(--portal-warning-bg);
+  color: var(--portal-warning);
+  border: 1px solid var(--portal-warning-border);
+}
+
+.admin-tag-info {
+  background: var(--soft-blue);
+  color: var(--primary);
+}
+
+.admin-kpi {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: grid;
+  gap: 4px;
+}
+
+.admin-kpi-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.admin-kpi-value {
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
 .admin-notice {
   padding: 13px 16px;
   border-radius: 12px;

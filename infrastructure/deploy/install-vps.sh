@@ -81,6 +81,7 @@ GRANT DELETE ON TABLE
   "GoogleIntegration",
   "OnlineClass",
   "OnlineClassSession",
+  "OnlineClassAttendance",
   "OnlineClassMember",
   "OnlineClassTeacher",
   "Contest"

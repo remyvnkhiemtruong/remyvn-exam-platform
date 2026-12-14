@@ -69,10 +69,25 @@ const sessionSchema = z
     meetUrl: httpsUrl,
     youtubeUrl: httpsUrl.nullable().optional(),
     autoMeetEnabled: z.boolean().optional(),
+    minAttendanceMinutes: z.number().int().min(1).max(240).optional(),
   })
   .strict();
 
 const updateSessionSchema = sessionSchema.partial().strict();
+
+const manualAttendanceSchema = z
+  .object({
+    userId: z.string().uuid(),
+    status: z.enum(['PRESENT', 'PARTIAL', 'ABSENT', 'EXCUSED']),
+    note: z.string().trim().max(300).nullable().optional(),
+  })
+  .strict();
+
+const linkAttendanceSchema = z
+  .object({
+    userId: z.string().uuid(),
+  })
+  .strict();
 
 const assignContestSchema = z
   .object({
@@ -211,5 +226,40 @@ export class OnlineClassController {
   @Get('admin/online-classes/:id/submissions')
   listSubmissions(@Req() req: AuthRequest, @Param('id') id: string) {
     return this.service.listSubmissions(req.user.id, id);
+  }
+
+  @UseGuards(AdminGuard)
+  @Get('admin/online-classes/:id/sessions/:sessionId/attendance')
+  getSessionAttendance(
+    @Req() req: AuthRequest,
+    @Param('id') classId: string,
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.service.getSessionAttendance(req.user.id, classId, sessionId);
+  }
+
+  @UseGuards(AdminGuard)
+  @Patch('admin/online-classes/:id/sessions/:sessionId/attendance')
+  updateSessionAttendance(
+    @Req() req: AuthRequest,
+    @Param('id') classId: string,
+    @Param('sessionId') sessionId: string,
+    @Body() body: unknown,
+  ) {
+    const input = manualAttendanceSchema.parse(body);
+    return this.service.setManualAttendance(req.user.id, classId, sessionId, input);
+  }
+
+  @UseGuards(AdminGuard)
+  @Post('admin/online-classes/:id/sessions/:sessionId/attendance/:attendanceId/link')
+  linkUnmatchedAttendance(
+    @Req() req: AuthRequest,
+    @Param('id') classId: string,
+    @Param('sessionId') sessionId: string,
+    @Param('attendanceId') attendanceId: string,
+    @Body() body: unknown,
+  ) {
+    const { userId } = linkAttendanceSchema.parse(body);
+    return this.service.linkUnmatchedAttendance(req.user.id, classId, sessionId, attendanceId, userId);
   }
 }

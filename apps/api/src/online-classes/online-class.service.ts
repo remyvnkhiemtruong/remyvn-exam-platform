@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
+import { computeAttendanceStatus } from '../google/attendance-utils.ts';
 
 const EARLY_JOIN_MS = 10 * 60 * 1000; // Allow joining Google Meet 10 minutes before start
 
@@ -34,6 +35,7 @@ export interface CreateOnlineClassSessionInput {
   meetUrl: string;
   youtubeUrl?: string | null;
   autoMeetEnabled?: boolean;
+  minAttendanceMinutes?: number;
 }
 
 function computeSessionStatus(startsAt: Date, endsAt: Date, now: number): 'UPCOMING' | 'LIVE' | 'ENDED' {
@@ -72,7 +74,20 @@ export class OnlineClassService {
       where: { published: true },
       orderBy: { startsAt: 'asc' },
       include: {
-        sessions: { orderBy: { startsAt: 'asc' } },
+        sessions: {
+          orderBy: { startsAt: 'asc' },
+          include: {
+            attendances: {
+              where: { userId },
+              select: {
+                status: true,
+                durationSeconds: true,
+                source: true,
+                note: true,
+              },
+            },
+          },
+        },
         contests: {
           where: { published: true },
           orderBy: { startsAt: 'asc' },
@@ -152,6 +167,7 @@ export class OnlineClassService {
           youtubeUrl: !hasSessions && status === 'ENDED' ? (c.youtubeUrl ?? null) : null,
           sessions: c.sessions.map((s) => {
             const sStatus = computeSessionStatus(s.startsAt, s.endsAt, now);
+            const myAtt = s.attendances[0];
             return {
               id: s.id,
               title: s.title,
@@ -161,6 +177,17 @@ export class OnlineClassService {
               status: sStatus,
               meetUrl: sStatus === 'LIVE' ? s.meetUrl : null,
               youtubeUrl: sStatus === 'ENDED' ? (s.youtubeUrl ?? null) : null,
+              minAttendanceMinutes: s.minAttendanceMinutes,
+              attendanceSyncedAt: s.attendanceSyncedAt?.toISOString() ?? null,
+              myAttendance: myAtt
+                ? {
+                    status: myAtt.status,
+                    durationSeconds: myAtt.durationSeconds,
+                    durationMinutes: Math.floor(myAtt.durationSeconds / 60),
+                    source: myAtt.source,
+                    note: myAtt.note ?? null,
+                  }
+                : null,
             };
           }),
           contests: c.contests.map((ct) => {
@@ -234,7 +261,15 @@ export class OnlineClassService {
       where: isSuperAdmin ? undefined : { teachers: { some: { userId: actorId } } },
       orderBy: { startsAt: 'desc' },
       include: {
-        sessions: { orderBy: { startsAt: 'asc' } },
+        sessions: {
+          orderBy: { startsAt: 'asc' },
+          include: {
+            attendances: {
+              where: { userId: { not: null } },
+              select: { status: true },
+            },
+          },
+        },
         contests: { orderBy: { startsAt: 'desc' } },
         teachers: {
           orderBy: { addedAt: 'asc' },
@@ -284,6 +319,10 @@ export class OnlineClassService {
             googleEventId: s.googleEventId ?? null,
             googleDriveFileId: s.googleDriveFileId ?? null,
             autoMeetEnabled: s.autoMeetEnabled,
+            minAttendanceMinutes: s.minAttendanceMinutes,
+            attendanceSyncedAt: s.attendanceSyncedAt?.toISOString() ?? null,
+            attendancePresentCount: s.attendances.filter((a) => a.status === 'PRESENT').length,
+            attendanceTotalCount: s.attendances.length,
             status: computeSessionStatus(s.startsAt, s.endsAt, now),
           })),
           contests: c.contests.map((ct) => ({
@@ -507,6 +546,7 @@ export class OnlineClassService {
           meetUrl: input.meetUrl,
           youtubeUrl: input.youtubeUrl?.trim() || null,
           autoMeetEnabled,
+          minAttendanceMinutes: input.minAttendanceMinutes ?? 30,
         },
       });
       await tx.auditLog.create({
@@ -552,10 +592,29 @@ export class OnlineClassService {
           ...(input.endsAt !== undefined ? { endsAt } : {}),
           ...(input.meetUrl !== undefined ? { meetUrl: input.meetUrl } : {}),
           ...(input.autoMeetEnabled !== undefined ? { autoMeetEnabled: input.autoMeetEnabled } : {}),
+          ...(input.minAttendanceMinutes !== undefined
+            ? { minAttendanceMinutes: input.minAttendanceMinutes }
+            : {}),
           ...(nextYoutubeUrl !== undefined ? { youtubeUrl: nextYoutubeUrl } : {}),
           ...(shouldClearDriveId ? { googleDriveFileId: null } : {}),
         },
       });
+      if (
+        input.minAttendanceMinutes !== undefined &&
+        input.minAttendanceMinutes !== existing.minAttendanceMinutes
+      ) {
+        const autoRows = await tx.onlineClassAttendance.findMany({
+          where: { sessionId, source: 'GOOGLE_MEET' },
+          select: { id: true, durationSeconds: true },
+        });
+        for (const ar of autoRows) {
+          const nextStatus = computeAttendanceStatus(ar.durationSeconds, input.minAttendanceMinutes);
+          await tx.onlineClassAttendance.update({
+            where: { id: ar.id },
+            data: { status: nextStatus },
+          });
+        }
+      }
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -936,5 +995,307 @@ export class OnlineClassService {
       },
       items,
     };
+  }
+
+  async getSessionAttendance(actorId: string, classId: string, sessionId: string) {
+    await this.assertCanManageClass(actorId, classId);
+    const session = await this.db.onlineClassSession.findFirst({
+      where: { id: sessionId, classId },
+      include: {
+        attendances: {
+          orderBy: [{ durationSeconds: 'desc' }, { meetDisplayName: 'asc' }],
+        },
+      },
+    });
+    if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+
+    const members = await this.db.onlineClassMember.findMany({
+      where: { classId },
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            className: true,
+            grade: true,
+            email: true,
+            googleMeetUserId: true,
+            active: true,
+            roles: true,
+          },
+        },
+      },
+    });
+
+    const attByUserId = new Map(
+      session.attendances.filter((a) => a.userId).map((a) => [a.userId!, a]),
+    );
+
+    const students = members
+      .filter(
+        (m) =>
+          m.user.active &&
+          !m.user.roles.includes('ADMIN') &&
+          !m.user.roles.includes('TEACHER'),
+      )
+      .sort(
+        (a, b) =>
+          (a.user.className ?? '').localeCompare(b.user.className ?? '', 'vi') ||
+          a.user.fullName.localeCompare(b.user.fullName, 'vi'),
+      );
+
+    const seenUserIds = new Set(students.map((m) => m.user.id));
+    const extraUserIds = Array.from(attByUserId.keys()).filter((uid) => !seenUserIds.has(uid));
+    const extraUsers = extraUserIds.length
+      ? await this.db.user.findMany({
+          where: { id: { in: extraUserIds } },
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            className: true,
+            grade: true,
+            email: true,
+            googleMeetUserId: true,
+          },
+        })
+      : [];
+
+    const allStudents = [...students.map((m) => m.user), ...extraUsers];
+
+    const items = allStudents.map((u) => {
+      const a = attByUserId.get(u.id);
+      const durationSeconds = a?.durationSeconds ?? 0;
+      const status = a?.status ?? 'ABSENT';
+      return {
+        attendanceId: a?.id ?? null,
+        userId: u.id,
+        username: u.username,
+        fullName: u.fullName,
+        className: u.className ?? '',
+        grade: u.grade,
+        email: u.email ?? '',
+        googleMeetUserId: a?.googleUserId ?? u.googleMeetUserId ?? null,
+        meetDisplayName: a?.meetDisplayName ?? '',
+        durationSeconds,
+        durationMinutes: Math.floor(durationSeconds / 60),
+        firstJoinedAt: a?.firstJoinedAt?.toISOString() ?? null,
+        lastLeftAt: a?.lastLeftAt?.toISOString() ?? null,
+        joinCount: a?.joinCount ?? 0,
+        status,
+        source: a?.source ?? 'GOOGLE_MEET',
+        note: a?.note ?? null,
+      };
+    });
+
+    const unmatched = session.attendances
+      .filter((a) => !a.userId)
+      .map((a) => ({
+        id: a.id,
+        googleUserId: a.googleUserId,
+        meetDisplayName: a.meetDisplayName,
+        durationSeconds: a.durationSeconds,
+        durationMinutes: Math.floor(a.durationSeconds / 60),
+        firstJoinedAt: a.firstJoinedAt?.toISOString() ?? null,
+        lastLeftAt: a.lastLeftAt?.toISOString() ?? null,
+        joinCount: a.joinCount,
+        status: a.status,
+      }));
+
+    const presentCount = items.filter((i) => i.status === 'PRESENT').length;
+    const partialCount = items.filter((i) => i.status === 'PARTIAL').length;
+    const excusedCount = items.filter((i) => i.status === 'EXCUSED').length;
+    const absentCount = items.filter((i) => i.status === 'ABSENT').length;
+    const attendanceRate = items.length
+      ? Math.round((presentCount / items.length) * 1000) / 10
+      : 0;
+
+    return {
+      session: {
+        id: session.id,
+        title: session.title,
+        startsAt: session.startsAt.toISOString(),
+        endsAt: session.endsAt.toISOString(),
+        meetUrl: session.meetUrl,
+        minAttendanceMinutes: session.minAttendanceMinutes,
+        attendanceSyncedAt: session.attendanceSyncedAt?.toISOString() ?? null,
+      },
+      stats: {
+        totalStudents: items.length,
+        presentCount,
+        partialCount,
+        excusedCount,
+        absentCount,
+        unmatchedCount: unmatched.length,
+        attendanceRate,
+      },
+      items,
+      unmatched,
+    };
+  }
+
+  async setManualAttendance(
+    actorId: string,
+    classId: string,
+    sessionId: string,
+    input: {
+      userId: string;
+      status: 'PRESENT' | 'PARTIAL' | 'ABSENT' | 'EXCUSED';
+      note?: string | null;
+    },
+  ) {
+    await this.assertCanManageClass(actorId, classId);
+    const session = await this.db.onlineClassSession.findFirst({
+      where: { id: sessionId, classId },
+      select: { id: true },
+    });
+    if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+
+    const student = await this.db.user.findUnique({
+      where: { id: input.userId },
+      select: { id: true, fullName: true },
+    });
+    if (!student) throw new NotFoundException('Không tìm thấy tài khoản học sinh.');
+
+    return this.db.$transaction(async (tx) => {
+      const existing = await tx.onlineClassAttendance.findFirst({
+        where: { sessionId, userId: input.userId },
+      });
+      const row = existing
+        ? await tx.onlineClassAttendance.update({
+            where: { id: existing.id },
+            data: {
+              status: input.status,
+              source: 'MANUAL',
+              ...(input.note !== undefined ? { note: input.note?.trim() || null } : {}),
+            },
+          })
+        : await tx.onlineClassAttendance.create({
+            data: {
+              sessionId,
+              userId: input.userId,
+              status: input.status,
+              source: 'MANUAL',
+              note: input.note?.trim() || null,
+            },
+          });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_ONLINE_CLASS_ATTENDANCE_UPDATED',
+          resourceId: sessionId,
+          metadata: {
+            classId,
+            studentId: input.userId,
+            status: input.status,
+          },
+        },
+      });
+      return row;
+    });
+  }
+
+  async linkUnmatchedAttendance(
+    actorId: string,
+    classId: string,
+    sessionId: string,
+    attendanceId: string,
+    userId: string,
+  ) {
+    await this.assertCanManageClass(actorId, classId);
+    const session = await this.db.onlineClassSession.findFirst({
+      where: { id: sessionId, classId },
+      select: { id: true, minAttendanceMinutes: true },
+    });
+    if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+
+    const unmatched = await this.db.onlineClassAttendance.findFirst({
+      where: { id: attendanceId, sessionId, userId: null },
+    });
+    if (!unmatched) {
+      throw new NotFoundException('Không tìm thấy bản ghi người tham gia Meet chưa ghép.');
+    }
+
+    const student = await this.db.user.findUnique({
+      where: { id: userId },
+      select: { id: true, fullName: true },
+    });
+    if (!student) throw new NotFoundException('Không tìm thấy học sinh được chọn.');
+
+    return this.db.$transaction(async (tx) => {
+      if (unmatched.googleUserId) {
+        await tx.user.update({
+          where: { id: userId },
+          data: { googleMeetUserId: unmatched.googleUserId },
+        });
+      }
+
+      const existing = await tx.onlineClassAttendance.findFirst({
+        where: { sessionId, userId },
+      });
+
+      if (existing) {
+        const totalDuration = existing.durationSeconds + unmatched.durationSeconds;
+        const firstJoinedAt =
+          existing.firstJoinedAt && unmatched.firstJoinedAt
+            ? existing.firstJoinedAt < unmatched.firstJoinedAt
+              ? existing.firstJoinedAt
+              : unmatched.firstJoinedAt
+            : (existing.firstJoinedAt ?? unmatched.firstJoinedAt);
+        const lastLeftAt =
+          existing.lastLeftAt && unmatched.lastLeftAt
+            ? existing.lastLeftAt > unmatched.lastLeftAt
+              ? existing.lastLeftAt
+              : unmatched.lastLeftAt
+            : (existing.lastLeftAt ?? unmatched.lastLeftAt);
+        const nextStatus =
+          existing.source === 'MANUAL'
+            ? existing.status
+            : computeAttendanceStatus(totalDuration, session.minAttendanceMinutes);
+
+        await tx.onlineClassAttendance.update({
+          where: { id: existing.id },
+          data: {
+            googleUserId: unmatched.googleUserId ?? existing.googleUserId,
+            meetDisplayName: unmatched.meetDisplayName || existing.meetDisplayName,
+            durationSeconds: totalDuration,
+            firstJoinedAt,
+            lastLeftAt,
+            joinCount: existing.joinCount + unmatched.joinCount,
+            status: nextStatus,
+          },
+        });
+        await tx.onlineClassAttendance.delete({ where: { id: unmatched.id } });
+      } else {
+        const nextStatus = computeAttendanceStatus(
+          unmatched.durationSeconds,
+          session.minAttendanceMinutes,
+        );
+        await tx.onlineClassAttendance.update({
+          where: { id: unmatched.id },
+          data: {
+            userId,
+            status: nextStatus,
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_ONLINE_CLASS_ATTENDANCE_LINKED',
+          resourceId: sessionId,
+          metadata: {
+            classId,
+            studentId: userId,
+            meetDisplayName: unmatched.meetDisplayName,
+            googleUserId: unmatched.googleUserId,
+          },
+        },
+      });
+
+      return { linked: true };
+    });
   }
 }

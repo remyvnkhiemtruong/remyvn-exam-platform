@@ -104,4 +104,27 @@ export class GoogleController {
       input.driveLinkOrId,
     );
   }
+
+  @ApiCookieAuth('exam_session')
+  @UseGuards(AdminGuard)
+  @Post('admin/online-classes/:id/sessions/:sessionId/google-sync-attendance')
+  syncMeetAttendance(
+    @Req() req: AuthRequest,
+    @Param('id') classId: string,
+    @Param('sessionId') sessionId: string,
+    @Body() body: unknown,
+  ) {
+    const input = z
+      .object({
+        minAttendanceMinutes: z.number().int().min(1).max(240).optional(),
+      })
+      .strict()
+      .parse(body ?? {});
+    return this.google.syncMeetAttendanceForSession(
+      req.user.id,
+      classId,
+      sessionId,
+      input.minAttendanceMinutes,
+    );
+  }
 }
