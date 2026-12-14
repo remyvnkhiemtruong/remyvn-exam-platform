@@ -46,6 +46,9 @@ type AdminClassSession = {
   attendanceSyncedAt?: string | null;
   attendancePresentCount?: number;
   attendanceTotalCount?: number;
+  teacherInMeet?: boolean;
+  actualEndedAt?: string | null;
+  isOvertime?: boolean;
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
 };
 
@@ -894,6 +897,27 @@ export function OnlineClassesPanel() {
     }
   }
 
+  async function handleEndSessionNow(clsId: string, session: AdminClassSession) {
+    if (!window.confirm(`Xác nhận kết thúc ngay buổi học "${session.title}"?`)) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/online-classes/${clsId}/sessions/${session.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ endNow: true }),
+      });
+      setNotice({ kind: 'success', text: `Đã kết thúc buổi học "${session.title}".` });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Kết thúc buổi học thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const totalSessions = allItems.reduce((sum, c) => sum + c.sessions.length, 0);
   const totalMembers = allItems.reduce((sum, c) => sum + (c.memberCount ?? 0), 0);
   const totalAssignedContests = allItems.reduce((sum, c) => sum + c.contests.length, 0);
@@ -1709,6 +1733,11 @@ export function OnlineClassesPanel() {
                           <div>{new Date(s.startsAt).toLocaleString('vi-VN')}</div>
                           <div className="admin-sub">
                             đến {formatSessionEndTime(s.startsAt, s.endsAt)}
+                            {s.status === 'ENDED' &&
+                              s.actualEndedAt &&
+                              Date.parse(s.actualEndedAt) > Date.parse(s.endsAt) + 2 * 60_000 && (
+                                <> · thực tế {formatSessionEndTime(s.startsAt, s.actualEndedAt)}</>
+                              )}
                           </div>
                         </td>
                         <td>
@@ -1719,11 +1748,18 @@ export function OnlineClassesPanel() {
                               }`}
                             >
                               {s.status === 'LIVE'
-                                ? 'Đang diễn ra'
+                                ? s.isOvertime
+                                  ? 'Đang diễn ra (quá giờ)'
+                                  : 'Đang diễn ra'
                                 : s.status === 'ENDED'
                                   ? 'Đã kết thúc'
                                   : 'Sắp diễn ra'}
                             </span>
+                            {s.status === 'LIVE' && s.teacherInMeet && (
+                              <span className="admin-tag admin-tag-info">
+                                GV đang trong phòng Meet
+                              </span>
+                            )}
                             {s.googleEventId && (
                               <span className="admin-tag admin-tag-success">Meet đã mời email</span>
                             )}
@@ -1748,6 +1784,16 @@ export function OnlineClassesPanel() {
                         </td>
                         <td>
                           <div className="admin-actions-inline">
+                            {s.status === 'LIVE' && s.isOvertime && (
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                disabled={busy}
+                                onClick={() => void handleEndSessionNow(selectedClass.id, s)}
+                              >
+                                <X size={14} aria-hidden="true" /> Kết thúc buổi học
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="button button-secondary button-small"

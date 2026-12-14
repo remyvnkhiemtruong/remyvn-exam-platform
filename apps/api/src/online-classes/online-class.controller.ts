@@ -73,7 +73,12 @@ const sessionSchema = z
   })
   .strict();
 
-const updateSessionSchema = sessionSchema.partial().strict();
+const updateSessionSchema = sessionSchema
+  .extend({
+    endNow: z.boolean().optional(),
+  })
+  .partial()
+  .strict();
 
 const manualAttendanceSchema = z
   .object({

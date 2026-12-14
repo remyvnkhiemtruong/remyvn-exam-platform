@@ -15,6 +15,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { DbService } from '../common/db.service.ts';
 import {
   computeAttendanceStatus,
+  computeEffectiveSessionStatus,
   computeMergedDurationSeconds,
   matchMeetParticipantToStudent,
   normalizeVietnameseName,
@@ -29,6 +30,8 @@ const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/meetings.space.created',
   'https://www.googleapis.com/auth/meetings.space.settings',
   'https://www.googleapis.com/auth/meetings.space.readonly',
+  'https://www.googleapis.com/auth/contacts',
+  'https://www.googleapis.com/auth/contacts.other.readonly',
 ].join(' ');
 
 const OAUTH_STATE_COOKIE = 'google_oauth_nonce';
@@ -146,25 +149,37 @@ async function googleFetchJson<T>(
 @Injectable()
 export class GoogleService implements OnModuleInit, OnModuleDestroy {
   private autoTimer: ReturnType<typeof setInterval> | null = null;
+  private bootTimer: ReturnType<typeof setTimeout> | null = null;
   private autoRunning = false;
   private refreshInFlight: Promise<string> | null = null;
   private pendingStates = new Map<string, { actorId: string; exp: number }>();
+  private meetEmailCache = new Map<string, { emails: string[]; exp: number }>();
   private logger = new Logger(GoogleService.name);
 
   constructor(@Inject(DbService) private db: DbService) {}
 
   onModuleInit() {
     if (process.env.NODE_ENV === 'test') return;
-    // Lightweight Zero-RAM automation ticker every 2 minutes:
+    // Lightweight Zero-RAM automation ticker every 1 minute:
+    // 0) Track live teacher presence in Google Meet (keeps overtime sessions LIVE until teacher leaves)
     // 1) Auto-create Google Meet 30 minutes before session start (for autoMeetEnabled sessions)
-    // 2) Auto-scan Google Meet REST v2 conference recordings 2 hours after session end
+    // 2) Auto-scan Google Meet REST v2 conference recordings 2 hours after session actually ends
+    // 3) Auto-sync Google Meet attendance 10 minutes after session actually ends
+    this.bootTimer = setTimeout(() => {
+      void this.runAutoSyncCycle();
+    }, 10_000);
+    this.bootTimer.unref?.();
     this.autoTimer = setInterval(() => {
       void this.runAutoSyncCycle();
-    }, 2 * 60_000);
+    }, 60_000);
     this.autoTimer.unref?.();
   }
 
   onModuleDestroy() {
+    if (this.bootTimer) {
+      clearTimeout(this.bootTimer);
+      this.bootTimer = null;
+    }
     if (this.autoTimer) {
       clearInterval(this.autoTimer);
       this.autoTimer = null;
@@ -181,8 +196,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       if (!integration?.refreshToken) return;
 
       // Verify token once up front so revoked refresh tokens short-circuit immediately
+      let accessToken: string;
       try {
-        await this.getValidAccessToken();
+        accessToken = await this.getValidAccessToken();
       } catch (err) {
         this.logger.warn(
           `Google auto-sync skipped (invalid token): ${err instanceof Error ? err.message : String(err)}`,
@@ -192,6 +208,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
       const now = Date.now();
       const nowDate = new Date(now);
+
+      // 0. Live teacher presence monitor for active / overtime Meet sessions
+      await this.checkLiveSessionsPresence(accessToken, now);
 
       // 1. Auto-create Google Meet + invite emails 30 minutes before session starts
       const thirtyMinAhead = new Date(now + 30 * 60_000);
@@ -228,7 +247,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // 2. Auto-scan Google Meet recordings 2 hours after session ends (up to 48 hours window)
+      // 2. Auto-scan Google Meet recordings 2 hours after session ACTUALLY ends (up to 48 hours window)
       const twoHoursAgo = new Date(now - 2 * 3600_000);
       const fortyEightHoursAgo = new Date(now - 48 * 3600_000);
       const endedSessions = await this.db.onlineClassSession.findMany({
@@ -236,15 +255,30 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           googleEventId: { not: null },
           googleDriveFileId: null,
           youtubeUrl: null,
+          teacherInMeet: false,
           endsAt: { lte: twoHoursAgo, gte: fortyEightHoursAgo },
           googleSyncAttempts: { lt: MAX_AUTO_DRIVE_ATTEMPTS },
           OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
         },
         orderBy: [{ googleSyncAttempts: 'asc' }, { endsAt: 'desc' }],
-        take: 5,
-        select: { id: true, classId: true, googleSyncAttempts: true },
+        take: 8,
+        select: {
+          id: true,
+          classId: true,
+          startsAt: true,
+          endsAt: true,
+          googleEventId: true,
+          meetUrl: true,
+          teacherInMeet: true,
+          actualEndedAt: true,
+          meetCheckedAt: true,
+          googleSyncAttempts: true,
+        },
       });
       for (const s of endedSessions) {
+        if (computeEffectiveSessionStatus(s, now).status !== 'ENDED') continue;
+        const effectiveEndMs = (s.actualEndedAt ?? s.endsAt).getTime();
+        if (effectiveEndMs > twoHoursAgo.getTime()) continue;
         try {
           await this.syncDriveRecordingForSession(null, ['ADMIN'], s.classId, s.id);
         } catch (err) {
@@ -264,20 +298,34 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // 3. Auto-sync Google Meet attendance 15 minutes after session ends (up to 24 hours window)
-      const fifteenMinAgo = new Date(now - 15 * 60_000);
+      // 3. Auto-sync Google Meet attendance 10 minutes after session ACTUALLY ends (up to 24 hours window)
+      const tenMinAgo = new Date(now - 10 * 60_000);
       const twentyFourHoursAgo = new Date(now - 24 * 3600_000);
       const attendanceDueSessions = await this.db.onlineClassSession.findMany({
         where: {
           googleEventId: { not: null },
           attendanceSyncedAt: null,
-          endsAt: { lte: fifteenMinAgo, gte: twentyFourHoursAgo },
+          teacherInMeet: false,
+          endsAt: { lte: tenMinAgo, gte: twentyFourHoursAgo },
         },
         orderBy: { endsAt: 'desc' },
-        take: 3,
-        select: { id: true, classId: true },
+        take: 5,
+        select: {
+          id: true,
+          classId: true,
+          startsAt: true,
+          endsAt: true,
+          googleEventId: true,
+          meetUrl: true,
+          teacherInMeet: true,
+          actualEndedAt: true,
+          meetCheckedAt: true,
+        },
       });
       for (const s of attendanceDueSessions) {
+        if (computeEffectiveSessionStatus(s, now).status !== 'ENDED') continue;
+        const effectiveEndMs = (s.actualEndedAt ?? s.endsAt).getTime();
+        if (effectiveEndMs > tenMinAgo.getTime()) continue;
         try {
           await this.syncMeetAttendanceForSession(null, s.classId, s.id);
         } catch (err) {
@@ -293,6 +341,295 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.autoRunning = false;
     }
+  }
+
+  /**
+   * Polls Google Meet REST API v2 for currently active or overtime sessions:
+   * - While at least one assigned teacher is still inside the Meet room, keeps `teacherInMeet = true`
+   *   so the session remains LIVE even past scheduled `endsAt`.
+   * - Once BOTH `now > endsAt` AND all teachers have left (for >= 2m if call still open, or immediately
+   *   when the call itself ends), marks `teacherInMeet = false` and records `actualEndedAt`.
+   */
+  private async checkLiveSessionsPresence(accessToken: string, now: number) {
+    const nowDate = new Date(now);
+    const windowStart = new Date(now + 10 * 60_000);
+    const windowOldestEnd = new Date(now - 6 * 3600_000);
+
+    const activeCandidates = await this.db.onlineClassSession.findMany({
+      where: {
+        actualEndedAt: null,
+        startsAt: { lte: windowStart },
+        endsAt: { gte: windowOldestEnd },
+      },
+      orderBy: { startsAt: 'asc' },
+      take: 10,
+      select: {
+        id: true,
+        classId: true,
+        title: true,
+        startsAt: true,
+        endsAt: true,
+        meetUrl: true,
+        teacherInMeet: true,
+      },
+    });
+
+    for (const s of activeCandidates) {
+      const meetingCode = extractMeetCode(s.meetUrl);
+      if (!meetingCode) continue;
+
+      try {
+        const spaceRes = await googleFetchJson<{
+          name?: string;
+          activeConference?: { conferenceRecord?: string };
+        }>(`https://meet.googleapis.com/v2/spaces/${encodeURIComponent(meetingCode)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!spaceRes.ok) continue;
+
+        const activeConf = spaceRes.data.activeConference?.conferenceRecord;
+        const pastScheduledEnd = now > s.endsAt.getTime();
+
+        if (!activeConf || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(activeConf)) {
+          // Meeting room has no active call right now -> nobody (no teacher) is in the room
+          await this.db.onlineClassSession.update({
+            where: { id: s.id },
+            data: {
+              teacherInMeet: false,
+              meetCheckedAt: nowDate,
+              ...(pastScheduledEnd ? { actualEndedAt: nowDate } : {}),
+            },
+          });
+          if (pastScheduledEnd) {
+            await this.db.auditLog
+              .create({
+                data: {
+                  userId: null,
+                  event: 'AUTO_SESSION_ENDED_AFTER_TEACHER_LEFT',
+                  resourceId: s.id,
+                  metadata: { classId: s.classId, reason: 'conference_closed' },
+                },
+              })
+              .catch(() => {});
+          }
+          continue;
+        }
+
+        // Active conference exists — inspect participants to verify whether any teacher is still inside
+        type LiveParticipant = {
+          latestEndTime?: string;
+          signedinUser?: { user?: string; displayName?: string };
+          anonymousUser?: { displayName?: string };
+          phoneUser?: { displayName?: string };
+        };
+        const participants: LiveParticipant[] = [];
+        let pToken = '';
+        for (let page = 0; page < 5; page++) {
+          const qs = new URLSearchParams({ pageSize: '100' });
+          if (pToken) qs.set('pageToken', pToken);
+          const pRes = await googleFetchJson<{
+            participants?: LiveParticipant[];
+            nextPageToken?: string;
+          }>(`https://meet.googleapis.com/v2/${activeConf}/participants?${qs.toString()}`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (!pRes.ok || !pRes.data.participants?.length) break;
+          participants.push(...pRes.data.participants);
+          if (!pRes.data.nextPageToken) break;
+          pToken = pRes.data.nextPageToken;
+        }
+
+        const { students, teachers } = await this.getClassRosterForAttendance(s.classId);
+        const teacherIdSet = new Set(teachers.map((t) => t.id));
+        const combinedRoster: ClassStudentCandidate[] = [
+          ...teachers,
+          ...students.filter((st) => !teacherIdSet.has(st.id)),
+        ];
+
+        const knownBoundIds = new Set(
+          combinedRoster.map((c) => c.googleMeetUserId).filter((v): v is string => Boolean(v)),
+        );
+        const uncachedGids = Array.from(
+          new Set(
+            participants
+              .map((p) => p.signedinUser?.user?.trim() || null)
+              .filter((id): id is string => Boolean(id && !knownBoundIds.has(id))),
+          ),
+        );
+        const emailsByGid = await this.resolveMeetUserEmailsCached(accessToken, uncachedGids);
+
+        let teacherCurrentlyInRoom = false;
+        let latestTeacherLeftMs: number | null = null;
+        const newBindings = new Map<string, string>();
+
+        for (const p of participants) {
+          const gUid = p.signedinUser?.user?.trim() || null;
+          const displayName = (
+            p.signedinUser?.displayName ||
+            p.anonymousUser?.displayName ||
+            p.phoneUser?.displayName ||
+            ''
+          ).trim();
+          const resolvedEmails = gUid ? (emailsByGid.get(gUid) ?? []) : [];
+          const matched = matchMeetParticipantToStudent(
+            gUid,
+            displayName,
+            combinedRoster,
+            resolvedEmails,
+          );
+          if (matched && teacherIdSet.has(matched.id)) {
+            if (gUid && !matched.googleMeetUserId) {
+              newBindings.set(matched.id, gUid);
+            }
+            if (!p.latestEndTime) {
+              teacherCurrentlyInRoom = true;
+            } else {
+              const leftMs = Date.parse(p.latestEndTime);
+              if (Number.isFinite(leftMs)) {
+                latestTeacherLeftMs =
+                  latestTeacherLeftMs === null ? leftMs : Math.max(latestTeacherLeftMs, leftMs);
+              }
+            }
+          }
+        }
+
+        for (const [uid, gUid] of newBindings) {
+          await this.db.user
+            .update({ where: { id: uid }, data: { googleMeetUserId: gUid } })
+            .catch(() => {});
+        }
+
+        if (teacherCurrentlyInRoom) {
+          await this.db.onlineClassSession.update({
+            where: { id: s.id },
+            data: {
+              teacherInMeet: true,
+              actualEndedAt: null,
+              meetCheckedAt: nowDate,
+            },
+          });
+        } else {
+          // Allow 2-minute Wi-Fi reconnect grace while the conference itself is still open
+          const withinReconnectGrace =
+            latestTeacherLeftMs !== null && now - latestTeacherLeftMs < 2 * 60_000;
+          if (withinReconnectGrace) {
+            await this.db.onlineClassSession.update({
+              where: { id: s.id },
+              data: { meetCheckedAt: nowDate },
+            });
+          } else {
+            const endedTimestamp = pastScheduledEnd
+              ? new Date(Math.max(s.endsAt.getTime(), latestTeacherLeftMs ?? now))
+              : null;
+            await this.db.onlineClassSession.update({
+              where: { id: s.id },
+              data: {
+                teacherInMeet: false,
+                meetCheckedAt: nowDate,
+                ...(endedTimestamp ? { actualEndedAt: endedTimestamp } : {}),
+              },
+            });
+            if (endedTimestamp) {
+              await this.db.auditLog
+                .create({
+                  data: {
+                    userId: null,
+                    event: 'AUTO_SESSION_ENDED_AFTER_TEACHER_LEFT',
+                    resourceId: s.id,
+                    metadata: {
+                      classId: s.classId,
+                      reason: 'teacher_left_active_room',
+                      actualEndedAt: endedTimestamp.toISOString(),
+                    },
+                  },
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      } catch (err) {
+        this.logger.debug(
+          `Live presence check skipped for session ${s.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Lightweight 15-minute cached email lookup for live 60-second Meet presence checks
+   * (uses a single `people:batchGet` call only for uncached Gaia IDs).
+   */
+  private async resolveMeetUserEmailsCached(
+    accessToken: string,
+    googleUserIds: string[],
+  ): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    const now = Date.now();
+    const missing: string[] = [];
+
+    for (const gUid of googleUserIds) {
+      const cached = this.meetEmailCache.get(gUid);
+      if (cached && cached.exp > now) {
+        if (cached.emails.length > 0) out.set(gUid, cached.emails);
+      } else {
+        missing.push(gUid);
+      }
+    }
+
+    if (missing.length === 0) return out;
+
+    const numericIds = missing
+      .map((id) => ({ gUid: id, num: id.replace(/^users\//, '') }))
+      .filter((x) => /^\d{10,}$/.test(x.num))
+      .slice(0, 50);
+
+    if (numericIds.length === 0) return out;
+
+    const qs = new URLSearchParams({ personFields: 'emailAddresses,metadata' });
+    qs.append('sources', 'READ_SOURCE_TYPE_CONTACT');
+    qs.append('sources', 'READ_SOURCE_TYPE_PROFILE');
+    for (const item of numericIds) qs.append('resourceNames', `people/${item.num}`);
+
+    const res = await googleFetchJson<{
+      responses?: Array<{
+        requestedResourceName?: string;
+        httpStatusCode?: number;
+        person?: {
+          resourceName?: string;
+          emailAddresses?: Array<{ value?: string }>;
+        };
+      }>;
+    }>(`https://people.googleapis.com/v1/people:batchGet?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (this.meetEmailCache.size > 500) {
+      this.meetEmailCache.clear();
+    }
+
+    const foundByGid = new Map<string, string[]>();
+    if (res.ok && res.data.responses?.length) {
+      for (const item of res.data.responses) {
+        if (item.httpStatusCode !== 200 || !item.person) continue;
+        const rn = item.person.resourceName || item.requestedResourceName || '';
+        const num = rn.startsWith('people/') ? rn.slice('people/'.length) : '';
+        if (!/^\d{10,}$/.test(num)) continue;
+        const emails = (item.person.emailAddresses ?? [])
+          .map((e) => e.value?.trim().toLowerCase())
+          .filter((v): v is string => Boolean(v && v.includes('@')));
+        if (emails.length > 0) {
+          foundByGid.set(`users/${num}`, Array.from(new Set(emails)));
+        }
+      }
+    }
+
+    const exp = now + 15 * 60_000;
+    for (const { gUid } of numericIds) {
+      const emails = foundByGid.get(gUid) ?? [];
+      this.meetEmailCache.set(gUid, { emails, exp });
+      if (emails.length > 0) out.set(gUid, emails);
+    }
+    return out;
   }
 
   private async assertCanManageClass(actorId: string | null, classId: string) {
@@ -1154,7 +1491,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const teacherList: ClassStudentCandidate[] = teachers
+    let teacherList: ClassStudentCandidate[] = teachers
       .filter((t) => t.user.active)
       .map((t) => ({
         id: t.user.id,
@@ -1163,6 +1500,23 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         email: t.user.email,
         googleMeetUserId: t.user.googleMeetUserId,
       }));
+
+    if (teacherList.length === 0) {
+      const staffFallback = await this.db.user.findMany({
+        where: {
+          active: true,
+          OR: [{ roles: { has: 'TEACHER' } }, { roles: { has: 'ADMIN' } }],
+        },
+        select: {
+          id: true,
+          username: true,
+          fullName: true,
+          email: true,
+          googleMeetUserId: true,
+        },
+      });
+      teacherList = staffFallback;
+    }
 
     return { students: Array.from(studentMap.values()), teachers: teacherList };
   }
@@ -1226,12 +1580,17 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    // Prefer records overlapping [startsAt - 2h, endsAt + 4h]; if none overlap, use all records of this room
+    // Prefer records overlapping [startsAt - 2h, effectiveEnd + 4h]; if none overlap, use all records of this room
+    const nowMs = Date.now();
+    const effectiveEndMs = Math.max(
+      session.endsAt.getTime(),
+      session.actualEndedAt?.getTime() ?? nowMs,
+    );
     const windowStart = session.startsAt.getTime() - 2 * 3600_000;
-    const windowEnd = session.endsAt.getTime() + 4 * 3600_000;
+    const windowEnd = effectiveEndMs + 4 * 3600_000;
     const overlappingRecords = allRecords.filter((r) => {
       const st = r.startTime ? Date.parse(r.startTime) : NaN;
-      const en = r.endTime ? Date.parse(r.endTime) : Date.now();
+      const en = r.endTime ? Date.parse(r.endTime) : nowMs;
       return Number.isFinite(st) && st <= windowEnd && en >= windowStart;
     });
     const targetRecords = overlappingRecords.length > 0 ? overlappingRecords : allRecords;
@@ -1254,11 +1613,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         displayName: string;
         intervals: TimeInterval[];
         joinCount: number;
+        stillActive: boolean;
+        latestEndMs: number | null;
       }
     >();
 
-    const nowMs = Date.now();
-    const fallbackOpenEndMs = Math.min(nowMs, session.endsAt.getTime() + 30 * 60_000);
+    const fallbackOpenEndMs = Math.min(nowMs, effectiveEndMs + 30 * 60_000);
 
     for (const rec of targetRecords) {
       if (!rec.name || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(rec.name)) continue;
@@ -1329,17 +1689,28 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             }
           }
 
+          const participantStillActive = !rec.endTime && !p.latestEndTime;
+          const parsedLatestEnd = p.latestEndTime ? Date.parse(p.latestEndTime) : NaN;
           const existing = aggregated.get(key);
           if (existing) {
             existing.intervals.push(...pIntervals);
             existing.joinCount += Math.max(1, pIntervals.length);
             if (!existing.displayName && displayName) existing.displayName = displayName;
+            if (participantStillActive) existing.stillActive = true;
+            if (Number.isFinite(parsedLatestEnd)) {
+              existing.latestEndMs =
+                existing.latestEndMs === null
+                  ? parsedLatestEnd
+                  : Math.max(existing.latestEndMs, parsedLatestEnd);
+            }
           } else {
             aggregated.set(key, {
               googleUserId,
               displayName,
               intervals: pIntervals,
               joinCount: Math.max(1, pIntervals.length),
+              stillActive: participantStillActive,
+              latestEndMs: Number.isFinite(parsedLatestEnd) ? parsedLatestEnd : null,
             });
           }
         }
@@ -1349,8 +1720,28 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // 3. Match Meet participants to class students (skipping class teachers/admin hosts)
+    // 3. Match Meet participants across combined roster (teachers + students) so
+    //    ambiguous partial names never falsely match a teacher and skip a student.
     const { students, teachers } = await this.getClassRosterForAttendance(classId);
+    const teacherIdSet = new Set(teachers.map((t) => t.id));
+    const combinedRoster: ClassStudentCandidate[] = [
+      ...teachers,
+      ...students.filter((s) => !teacherIdSet.has(s.id)),
+    ];
+
+    const allGoogleUserIds = Array.from(
+      new Set(
+        Array.from(aggregated.values())
+          .map((e) => e.googleUserId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const { emailsByGoogleUserId, peopleApiAvailable } = await this.resolveMeetUserEmails(
+      accessToken,
+      allGoogleUserIds,
+      combinedRoster,
+    );
+
     const matchedByStudentId = new Map<
       string,
       {
@@ -1368,37 +1759,45 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }> = [];
     const newGoogleUserBindings = new Map<string, string>();
     let teachersJoinedCount = 0;
+    let teacherStillInMeet = false;
+    let latestTeacherLeftMs: number | null = null;
 
     for (const entry of aggregated.values()) {
-      const matchedTeacher = matchMeetParticipantToStudent(
+      const resolvedEmails = entry.googleUserId
+        ? (emailsByGoogleUserId.get(entry.googleUserId) ?? [])
+        : [];
+      const matched = matchMeetParticipantToStudent(
         entry.googleUserId,
         entry.displayName,
-        teachers,
+        combinedRoster,
+        resolvedEmails,
       );
-      if (matchedTeacher) {
+      if (matched && teacherIdSet.has(matched.id)) {
         teachersJoinedCount++;
-        if (entry.googleUserId && !matchedTeacher.googleMeetUserId) {
-          newGoogleUserBindings.set(matchedTeacher.id, entry.googleUserId);
+        if (entry.stillActive) teacherStillInMeet = true;
+        if (entry.latestEndMs !== null) {
+          latestTeacherLeftMs =
+            latestTeacherLeftMs === null
+              ? entry.latestEndMs
+              : Math.max(latestTeacherLeftMs, entry.latestEndMs);
+        }
+        if (entry.googleUserId && !matched.googleMeetUserId) {
+          newGoogleUserBindings.set(matched.id, entry.googleUserId);
         }
         continue;
       }
 
-      const matchedStudent = matchMeetParticipantToStudent(
-        entry.googleUserId,
-        entry.displayName,
-        students,
-      );
-      if (matchedStudent) {
-        if (entry.googleUserId && !matchedStudent.googleMeetUserId) {
-          newGoogleUserBindings.set(matchedStudent.id, entry.googleUserId);
+      if (matched) {
+        if (entry.googleUserId && !matched.googleMeetUserId) {
+          newGoogleUserBindings.set(matched.id, entry.googleUserId);
         }
-        const prev = matchedByStudentId.get(matchedStudent.id);
+        const prev = matchedByStudentId.get(matched.id);
         if (prev) {
           prev.intervals.push(...entry.intervals);
           prev.joinCount += entry.joinCount;
           if (!prev.googleUserId && entry.googleUserId) prev.googleUserId = entry.googleUserId;
         } else {
-          matchedByStudentId.set(matchedStudent.id, {
+          matchedByStudentId.set(matched.id, {
             googleUserId: entry.googleUserId,
             displayName: entry.displayName,
             intervals: [...entry.intervals],
@@ -1406,7 +1805,15 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           });
         }
       } else {
-        unmatchedList.push(entry);
+        const displayWithEmail =
+          resolvedEmails.length > 0 &&
+          !entry.displayName.toLowerCase().includes(resolvedEmails[0]!.toLowerCase())
+            ? `${entry.displayName} (${resolvedEmails[0]!})`
+            : entry.displayName;
+        unmatchedList.push({
+          ...entry,
+          displayName: displayWithEmail,
+        });
       }
     }
 
@@ -1498,11 +1905,28 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         });
       }
 
+      const pastScheduledEnd = nowMs > session.endsAt.getTime();
+      const anyRecordStillOpen = targetRecords.some((r) => !r.endTime);
+      const withinTeacherReconnectGrace =
+        anyRecordStillOpen &&
+        latestTeacherLeftMs !== null &&
+        nowMs - latestTeacherLeftMs < 2 * 60_000;
+      const computedActualEnd =
+        !teacherStillInMeet && pastScheduledEnd && !withinTeacherReconnectGrace
+          ? (session.actualEndedAt ??
+            new Date(Math.max(session.endsAt.getTime(), latestTeacherLeftMs ?? nowMs)))
+          : teacherStillInMeet
+            ? null
+            : session.actualEndedAt;
+
       await tx.onlineClassSession.update({
         where: { id: sessionId },
         data: {
           minAttendanceMinutes: minMinutes,
           attendanceSyncedAt: syncedAt,
+          ...(withinTeacherReconnectGrace ? {} : { teacherInMeet: teacherStillInMeet }),
+          meetCheckedAt: syncedAt,
+          actualEndedAt: computedActualEnd,
         },
       });
 
@@ -1541,7 +1965,235 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       sessionId,
       minAttendanceMinutes: minMinutes,
       attendanceSyncedAt: syncedAt.toISOString(),
+      peopleApiAvailable,
       ...stats,
+    };
+  }
+
+  /**
+   * Resolves Google Meet `users/{gaiaId}` identifiers to verified email addresses using Google People API:
+   * 1) Reads Contacts (`people/me/connections`) & Other Contacts (`otherContacts`) with `READ_SOURCE_TYPE_PROFILE`
+   *    so Google returns each consumer Gmail account's `PROFILE` Gaia ID alongside its email.
+   * 2) Syncs any missing roster emails into Google Contacts (`batchCreateContacts`) so future & current
+   *    Meet participants resolve cleanly by email regardless of their Google display name.
+   * 3) Falls back to `people/{gaiaId}?personFields=emailAddresses` for any still-unresolved Gaia IDs.
+   */
+  private async resolveMeetUserEmails(
+    accessToken: string,
+    googleUserIds: string[],
+    roster: ClassStudentCandidate[],
+  ): Promise<{ emailsByGoogleUserId: Map<string, string[]>; peopleApiAvailable: boolean }> {
+    const emailsByGoogleUserId = new Map<string, string[]>();
+    if (googleUserIds.length === 0) {
+      return { emailsByGoogleUserId, peopleApiAvailable: true };
+    }
+
+    type PersonObj = {
+      resourceName?: string;
+      metadata?: { sources?: Array<{ type?: string; id?: string }> };
+      emailAddresses?: Array<{
+        value?: string;
+        metadata?: { source?: { type?: string; id?: string } };
+      }>;
+    };
+
+    const myContactEmails = new Set<string>();
+    const resolvedEmailSet = new Set<string>();
+
+    const indexPerson = (p: PersonObj, fromMyContacts = false) => {
+      const emails = (p.emailAddresses ?? [])
+        .map((e) => e.value?.trim().toLowerCase())
+        .filter((v): v is string => Boolean(v && v.includes('@')));
+      if (fromMyContacts) {
+        for (const em of emails) myContactEmails.add(em);
+      }
+
+      const gaiaIds = new Set<string>();
+      for (const s of p.metadata?.sources ?? []) {
+        if ((s.type === 'PROFILE' || s.type === 'DOMAIN_PROFILE') && s.id) {
+          gaiaIds.add(s.id.trim());
+        }
+      }
+      for (const e of p.emailAddresses ?? []) {
+        const src = e.metadata?.source;
+        if ((src?.type === 'PROFILE' || src?.type === 'DOMAIN_PROFILE') && src.id) {
+          gaiaIds.add(src.id.trim());
+        }
+      }
+      if (p.resourceName?.startsWith('people/')) {
+        const rawId = p.resourceName.slice('people/'.length);
+        if (/^\d{15,}$/.test(rawId)) gaiaIds.add(rawId);
+      }
+
+      if (emails.length === 0 || gaiaIds.size === 0) return;
+      for (const em of emails) resolvedEmailSet.add(em);
+      for (const gid of gaiaIds) {
+        const key = `users/${gid}`;
+        const prev = emailsByGoogleUserId.get(key) ?? [];
+        emailsByGoogleUserId.set(key, Array.from(new Set([...prev, ...emails])));
+      }
+    };
+
+    let contactsApiOk = false;
+    let otherContactsApiOk = false;
+    let peopleServiceDisabled = false;
+
+    const isServiceDisabledErr = (data: unknown): boolean => {
+      const msg = (data as { error?: { message?: string } })?.error?.message ?? '';
+      return /has not been used|is disabled/i.test(msg);
+    };
+
+    // Step 1: Read main Google Contacts with PROFILE sources
+    let connToken = '';
+    for (let page = 0; page < 5; page++) {
+      const qs = new URLSearchParams({
+        personFields: 'emailAddresses,metadata',
+        pageSize: '500',
+      });
+      qs.append('sources', 'READ_SOURCE_TYPE_CONTACT');
+      qs.append('sources', 'READ_SOURCE_TYPE_PROFILE');
+      if (connToken) qs.set('pageToken', connToken);
+      const res = await googleFetchJson<{
+        connections?: PersonObj[];
+        nextPageToken?: string;
+        error?: { message?: string };
+      }>(`https://people.googleapis.com/v1/people/me/connections?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) {
+        if (res.status === 403 && isServiceDisabledErr(res.data)) peopleServiceDisabled = true;
+        break;
+      }
+      contactsApiOk = true;
+      for (const p of res.data.connections ?? []) indexPerson(p, true);
+      if (!res.data.nextPageToken) break;
+      connToken = res.data.nextPageToken;
+    }
+
+    // Step 2: Read Other Contacts (automatically populated from Gmail / Calendar invites)
+    if (!peopleServiceDisabled) {
+      let otherToken = '';
+      for (let page = 0; page < 5; page++) {
+        const qs = new URLSearchParams({
+          readMask: 'emailAddresses,metadata',
+          pageSize: '500',
+        });
+        qs.append('sources', 'READ_SOURCE_TYPE_CONTACT');
+        qs.append('sources', 'READ_SOURCE_TYPE_PROFILE');
+        if (otherToken) qs.set('pageToken', otherToken);
+        const res = await googleFetchJson<{
+          otherContacts?: PersonObj[];
+          nextPageToken?: string;
+          error?: { message?: string };
+        }>(`https://people.googleapis.com/v1/otherContacts?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!res.ok) {
+          if (res.status === 403 && isServiceDisabledErr(res.data)) peopleServiceDisabled = true;
+          break;
+        }
+        otherContactsApiOk = true;
+        for (const p of res.data.otherContacts ?? []) indexPerson(p, false);
+        if (!res.data.nextPageToken) break;
+        otherToken = res.data.nextPageToken;
+      }
+    }
+
+    // Step 3: If Contacts write scope is active and any roster email is neither in Contacts
+    // nor yet linked to a Gaia ID, batch-create contacts so Google resolves their Gmail PROFILE Gaia ID
+    if (contactsApiOk) {
+      const missingContacts: Array<{ fullName: string; email: string }> = [];
+      const queuedEmails = new Set<string>();
+      for (const person of roster) {
+        const emails = (person.email ?? '')
+          .split(/[,;\s]+/)
+          .map((e) => e.trim().toLowerCase())
+          .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+        for (const email of emails) {
+          if (
+            !myContactEmails.has(email) &&
+            !resolvedEmailSet.has(email) &&
+            !queuedEmails.has(email)
+          ) {
+            queuedEmails.add(email);
+            missingContacts.push({ fullName: person.fullName, email });
+          }
+        }
+      }
+
+      // Google People API batchCreateContacts supports max 200 contacts per call (cap at 400 per sync)
+      for (let offset = 0; offset < Math.min(missingContacts.length, 400); offset += 200) {
+        const chunk = missingContacts.slice(offset, offset + 200);
+        const batchRes = await googleFetchJson<{
+          createdPeople?: Array<{ person?: PersonObj }>;
+        }>('https://people.googleapis.com/v1/people:batchCreateContacts', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            readMask: 'emailAddresses,metadata',
+            sources: ['READ_SOURCE_TYPE_CONTACT', 'READ_SOURCE_TYPE_PROFILE'],
+            contacts: chunk.map((c) => ({
+              contactPerson: {
+                names: [{ givenName: c.fullName }],
+                emailAddresses: [{ value: c.email }],
+              },
+            })),
+          }),
+        });
+        if (batchRes.ok && batchRes.data.createdPeople?.length) {
+          for (const cp of batchRes.data.createdPeople) {
+            if (cp.person) indexPerson(cp.person, true);
+          }
+        }
+      }
+    }
+
+    // Step 4: Fast batch lookup (`people:batchGet`) for connected account (`people/me`) + unresolved Meet Gaia IDs
+    if (!peopleServiceDisabled) {
+      const unresolvedResourceNames: string[] = ['people/me'];
+      for (const gUid of googleUserIds) {
+        if (emailsByGoogleUserId.has(gUid)) continue;
+        const numericId = gUid.replace(/^users\//, '');
+        if (/^\d{10,}$/.test(numericId)) {
+          unresolvedResourceNames.push(`people/${numericId}`);
+        }
+      }
+
+      for (let offset = 0; offset < unresolvedResourceNames.length; offset += 50) {
+        const chunk = unresolvedResourceNames.slice(offset, offset + 50);
+        const qs = new URLSearchParams({ personFields: 'emailAddresses,metadata' });
+        qs.append('sources', 'READ_SOURCE_TYPE_CONTACT');
+        qs.append('sources', 'READ_SOURCE_TYPE_PROFILE');
+        for (const rn of chunk) qs.append('resourceNames', rn);
+        const bRes = await googleFetchJson<{
+          responses?: Array<{
+            requestedResourceName?: string;
+            httpStatusCode?: number;
+            person?: PersonObj;
+          }>;
+          error?: { message?: string };
+        }>(`https://people.googleapis.com/v1/people:batchGet?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!bRes.ok) {
+          if (bRes.status === 403 && isServiceDisabledErr(bRes.data)) peopleServiceDisabled = true;
+          break;
+        }
+        for (const item of bRes.data.responses ?? []) {
+          if (item.httpStatusCode === 200 && item.person) {
+            const rn = item.person.resourceName || item.requestedResourceName;
+            indexPerson({ ...item.person, resourceName: rn }, false);
+          }
+        }
+      }
+    }
+
+    return {
+      emailsByGoogleUserId,
+      peopleApiAvailable: contactsApiOk || otherContactsApiOk,
     };
   }
 }

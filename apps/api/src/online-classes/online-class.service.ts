@@ -7,9 +7,11 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
-import { computeAttendanceStatus } from '../google/attendance-utils.ts';
-
-const EARLY_JOIN_MS = 10 * 60 * 1000; // Allow joining Google Meet 10 minutes before start
+import {
+  computeAttendanceStatus,
+  computeEffectiveSessionStatus,
+  EARLY_JOIN_MS,
+} from '../google/attendance-utils.ts';
 
 export interface CreateOnlineClassInput {
   title: string;
@@ -36,6 +38,7 @@ export interface CreateOnlineClassSessionInput {
   youtubeUrl?: string | null;
   autoMeetEnabled?: boolean;
   minAttendanceMinutes?: number;
+  endNow?: boolean;
 }
 
 function computeSessionStatus(startsAt: Date, endsAt: Date, now: number): 'UPCOMING' | 'LIVE' | 'ENDED' {
@@ -153,6 +156,36 @@ export class OnlineClassService {
       items: visible.map((c) => {
         const status = computeSessionStatus(c.startsAt, c.endsAt, now);
         const hasSessions = c.sessions.length > 0;
+        const mappedSessions = c.sessions.map((s) => {
+          const { status: sStatus, isOvertime } = computeEffectiveSessionStatus(s, now);
+          const myAtt = s.attendances[0];
+          return {
+            id: s.id,
+            title: s.title,
+            description: s.description,
+            startsAt: s.startsAt.toISOString(),
+            endsAt: s.endsAt.toISOString(),
+            status: sStatus,
+            isOvertime,
+            teacherInMeet: s.teacherInMeet,
+            actualEndedAt: s.actualEndedAt?.toISOString() ?? null,
+            meetUrl: sStatus === 'LIVE' ? s.meetUrl : null,
+            youtubeUrl: sStatus === 'ENDED' ? (s.youtubeUrl ?? null) : null,
+            minAttendanceMinutes: s.minAttendanceMinutes,
+            attendanceSyncedAt: s.attendanceSyncedAt?.toISOString() ?? null,
+            myAttendance: myAtt
+              ? {
+                  status: myAtt.status,
+                  durationSeconds: myAtt.durationSeconds,
+                  durationMinutes: Math.floor(myAtt.durationSeconds / 60),
+                  source: myAtt.source,
+                  note: myAtt.note ?? null,
+                }
+              : null,
+          };
+        });
+        const anySessionLive = mappedSessions.some((s) => s.status === 'LIVE');
+        const classStatus = anySessionLive ? 'LIVE' : status;
         return {
           id: c.id,
           title: c.title,
@@ -161,35 +194,11 @@ export class OnlineClassService {
           description: c.description,
           startsAt: c.startsAt.toISOString(),
           endsAt: c.endsAt.toISOString(),
-          status,
+          status: classStatus,
           // Never leak parent meetUrl/youtubeUrl when individual sessions manage their own unlock windows
-          meetUrl: !hasSessions && status === 'LIVE' ? c.meetUrl : null,
-          youtubeUrl: !hasSessions && status === 'ENDED' ? (c.youtubeUrl ?? null) : null,
-          sessions: c.sessions.map((s) => {
-            const sStatus = computeSessionStatus(s.startsAt, s.endsAt, now);
-            const myAtt = s.attendances[0];
-            return {
-              id: s.id,
-              title: s.title,
-              description: s.description,
-              startsAt: s.startsAt.toISOString(),
-              endsAt: s.endsAt.toISOString(),
-              status: sStatus,
-              meetUrl: sStatus === 'LIVE' ? s.meetUrl : null,
-              youtubeUrl: sStatus === 'ENDED' ? (s.youtubeUrl ?? null) : null,
-              minAttendanceMinutes: s.minAttendanceMinutes,
-              attendanceSyncedAt: s.attendanceSyncedAt?.toISOString() ?? null,
-              myAttendance: myAtt
-                ? {
-                    status: myAtt.status,
-                    durationSeconds: myAtt.durationSeconds,
-                    durationMinutes: Math.floor(myAtt.durationSeconds / 60),
-                    source: myAtt.source,
-                    note: myAtt.note ?? null,
-                  }
-                : null,
-            };
-          }),
+          meetUrl: !hasSessions && classStatus === 'LIVE' ? c.meetUrl : null,
+          youtubeUrl: !hasSessions && classStatus === 'ENDED' ? (c.youtubeUrl ?? null) : null,
+          sessions: mappedSessions,
           contests: c.contests.map((ct) => {
             const ctStatus = computeContestStatus(ct.startsAt, ct.endsAt, now);
             const examCode = ct.examId ? examAccessCodes.get(ct.examId) : null;
@@ -308,23 +317,29 @@ export class OnlineClassService {
           published: c.published,
           status,
           memberCount: c._count.members,
-          sessions: c.sessions.map((s) => ({
-            id: s.id,
-            title: s.title,
-            description: s.description,
-            startsAt: s.startsAt.toISOString(),
-            endsAt: s.endsAt.toISOString(),
-            meetUrl: s.meetUrl,
-            youtubeUrl: s.youtubeUrl ?? null,
-            googleEventId: s.googleEventId ?? null,
-            googleDriveFileId: s.googleDriveFileId ?? null,
-            autoMeetEnabled: s.autoMeetEnabled,
-            minAttendanceMinutes: s.minAttendanceMinutes,
-            attendanceSyncedAt: s.attendanceSyncedAt?.toISOString() ?? null,
-            attendancePresentCount: s.attendances.filter((a) => a.status === 'PRESENT').length,
-            attendanceTotalCount: s.attendances.length,
-            status: computeSessionStatus(s.startsAt, s.endsAt, now),
-          })),
+          sessions: c.sessions.map((s) => {
+            const { status: sStatus, isOvertime } = computeEffectiveSessionStatus(s, now);
+            return {
+              id: s.id,
+              title: s.title,
+              description: s.description,
+              startsAt: s.startsAt.toISOString(),
+              endsAt: s.endsAt.toISOString(),
+              meetUrl: s.meetUrl,
+              youtubeUrl: s.youtubeUrl ?? null,
+              googleEventId: s.googleEventId ?? null,
+              googleDriveFileId: s.googleDriveFileId ?? null,
+              autoMeetEnabled: s.autoMeetEnabled,
+              minAttendanceMinutes: s.minAttendanceMinutes,
+              attendanceSyncedAt: s.attendanceSyncedAt?.toISOString() ?? null,
+              attendancePresentCount: s.attendances.filter((a) => a.status === 'PRESENT').length,
+              attendanceTotalCount: s.attendances.length,
+              teacherInMeet: s.teacherInMeet,
+              actualEndedAt: s.actualEndedAt?.toISOString() ?? null,
+              isOvertime,
+              status: sStatus,
+            };
+          }),
           contests: c.contests.map((ct) => ({
             id: ct.id,
             code: ct.code,
@@ -581,6 +596,11 @@ export class OnlineClassService {
       input.youtubeUrl !== undefined ? input.youtubeUrl?.trim() || null : undefined;
     const shouldClearDriveId =
       nextYoutubeUrl !== undefined && (!nextYoutubeUrl || !isDriveUrl(nextYoutubeUrl));
+    const nowDate = new Date();
+    const shouldResetActualEnd =
+      !input.endNow &&
+      input.endsAt !== undefined &&
+      endsAt.getTime() > existing.endsAt.getTime();
 
     return this.db.$transaction(async (tx) => {
       const row = await tx.onlineClassSession.update({
@@ -597,6 +617,17 @@ export class OnlineClassService {
             : {}),
           ...(nextYoutubeUrl !== undefined ? { youtubeUrl: nextYoutubeUrl } : {}),
           ...(shouldClearDriveId ? { googleDriveFileId: null } : {}),
+          ...(shouldResetActualEnd ? { actualEndedAt: null } : {}),
+          ...(input.endNow
+            ? {
+                teacherInMeet: false,
+                actualEndedAt: nowDate,
+                meetCheckedAt: nowDate,
+                ...(nowDate.getTime() > startsAt.getTime() && nowDate.getTime() < endsAt.getTime()
+                  ? { endsAt: nowDate }
+                  : {}),
+              }
+            : {}),
         },
       });
       if (

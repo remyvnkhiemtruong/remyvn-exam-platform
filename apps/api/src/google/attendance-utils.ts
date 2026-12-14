@@ -74,27 +74,50 @@ function tokenKey(norm: string): string {
     .join(' ');
 }
 
-function emailLocalParts(rawEmail: string | null): string[] {
+function extractAllEmails(rawEmail: string | null): string[] {
   if (!rawEmail) return [];
   return rawEmail
     .split(/[,;\s]+/)
     .map((e) => e.trim().toLowerCase())
-    .filter((e) => e.includes('@'))
-    .map((e) => e.split('@')[0]!.replace(/[^a-z0-9]/g, ''));
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+}
+
+function emailLocalParts(rawEmail: string | null): string[] {
+  return extractAllEmails(rawEmail).map((e) => e.split('@')[0]!.replace(/[^a-z0-9]/g, ''));
+}
+
+function candidateNameForms(fullName: string): string[] {
+  const norm = normalizeVietnameseName(fullName);
+  if (!norm) return [];
+  const noHonorific = norm.replace(/^(?:pgs\s+ts|pgs|gs|ths|ts|thay|co)\s+/, '').trim();
+  return noHonorific && noHonorific !== norm ? [norm, noHonorific] : [norm];
 }
 
 /**
- * Unambiguously matches a Google Meet participant to a student in the class roster:
- * 1) Exact permanent googleMeetUserId match (previously verified or auto-bound)
- * 2) Exact normalized fullName match
- * 3) Exact token-set match (handles "Vy Trần Phạm Tường" vs "Trần Phạm Tường Vy")
- * 4) Compact email local-part or username match (when displayName is an email/handle)
+ * Unambiguously matches a Google Meet participant to a person in the class roster:
+ * 1) Exact email match (resolved via Google People API) — ignores Google display name completely!
+ * 2) Exact permanent googleMeetUserId match (previously verified or auto-bound)
+ * 3) Exact normalized fullName match (ignoring optional class prefix or academic honorific)
+ * 4) Exact token-set match (handles "Vy Trần Phạm Tường" vs "Trần Phạm Tường Vy")
+ * 5) Unambiguous >=2-token subset match (handles "Trình Nguyễn" -> "Nguyễn Đăng Trình", "Duyen Ngoc" -> "Nguyễn Ngô Ngọc Duyên")
+ * 6) Compact email local-part or username match
  */
 export function matchMeetParticipantToStudent(
   googleUserId: string | null,
   displayName: string,
   candidates: ClassStudentCandidate[],
+  resolvedEmails: string[] = [],
 ): ClassStudentCandidate | null {
+  // 1. Primary: match strictly by verified email address (independent of Google display name)
+  if (resolvedEmails.length > 0) {
+    const emailSet = new Set(resolvedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean));
+    const byEmail = candidates.filter((c) =>
+      extractAllEmails(c.email).some((em) => emailSet.has(em)),
+    );
+    if (byEmail.length === 1) return byEmail[0]!;
+  }
+
+  // 2. Permanent Google Meet user ID binding
   if (googleUserId) {
     const byId = candidates.filter((c) => c.googleMeetUserId === googleUserId);
     if (byId.length === 1) return byId[0]!;
@@ -103,26 +126,45 @@ export function matchMeetParticipantToStudent(
   const norm = normalizeVietnameseName(displayName);
   if (!norm) return null;
 
-  // Strip optional class prefix like "12A6 - Trần Phạm Tường Vy" or "12C4 Trương Trúc Quỳnh"
+  // Strip optional class prefix ("12A6 - ...") or honorific ("ThS. ...")
   const normNoClass = norm.replace(/^(?:10|11|12)[a-z]\d+\s+/, '').trim();
-  const forms = normNoClass && normNoClass !== norm ? [norm, normNoClass] : [norm];
+  const normNoHonorific = normNoClass
+    .replace(/^(?:pgs\s+ts|pgs|gs|ths|ts|thay|co)\s+/, '')
+    .trim();
+  const forms = Array.from(new Set([norm, normNoClass, normNoHonorific].filter(Boolean)));
 
+  // 3. Exact full name
   for (const f of forms) {
-    const exact = candidates.filter((c) => normalizeVietnameseName(c.fullName) === f);
+    const exact = candidates.filter((c) => candidateNameForms(c.fullName).includes(f));
     if (exact.length === 1) return exact[0]!;
   }
 
+  // 4. Exact token set (reordered full name)
   for (const f of forms) {
     const tk = tokenKey(f);
     if (tk.split(' ').length >= 2) {
-      const tokenMatches = candidates.filter(
-        (c) => tokenKey(normalizeVietnameseName(c.fullName)) === tk,
+      const tokenMatches = candidates.filter((c) =>
+        candidateNameForms(c.fullName).some((cf) => tokenKey(cf) === tk),
       );
       if (tokenMatches.length === 1) return tokenMatches[0]!;
     }
   }
 
-  // Match if displayName contains an email address or matches a unique email local-part / username
+  // 5. Unambiguous >=2-token subset (e.g., "Trình Nguyễn" ⊂ "Nguyễn Đăng Trình")
+  for (const f of forms) {
+    const tokens = f.split(' ').filter((t) => t.length >= 2);
+    if (tokens.length >= 2) {
+      const subsetMatches = candidates.filter((c) =>
+        candidateNameForms(c.fullName).some((cf) => {
+          const cTokens = new Set(cf.split(' ').filter(Boolean));
+          return tokens.every((t) => cTokens.has(t));
+        }),
+      );
+      if (subsetMatches.length === 1) return subsetMatches[0]!;
+    }
+  }
+
+  // 6. Match if displayName contains an email address or matches a unique email local-part / username
   const compact = norm.replace(/\s+/g, '');
   if (compact.length >= 5) {
     const emailMatches = candidates.filter((c) => {
@@ -134,6 +176,73 @@ export function matchMeetParticipantToStudent(
   }
 
   return null;
+}
+
+export const EARLY_JOIN_MS = 10 * 60 * 1000; // Allow joining Google Meet 10 minutes before start
+const MAX_OVERTIME_MS = 6 * 3600_000; // Safety cap: max 6 hours past scheduled end
+const STALE_MEET_CHECK_MS = 15 * 60_000; // Fail-safe if monitor stops refreshing for >15m
+const POST_END_GRACE_MS = 3 * 60_000; // Brief grace right after endsAt awaiting first Meet check
+
+export interface SessionLifecycleInput {
+  startsAt: Date;
+  endsAt: Date;
+  googleEventId?: string | null;
+  meetUrl?: string | null;
+  teacherInMeet?: boolean;
+  actualEndedAt?: Date | null;
+  meetCheckedAt?: Date | null;
+}
+
+/**
+ * Determines whether an online class session is UPCOMING, LIVE, or ENDED.
+ * A session with Google Meet only ends once BOTH conditions are satisfied:
+ * 1) Scheduled time has ended (`now > endsAt`), AND
+ * 2) Teachers have left the Google Meet room (`actualEndedAt` recorded or `!teacherInMeet`).
+ * If a teacher teaches past `endsAt`, the session stays LIVE (`isOvertime: true`) until they leave.
+ */
+export function computeEffectiveSessionStatus(
+  session: SessionLifecycleInput,
+  now: number,
+): { status: 'UPCOMING' | 'LIVE' | 'ENDED'; isOvertime: boolean } {
+  const startMs = session.startsAt.getTime();
+  const endMs = session.endsAt.getTime();
+
+  if (now < startMs - EARLY_JOIN_MS) {
+    return { status: 'UPCOMING', isOvertime: false };
+  }
+  if (now <= endMs) {
+    return { status: 'LIVE', isOvertime: false };
+  }
+
+  // Past scheduled end time (now > endsAt):
+  if (session.actualEndedAt && session.actualEndedAt.getTime() >= endMs) {
+    return { status: 'ENDED', isOvertime: false };
+  }
+
+  const hasManagedMeet = Boolean(
+    session.googleEventId ||
+      (session.meetUrl && /meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}/i.test(session.meetUrl)),
+  );
+  if (!hasManagedMeet) {
+    return { status: 'ENDED', isOvertime: false };
+  }
+
+  // Teacher is actively teaching overtime in Google Meet
+  const withinSafetyCap = now <= endMs + MAX_OVERTIME_MS;
+  const checkIsFresh =
+    !session.meetCheckedAt || now - session.meetCheckedAt.getTime() <= STALE_MEET_CHECK_MS;
+  if (session.teacherInMeet && withinSafetyCap && checkIsFresh) {
+    return { status: 'LIVE', isOvertime: true };
+  }
+
+  // Brief grace right after scheduled endsAt until the first post-endsAt Meet check completes
+  const checkedAfterEnd =
+    Boolean(session.meetCheckedAt) && session.meetCheckedAt!.getTime() >= endMs;
+  if (!checkedAfterEnd && now <= endMs + POST_END_GRACE_MS) {
+    return { status: 'LIVE', isOvertime: true };
+  }
+
+  return { status: 'ENDED', isOvertime: false };
 }
 
 export type AttendanceStatus = 'PRESENT' | 'PARTIAL' | 'ABSENT' | 'EXCUSED';

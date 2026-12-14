@@ -190,15 +190,20 @@ export function SessionAttendanceModal({
         absentCount: number;
         unmatchedCount: number;
         minAttendanceMinutes: number;
+        peopleApiAvailable?: boolean;
       }>(`/admin/online-classes/${classId}/sessions/${sessionId}/google-sync-attendance`, {
         method: 'POST',
         body: JSON.stringify({ minAttendanceMinutes: parsedMin }),
       });
       await refreshAttendance();
+      const peopleHint =
+        res.peopleApiAvailable === false
+          ? ' (Lưu ý: bật Google People API và kết nối lại tài khoản Google để tự động ghép 100% theo email ngay cả khi học sinh đặt biệt danh.)'
+          : '';
       const extra =
         res.unmatchedCount > 0
-          ? ` Có ${res.unmatchedCount} người dùng Meet chưa tự ghép hồ sơ — kiểm tra mục ghép bên dưới.`
-          : '';
+          ? ` Có ${res.unmatchedCount} người dùng Meet chưa tự ghép hồ sơ — kiểm tra mục ghép bên dưới.${peopleHint}`
+          : peopleHint;
       setNotice({
         kind: 'success',
         text: `Đã đồng bộ điểm danh Meet (ngưỡng ≥ ${res.minAttendanceMinutes} phút): ${res.presentCount}/${res.totalStudents} học sinh có mặt, ${res.partialCount} chưa đủ giờ.${extra}`,

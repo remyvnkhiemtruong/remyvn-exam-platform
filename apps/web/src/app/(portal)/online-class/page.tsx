@@ -25,6 +25,9 @@ type StudentSession = {
   startsAt: string;
   endsAt: string;
   status: 'UPCOMING' | 'LIVE' | 'ENDED';
+  isOvertime?: boolean;
+  teacherInMeet?: boolean;
+  actualEndedAt?: string | null;
   meetUrl: string | null;
   youtubeUrl: string | null;
   minAttendanceMinutes?: number;
@@ -399,6 +402,11 @@ export default function OnlineClassPage() {
                             </div>
                             <div className="portal-table-sub">
                               đến {formatSessionEnd(item.startsAt, item.endsAt)}
+                              {item.status === 'ENDED' &&
+                                item.actualEndedAt &&
+                                Date.parse(item.actualEndedAt) > Date.parse(item.endsAt) + 2 * 60_000 && (
+                                  <> · kết thúc {formatSessionEnd(item.startsAt, item.actualEndedAt)}</>
+                                )}
                             </div>
                           </td>
                           <td>
@@ -413,11 +421,18 @@ export default function OnlineClassPage() {
                                 }`}
                               >
                                 {item.status === 'LIVE'
-                                  ? 'Đang diễn ra'
+                                  ? item.isOvertime
+                                    ? 'Đang diễn ra (quá giờ)'
+                                    : 'Đang diễn ra'
                                   : item.status === 'ENDED'
                                     ? 'Đã kết thúc'
                                     : 'Sắp diễn ra'}
                               </span>
+                              {item.status === 'LIVE' && item.teacherInMeet && (
+                                <span className="status-badge status-badge-done">
+                                  GV đang trong phòng họp
+                                </span>
+                              )}
                               {item.myAttendance && (
                                 <span
                                   className={`status-badge ${

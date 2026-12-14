@@ -264,12 +264,16 @@ model OnlineClassSession {
   googleSyncError String?
   minAttendanceMinutes Int @default(30)
   attendanceSyncedAt DateTime?
+  teacherInMeet Boolean @default(false)
+  actualEndedAt DateTime?
+  meetCheckedAt DateTime?
   attendances OnlineClassAttendance[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([classId,startsAt])
   @@index([startsAt,endsAt])
   @@index([endsAt])
+  @@index([actualEndedAt,endsAt])
 }
 
 model OnlineClassAttendance {
