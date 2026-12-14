@@ -35,6 +35,7 @@ function sanitizeNext(rawNext: string | null, isStaff: boolean): string {
   if (
     pathOnly === '/contests' ||
     pathOnly === '/online-class' ||
+    pathOnly === '/discussions' ||
     pathOnly === '/student' ||
     examRouteRe.test(pathOnly)
   ) {

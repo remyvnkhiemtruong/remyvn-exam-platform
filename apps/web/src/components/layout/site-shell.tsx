@@ -8,6 +8,7 @@ import { useUser } from '@/components/providers';
 import { ApiError, api, setCsrfToken } from '@/lib/api';
 import { site } from '@/lib/site';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
+import { GoogleLinkModal } from '@/components/google-link-modal';
 
 export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
@@ -20,11 +21,13 @@ export function SiteShell({ children }: { children: ReactNode }) {
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
   );
   const mustChangePassword = Boolean(user.data?.mustChangePassword);
+  const mustLinkGoogle = Boolean(!mustChangePassword && user.data?.mustLinkGoogle);
+  const onboardingBlocked = mustChangePassword || mustLinkGoogle;
 
   const onlineAccessQuery = useQuery({
     queryKey: ['nav-online-access', user.data?.id],
     queryFn: () => api<{ permitted: boolean; items: unknown[] }>('/online-classes'),
-    enabled: Boolean(user.data) && !isStaff && !mustChangePassword,
+    enabled: Boolean(user.data) && !isStaff && !onboardingBlocked,
     staleTime: 60000,
   });
   const showOnlineTab = Boolean(onlineAccessQuery.data?.permitted);
@@ -32,7 +35,26 @@ export function SiteShell({ children }: { children: ReactNode }) {
   const [menu, setMenu] = useState(false),
     [dark, setDark] = useState(false),
     [loggingOut, setLoggingOut] = useState(false),
-    [error, setError] = useState('');
+    [error, setError] = useState(''),
+    [linkSuccess, setLinkSuccess] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get('google_link') === 'linked') {
+      setLinkSuccess(true);
+      void client.invalidateQueries({ queryKey: ['me'] });
+      sp.delete('google_link');
+      const clean = sp.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${clean ? `?${clean}` : ''}`,
+      );
+      const t = setTimeout(() => setLinkSuccess(false), 6000);
+      return () => clearTimeout(t);
+    }
+  }, [client]);
 
   useEffect(() => {
     const value = localStorage.getItem('theme') === 'dark';
@@ -112,9 +134,10 @@ export function SiteShell({ children }: { children: ReactNode }) {
     return (
       <div className="portal-shell">
         <main id="main" tabIndex={-1}>
-          {mustChangePassword ? null : children}
+          {onboardingBlocked ? null : children}
         </main>
         {user.data && <FirstLoginPasswordModal user={user.data} />}
+        {user.data && <GoogleLinkModal user={user.data} />}
       </div>
     );
   }
@@ -248,11 +271,29 @@ export function SiteShell({ children }: { children: ReactNode }) {
             {error}
           </p>
         )}
+        {linkSuccess && (
+          <p
+            role="status"
+            style={{
+              margin: 0,
+              padding: '8px 16px',
+              textAlign: 'center',
+              fontSize: '0.88rem',
+              fontWeight: 600,
+              background: '#dcfce7',
+              color: '#166534',
+              borderBottom: '1px solid #bbf7d0',
+            }}
+          >
+            Đã liên kết tài khoản Google thành công!
+          </p>
+        )}
       </header>
       <main id="main" tabIndex={-1}>
-        {mustChangePassword ? null : children}
+        {onboardingBlocked ? null : children}
       </main>
       {user.data && <FirstLoginPasswordModal user={user.data} />}
+      {user.data && <GoogleLinkModal user={user.data} />}
     </div>
   );
 }

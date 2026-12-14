@@ -185,7 +185,7 @@ export default function OnlineClassPage() {
   const classes = useQuery({
     queryKey: ['student-online-classes'],
     queryFn: () => api<OnlineClassResponse>('/online-classes'),
-    enabled: !!user.data && !isStaff && !user.data.mustChangePassword,
+    enabled: !!user.data && !isStaff && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
     refetchInterval: 30000,
   });
 

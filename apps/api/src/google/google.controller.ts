@@ -16,6 +16,7 @@ import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AdminGuard } from '../admin/admin.guard.ts';
+import { AuthGuard } from '../auth/auth.guard.ts';
 import type { AuthRequest } from '../auth/auth.service.ts';
 import { GoogleService } from './google.service.ts';
 
@@ -41,6 +42,17 @@ export class GoogleController {
     return this.google.buildAuthUrl(req.user.id, res);
   }
 
+  @ApiCookieAuth('exam_session')
+  @UseGuards(AuthGuard)
+  @Get('auth/google/link-url')
+  userLinkUrl(
+    @Req() req: AuthRequest,
+    @Query('next') nextPath: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.google.buildUserLinkAuthUrl(req.user.id, nextPath, res);
+  }
+
   @Get('admin/google/callback')
   async callback(
     @Query('code') code: string | undefined,
@@ -48,15 +60,14 @@ export class GoogleController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const webOrigin = (process.env.WEB_ORIGIN || 'https://thi.tmkhiem.id.vn').split(',')[0]!.trim();
     if (!code || !state) {
-      return res.redirect(`${webOrigin}/admin?google=cancelled`);
+      return res.redirect(this.google.resolveCallbackErrorRedirect(state, 'cancelled'));
     }
     try {
       const { redirectTo } = await this.google.handleCallback(code, state, req, res);
       return res.redirect(redirectTo);
     } catch {
-      return res.redirect(`${webOrigin}/admin?google=error`);
+      return res.redirect(this.google.resolveCallbackErrorRedirect(state, 'error'));
     }
   }
 

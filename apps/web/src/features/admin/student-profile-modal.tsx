@@ -7,11 +7,13 @@ import {
   Calendar,
   CheckCircle2,
   GraduationCap,
+  Link2,
   Mail,
   Phone,
   Plus,
   School,
   Trash2,
+  Unlink,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -30,6 +32,9 @@ type StudentProfileDetail = {
   dateOfBirth: string | null;
   phone: string | null;
   email: string | null;
+  googleLinked?: boolean;
+  googleEmail?: string | null;
+  googleLinkedAt?: string | null;
   schoolName: string | null;
   note: string | null;
   examAccess: boolean;
@@ -194,6 +199,34 @@ export function StudentProfileModal({
     }
   }
 
+  async function handleUnlinkGoogle() {
+    if (!p || !canEdit) return;
+    if (
+      !window.confirm(
+        `Gỡ liên kết Google (${p.googleEmail ?? ''}) của "${p.fullName}"? Học sinh sẽ phải liên kết lại tài khoản Google ở lần đăng nhập tiếp theo.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/users/${userId}/google-link`, { method: 'DELETE' });
+      setNotice({
+        kind: 'success',
+        text: `Đã gỡ liên kết Google của "${p.fullName}".`,
+      });
+      refreshProfile();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gỡ liên kết Google thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleEnrollClass() {
     if (!p || !addClassId) return;
     setBusy(true);
@@ -300,6 +333,50 @@ export function StudentProfileModal({
           <div className="admin-notice admin-notice-error">{profileQuery.error.message}</div>
         ) : p ? (
           <div style={{ display: 'grid', gap: '20px' }}>
+            {/* Google account link status */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                padding: '12px 14px',
+                borderRadius: '10px',
+                border: '1px solid var(--border)',
+                background: 'var(--surface-muted)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <Link2 size={15} aria-hidden="true" />
+                <strong>Tài khoản Google:</strong>
+                {p.googleLinked ? (
+                  <>
+                    <span className="admin-tag admin-tag-success">
+                      Đã liên kết ({p.googleEmail})
+                    </span>
+                    {p.googleLinkedAt && (
+                      <span className="admin-sub">
+                        lúc {new Date(p.googleLinkedAt).toLocaleString('vi-VN')}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="admin-tag admin-tag-muted">Chưa liên kết</span>
+                )}
+              </div>
+              {p.googleLinked && canEdit && (
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  disabled={busy}
+                  onClick={() => void handleUnlinkGoogle()}
+                >
+                  <Unlink size={13} aria-hidden="true" /> Gỡ liên kết Google
+                </button>
+              )}
+            </div>
+
             <form onSubmit={(e) => void handleSaveProfile(e)} style={{ display: 'grid', gap: '12px' }}>
               <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <UserIcon size={16} aria-hidden="true" /> Thông tin cá nhân

@@ -33,7 +33,7 @@ export default function Student() {
           typeCode?: string;
         }[];
       }>('/student/attempts'),
-    enabled: !!user.data && !isStaff,
+    enabled: !!user.data && !isStaff && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
   });
   const onlineClasses = useQuery({
     queryKey: ['student-profile-classes'],
@@ -42,7 +42,7 @@ export default function Student() {
         permitted: boolean;
         items: Array<{ id: string; title: string; subjectName: string; teacherName: string }>;
       }>('/online-classes'),
-    enabled: !!user.data && !isStaff,
+    enabled: !!user.data && !isStaff && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
   });
   if (isStaff) return null;
   return (
@@ -114,6 +114,16 @@ export default function Student() {
             <div>
               <div className="portal-table-sub">Trường học</div>
               <strong>{user.data.schoolName || 'Chưa cập nhật'}</strong>
+            </div>
+            <div>
+              <div className="portal-table-sub">Tài khoản Google</div>
+              {user.data.googleLinked ? (
+                <span className="status-badge status-badge-done">
+                  Đã liên kết: {user.data.googleEmail}
+                </span>
+              ) : (
+                <span className="status-badge">Chưa liên kết</span>
+              )}
             </div>
             <div style={{ gridColumn: '1 / -1' }}>
               <div className="portal-table-sub" style={{ marginBottom: '6px' }}>

@@ -549,6 +549,9 @@ export class AdminService {
         dateOfBirth: true,
         phone: true,
         email: true,
+        googleAccountId: true,
+        googleEmail: true,
+        googleLinkedAt: true,
         schoolName: true,
         note: true,
         examAccess: true,
@@ -598,6 +601,9 @@ export class AdminService {
       dateOfBirth: u.dateOfBirth,
       phone: u.phone,
       email: u.email,
+      googleLinked: Boolean(u.googleAccountId),
+      googleEmail: u.googleEmail ?? null,
+      googleLinkedAt: u.googleLinkedAt?.toISOString() ?? null,
       schoolName: u.schoolName,
       note: isAdmin ? u.note : null,
       examAccess: u.examAccess,
@@ -2000,5 +2006,37 @@ export class AdminService {
 
       return { id: attemptId, grade: nextGrade };
     });
+  }
+
+  async unlinkUserGoogle(actorId: string, actorRoles: string[], targetUserId: string) {
+    const isAdmin = actorRoles.includes('ADMIN');
+    const target = await this.db.user.findUnique({
+      where: { id: targetUserId },
+      select: { id: true, username: true, roles: true, googleEmail: true },
+    });
+    if (!target) throw new NotFoundException('Không tìm thấy tài khoản.');
+    if (!isAdmin && (target.roles.includes('ADMIN') || target.roles.includes('TEACHER'))) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền gỡ liên kết Google của giáo viên/quản trị.');
+    }
+    await this.db.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: targetUserId },
+        data: {
+          googleAccountId: null,
+          googleEmail: null,
+          googleLinkedAt: null,
+          googleMeetUserId: null,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_USER_GOOGLE_UNLINKED',
+          resourceId: targetUserId,
+          metadata: { username: target.username, previousEmail: target.googleEmail },
+        },
+      });
+    });
+    return { unlinked: true };
   }
 }

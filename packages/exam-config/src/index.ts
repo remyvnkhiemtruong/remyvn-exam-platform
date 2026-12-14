@@ -322,6 +322,8 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   AUTO_SESSION_ENDED_AFTER_TEACHER_LEFT: 'Tự kết thúc buổi học khi giáo viên rời Meet',
   STUDENT_DISCUSSION_CREATED: 'Học sinh gửi câu hỏi trao đổi',
   ADMIN_DISCUSSION_REPLIED: 'Giáo viên trả lời thắc mắc',
+  USER_GOOGLE_LINKED: 'Liên kết tài khoản Google',
+  ADMIN_USER_GOOGLE_UNLINKED: 'Gỡ liên kết Google của tài khoản',
 };
 
 export {

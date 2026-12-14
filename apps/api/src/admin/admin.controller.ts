@@ -237,6 +237,11 @@ export class AdminController {
     return this.admin.getUserProfile(id, req.user.id, req.user.roles);
   }
 
+  @Delete('users/:id/google-link')
+  unlinkUserGoogle(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.admin.unlinkUserGoogle(req.user.id, req.user.roles, id);
+  }
+
   @Post('users')
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   createUser(@Req() req: AuthRequest, @Body() body: unknown) {

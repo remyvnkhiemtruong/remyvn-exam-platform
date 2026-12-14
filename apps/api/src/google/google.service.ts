@@ -61,15 +61,40 @@ function getGoogleConfig() {
   };
 }
 
-function signState(actorId: string, nonce: string, secret: string): string {
+type OAuthPurpose = 'ADMIN_INTEGRATION' | 'USER_LINK';
+
+function sanitizeNextPath(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/login')) {
+    return '/contests';
+  }
+  return trimmed.slice(0, 200);
+}
+
+function signState(
+  actorId: string,
+  nonce: string,
+  purpose: OAuthPurpose,
+  secret: string,
+  nextPath?: string,
+): string {
   const payload = Buffer.from(
-    JSON.stringify({ actorId, nonce, exp: Date.now() + OAUTH_STATE_TTL_MS }),
+    JSON.stringify({
+      actorId,
+      nonce,
+      purpose,
+      ...(nextPath ? { nextPath } : {}),
+      exp: Date.now() + OAUTH_STATE_TTL_MS,
+    }),
   ).toString('base64url');
   const sig = createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifyState(state: string, secret: string): { actorId: string; nonce: string } {
+function verifyState(
+  state: string,
+  secret: string,
+): { actorId: string; nonce: string; purpose: OAuthPurpose; nextPath: string } {
   const parts = state.split('.');
   if (parts.length !== 2) throw new UnauthorizedException('Tham số xác thực Google không hợp lệ.');
   const [payload, sig] = parts as [string, string];
@@ -95,11 +120,24 @@ function verifyState(state: string, secret: string): { actorId: string; nonce: s
   ) {
     throw new UnauthorizedException('Dữ liệu xác thực Google không hợp lệ.');
   }
-  const { actorId, nonce, exp } = parsed as { actorId: string; nonce: string; exp: number };
+  const { actorId, nonce, exp, purpose, nextPath } = parsed as {
+    actorId: string;
+    nonce: string;
+    exp: number;
+    purpose?: string;
+    nextPath?: string;
+  };
   if (!actorId || !nonce || exp < Date.now()) {
     throw new UnauthorizedException('Phiên kết nối Google đã hết hạn, vui lòng thử lại.');
   }
-  return { actorId, nonce };
+  const resolvedPurpose: OAuthPurpose =
+    purpose === 'USER_LINK' ? 'USER_LINK' : 'ADMIN_INTEGRATION';
+  return {
+    actorId,
+    nonce,
+    purpose: resolvedPurpose,
+    nextPath: sanitizeNextPath(nextPath),
+  };
 }
 
 function extractDriveFileId(input?: string): string | null {
@@ -152,7 +190,10 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
   private bootTimer: ReturnType<typeof setTimeout> | null = null;
   private autoRunning = false;
   private refreshInFlight: Promise<string> | null = null;
-  private pendingStates = new Map<string, { actorId: string; exp: number }>();
+  private pendingStates = new Map<
+    string,
+    { actorId: string; purpose: OAuthPurpose; nextPath: string; exp: number }
+  >();
   private meetEmailCache = new Map<string, { emails: string[]; exp: number }>();
   private logger = new Logger(GoogleService.name);
 
@@ -660,13 +701,28 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  buildAuthUrl(actorId: string, res: Response) {
+  private appendQueryParam(baseOrigin: string, path: string, key: string, value: string): string {
+    const cleanPath = sanitizeNextPath(path);
+    const sep = cleanPath.includes('?') ? '&' : '?';
+    return `${baseOrigin}${cleanPath}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+  }
+
+  resolveCallbackErrorRedirect(state: string | undefined, reason: 'cancelled' | 'error'): string {
     const cfg = getGoogleConfig();
-    if (!cfg.configured) {
-      throw new BadRequestException(
-        'Máy chủ chưa cấu hình GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET.',
-      );
+    if (state && cfg.stateSecret) {
+      try {
+        const verified = verifyState(state, cfg.stateSecret);
+        if (verified.purpose === 'USER_LINK') {
+          return this.appendQueryParam(cfg.webOrigin, verified.nextPath, 'google_link', reason);
+        }
+      } catch {
+        // Fall through to admin fallback if state cannot be verified
+      }
     }
+    return `${cfg.webOrigin}/admin?google=${reason}`;
+  }
+
+  private allocatePendingNonce(actorId: string, purpose: OAuthPurpose, nextPath: string, res: Response) {
     const now = Date.now();
     for (const [k, v] of this.pendingStates) {
       if (v.exp < now) this.pendingStates.delete(k);
@@ -675,9 +731,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       const oldest = this.pendingStates.keys().next().value;
       if (oldest) this.pendingStates.delete(oldest);
     }
-
     const nonce = randomBytes(24).toString('base64url');
-    this.pendingStates.set(nonce, { actorId, exp: now + OAUTH_STATE_TTL_MS });
+    this.pendingStates.set(nonce, { actorId, purpose, nextPath, exp: now + OAUTH_STATE_TTL_MS });
     res.cookie(OAUTH_STATE_COOKIE, nonce, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
@@ -685,8 +740,18 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       path: '/api/v1/admin/google/callback',
       maxAge: OAUTH_STATE_TTL_MS,
     });
+    return nonce;
+  }
 
-    const state = signState(actorId, nonce, cfg.stateSecret);
+  buildAuthUrl(actorId: string, res: Response) {
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) {
+      throw new BadRequestException(
+        'Máy chủ chưa cấu hình GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET.',
+      );
+    }
+    const nonce = this.allocatePendingNonce(actorId, 'ADMIN_INTEGRATION', '/admin', res);
+    const state = signState(actorId, nonce, 'ADMIN_INTEGRATION', cfg.stateSecret, '/admin');
     const params = new URLSearchParams({
       client_id: cfg.clientId,
       redirect_uri: cfg.redirectUri,
@@ -694,6 +759,31 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       scope: GOOGLE_SCOPES,
       access_type: 'offline',
       prompt: 'consent',
+      state,
+    });
+    return { url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` };
+  }
+
+  /**
+   * Builds a Google OAuth URL for individual student/user account linking (uses only basic
+   * non-sensitive `openid email profile` scopes and reuses the already-whitelisted callback URI).
+   */
+  buildUserLinkAuthUrl(actorId: string, nextPath: string | undefined, res: Response) {
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) {
+      throw new BadRequestException(
+        'Máy chủ chưa cấu hình kết nối Google OAuth. Vui lòng báo quản trị viên.',
+      );
+    }
+    const safeNext = sanitizeNextPath(nextPath);
+    const nonce = this.allocatePendingNonce(actorId, 'USER_LINK', safeNext, res);
+    const state = signState(actorId, nonce, 'USER_LINK', cfg.stateSecret, safeNext);
+    const params = new URLSearchParams({
+      client_id: cfg.clientId,
+      redirect_uri: cfg.redirectUri,
+      response_type: 'code',
+      scope: 'openid email profile',
+      prompt: 'select_account',
       state,
     });
     return { url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` };
@@ -716,7 +806,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       return { redirectTo: `${cfg.webOrigin}/admin?google=not_configured` };
     }
 
-    const { actorId, nonce } = verifyState(state, cfg.stateSecret);
+    const { actorId, nonce, purpose, nextPath } = verifyState(state, cfg.stateSecret);
     const cookieNonce =
       typeof req.cookies?.[OAUTH_STATE_COOKIE] === 'string'
         ? req.cookies[OAUTH_STATE_COOKIE]
@@ -727,15 +817,96 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     if (
       !stored ||
       stored.actorId !== actorId ||
+      stored.purpose !== purpose ||
       stored.exp < Date.now() ||
       !cookieNonce ||
       cookieNonce.length !== nonce.length ||
       !timingSafeEqual(Buffer.from(cookieNonce), Buffer.from(nonce))
     ) {
+      if (purpose === 'USER_LINK') {
+        return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
+      }
       throw new UnauthorizedException('Phiên xác thực Google không hợp lệ hoặc đã được sử dụng.');
     }
 
-    // Re-verify actor is still an active ADMIN
+    if (purpose === 'USER_LINK') {
+      const actor = await this.db.user.findUnique({
+        where: { id: actorId },
+        select: { id: true, active: true, email: true },
+      });
+      if (!actor?.active) {
+        return { redirectTo: `${cfg.webOrigin}/login` };
+      }
+
+      const tokenRes = await googleFetchJson<{
+        access_token?: string;
+        error?: string;
+      }>('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+          redirect_uri: cfg.redirectUri,
+          grant_type: 'authorization_code',
+        }),
+      });
+      if (!tokenRes.ok || !tokenRes.data.access_token) {
+        return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
+      }
+
+      const userInfoRes = await googleFetchJson<{
+        id?: string;
+        email?: string;
+        verified_email?: boolean;
+      }>('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
+      });
+      const googleId = userInfoRes.ok ? userInfoRes.data.id?.trim() : undefined;
+      const email = userInfoRes.ok ? userInfoRes.data.email?.trim().toLowerCase() : undefined;
+      if (!googleId || !email || userInfoRes.data.verified_email === false) {
+        return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
+      }
+
+      const conflict = await this.db.user.findFirst({
+        where: { googleAccountId: googleId, NOT: { id: actorId } },
+        select: { id: true },
+      });
+      if (conflict) {
+        return {
+          redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'already_used'),
+        };
+      }
+
+      const now = new Date();
+      await this.db.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: actorId },
+          data: {
+            googleAccountId: googleId,
+            googleEmail: email,
+            googleLinkedAt: now,
+            googleMeetUserId: `users/${googleId}`,
+            ...(actor.email?.trim() ? {} : { email }),
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId: actorId,
+            event: 'USER_GOOGLE_LINKED',
+            resourceId: actorId,
+            metadata: { googleEmail: email },
+          },
+        });
+      });
+
+      return {
+        redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'linked'),
+      };
+    }
+
+    // ADMIN_INTEGRATION flow: re-verify actor is still an active ADMIN
     const actor = await this.db.user.findUnique({
       where: { id: actorId },
       select: { active: true, roles: true },
@@ -908,19 +1079,28 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     });
     const members = await this.db.onlineClassMember.findMany({
       where: { classId },
-      include: { user: { select: { id: true, email: true, active: true } } },
+      include: { user: { select: { id: true, email: true, googleEmail: true, active: true } } },
     });
     const teachers = await this.db.onlineClassTeacher.findMany({
       where: { classId },
-      include: { user: { select: { id: true, email: true, active: true } } },
+      include: { user: { select: { id: true, email: true, googleEmail: true, active: true } } },
     });
+
+    const combineEmailFields = (email: string | null, googleEmail?: string | null) =>
+      [email, googleEmail].filter((v): v is string => Boolean(v?.trim())).join(', ') || null;
 
     const userMap = new Map<string, { email: string | null; active: boolean }>();
     for (const m of members) {
-      userMap.set(m.user.id, { email: m.user.email, active: m.user.active });
+      userMap.set(m.user.id, {
+        email: combineEmailFields(m.user.email, m.user.googleEmail),
+        active: m.user.active,
+      });
     }
     for (const t of teachers) {
-      userMap.set(t.user.id, { email: t.user.email, active: t.user.active });
+      userMap.set(t.user.id, {
+        email: combineEmailFields(t.user.email, t.user.googleEmail),
+        active: t.user.active,
+      });
     }
 
     if (cls) {
@@ -942,15 +1122,25 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
                 : []),
             ],
           },
-          select: { id: true, email: true, active: true },
+          select: { id: true, email: true, googleEmail: true, active: true },
         });
-        for (const u of extra) userMap.set(u.id, { email: u.email, active: u.active });
+        for (const u of extra) {
+          userMap.set(u.id, {
+            email: combineEmailFields(u.email, u.googleEmail),
+            active: u.active,
+          });
+        }
       } else if (cls.accessMode === 'OPEN_TO_ALLOWED') {
         const extra = await this.db.user.findMany({
           where: { active: true, examAccess: true, roles: { has: 'STUDENT' } },
-          select: { id: true, email: true, active: true },
+          select: { id: true, email: true, googleEmail: true, active: true },
         });
-        for (const u of extra) userMap.set(u.id, { email: u.email, active: u.active });
+        for (const u of extra) {
+          userMap.set(u.id, {
+            email: combineEmailFields(u.email, u.googleEmail),
+            active: u.active,
+          });
+        }
       }
     }
 
@@ -1391,17 +1581,40 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       where: { id: classId },
       select: { accessMode: true, allowedGrades: true, allowedClasses: true },
     });
+    const toCandidate = (u: {
+      id: string;
+      username: string;
+      fullName: string;
+      email: string | null;
+      googleEmail: string | null;
+      googleAccountId: string | null;
+      googleMeetUserId: string | null;
+    }): ClassStudentCandidate => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.fullName,
+      email: [u.email, u.googleEmail].filter((v): v is string => Boolean(v?.trim())).join(', ') || null,
+      googleMeetUserId:
+        u.googleMeetUserId || (u.googleAccountId ? `users/${u.googleAccountId}` : null),
+    });
+
+    const userSelect = {
+      id: true,
+      username: true,
+      fullName: true,
+      email: true,
+      googleEmail: true,
+      googleAccountId: true,
+      googleMeetUserId: true,
+    } as const;
+
     const [members, teachers] = await Promise.all([
       this.db.onlineClassMember.findMany({
         where: { classId },
         include: {
           user: {
             select: {
-              id: true,
-              username: true,
-              fullName: true,
-              email: true,
-              googleMeetUserId: true,
+              ...userSelect,
               active: true,
               roles: true,
             },
@@ -1413,11 +1626,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         include: {
           user: {
             select: {
-              id: true,
-              username: true,
-              fullName: true,
-              email: true,
-              googleMeetUserId: true,
+              ...userSelect,
               active: true,
             },
           },
@@ -1432,13 +1641,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         !m.user.roles.includes('ADMIN') &&
         !m.user.roles.includes('TEACHER')
       ) {
-        studentMap.set(m.user.id, {
-          id: m.user.id,
-          username: m.user.username,
-          fullName: m.user.fullName,
-          email: m.user.email,
-          googleMeetUserId: m.user.googleMeetUserId,
-        });
+        studentMap.set(m.user.id, toCandidate(m.user));
       }
     }
 
@@ -1462,15 +1665,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
                 : []),
             ],
           },
-          select: {
-            id: true,
-            username: true,
-            fullName: true,
-            email: true,
-            googleMeetUserId: true,
-          },
+          select: userSelect,
         });
-        for (const u of extra) studentMap.set(u.id, u);
+        for (const u of extra) studentMap.set(u.id, toCandidate(u));
       } else if (cls.accessMode === 'OPEN_TO_ALLOWED' && studentMap.size === 0) {
         const extra = await this.db.user.findMany({
           where: {
@@ -1479,27 +1676,15 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             roles: { has: 'STUDENT' },
             NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
           },
-          select: {
-            id: true,
-            username: true,
-            fullName: true,
-            email: true,
-            googleMeetUserId: true,
-          },
+          select: userSelect,
         });
-        for (const u of extra) studentMap.set(u.id, u);
+        for (const u of extra) studentMap.set(u.id, toCandidate(u));
       }
     }
 
     let teacherList: ClassStudentCandidate[] = teachers
       .filter((t) => t.user.active)
-      .map((t) => ({
-        id: t.user.id,
-        username: t.user.username,
-        fullName: t.user.fullName,
-        email: t.user.email,
-        googleMeetUserId: t.user.googleMeetUserId,
-      }));
+      .map((t) => toCandidate(t.user));
 
     if (teacherList.length === 0) {
       const staffFallback = await this.db.user.findMany({
@@ -1507,15 +1692,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           active: true,
           OR: [{ roles: { has: 'TEACHER' } }, { roles: { has: 'ADMIN' } }],
         },
-        select: {
-          id: true,
-          username: true,
-          fullName: true,
-          email: true,
-          googleMeetUserId: true,
-        },
+        select: userSelect,
       });
-      teacherList = staffFallback;
+      teacherList = staffFallback.map(toCandidate);
     }
 
     return { students: Array.from(studentMap.values()), teachers: teacherList };

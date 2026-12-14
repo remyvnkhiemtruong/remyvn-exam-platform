@@ -103,7 +103,11 @@ export default function DiscussionsPage() {
     if (initialThread) setSelectedId(initialThread);
   }, []);
 
-  const enabledStudent = Boolean(user.data) && !isStaff && !user.data?.mustChangePassword;
+  const enabledStudent =
+    Boolean(user.data) &&
+    !isStaff &&
+    !user.data?.mustChangePassword &&
+    !user.data?.mustLinkGoogle;
 
   const recipientsQuery = useQuery({
     queryKey: ['student-discussion-recipients'],

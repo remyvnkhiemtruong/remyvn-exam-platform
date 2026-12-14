@@ -134,6 +134,9 @@ export interface User {
   accessScope?: 'FULL' | 'CLASS_ONLY' | 'NONE';
   enrolledClassCount?: number;
   mustChangePassword?: boolean;
+  mustLinkGoogle?: boolean;
+  googleLinked?: boolean;
+  googleEmail?: string | null;
   grade?: number | null;
   className?: string | null;
   dateOfBirth?: string | null;

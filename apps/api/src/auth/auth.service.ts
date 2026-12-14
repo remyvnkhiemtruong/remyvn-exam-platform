@@ -20,6 +20,10 @@ const LOGIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TRACKED_ACCOUNTS = 10_000;
 
+function isGoogleOAuthConfigured(): boolean {
+  return Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
+}
+
 export function publicUser(u: {
   id: string;
   username: string;
@@ -29,6 +33,10 @@ export function publicUser(u: {
   accessScope?: 'FULL' | 'CLASS_ONLY' | 'NONE';
   enrolledClassCount?: number;
   mustChangePassword?: boolean;
+  mustLinkGoogle?: boolean;
+  googleLinked?: boolean;
+  googleEmail?: string | null;
+  googleAccountId?: string | null;
   grade?: number | null;
   className?: string | null;
   dateOfBirth?: string | null;
@@ -36,6 +44,10 @@ export function publicUser(u: {
   email?: string | null;
   schoolName?: string | null;
 }): User {
+  const isStaff = u.roles.includes('ADMIN') || u.roles.includes('TEACHER');
+  const linked = u.googleLinked ?? Boolean(u.googleAccountId);
+  const mustLink =
+    u.mustLinkGoogle ?? (!isStaff && !linked && isGoogleOAuthConfigured());
   return {
     id: u.id,
     username: u.username,
@@ -45,6 +57,9 @@ export function publicUser(u: {
     ...(u.accessScope !== undefined ? { accessScope: u.accessScope } : {}),
     ...(u.enrolledClassCount !== undefined ? { enrolledClassCount: u.enrolledClassCount } : {}),
     mustChangePassword: u.mustChangePassword ?? false,
+    mustLinkGoogle: mustLink,
+    googleLinked: linked,
+    googleEmail: u.googleEmail ?? null,
     grade: u.grade ?? null,
     className: u.className ?? null,
     dateOfBirth: u.dateOfBirth ?? null,
@@ -77,6 +92,8 @@ export class AuthService {
     roles: string[];
     examAccess: boolean;
     mustChangePassword: boolean;
+    googleAccountId?: string | null;
+    googleEmail?: string | null;
     grade: number | null;
     className: string | null;
     dateOfBirth: string | null;
@@ -271,6 +288,17 @@ export class AuthService {
     if (session.user.mustChangePassword && !allowedWhileMustChange.has(normalizedPath)) {
       throw new ForbiddenException(
         'Bạn bắt buộc phải đổi mật khẩu lần đầu trước khi sử dụng hệ thống.',
+      );
+    }
+    const allowedWhileMustLinkGoogle = new Set([
+      '/api/v1/auth/me',
+      '/api/v1/auth/logout',
+      '/api/v1/auth/refresh',
+      '/api/v1/auth/google/link-url',
+    ]);
+    if (req.user.mustLinkGoogle && !allowedWhileMustLinkGoogle.has(normalizedPath)) {
+      throw new ForbiddenException(
+        'Bạn bắt buộc phải liên kết tài khoản Google trước khi sử dụng hệ thống.',
       );
     }
     return true;

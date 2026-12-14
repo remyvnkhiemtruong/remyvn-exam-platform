@@ -79,7 +79,7 @@ export default function ContestsPage() {
   const contests = useQuery({
     queryKey: ['public-contests'],
     queryFn: () => api<{ items: PublicContest[] }>('/contests'),
-    enabled: !!user.data && !isStaff && !user.data.mustChangePassword,
+    enabled: !!user.data && !isStaff && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
     refetchInterval: 30000,
   });
 

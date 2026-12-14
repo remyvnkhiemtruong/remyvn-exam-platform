@@ -8,6 +8,7 @@ import { api } from '@/lib/api';
 import { useUser } from '@/components/providers';
 import { Failure } from '@/components/common';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
+import { GoogleLinkModal } from '@/components/google-link-modal';
 import type { Result } from '@/lib/types';
 import '@/design-system/tokens.css';
 import '@/design-system/portal.css';
@@ -30,11 +31,11 @@ export function Results({ attemptId }: { attemptId: string }) {
   const result = useQuery({
     queryKey: ['result', attemptId],
     queryFn: () => api<Result>(`/attempts/${attemptId}/result`),
-    enabled: !!user.data && !user.data.mustChangePassword,
+    enabled: !!user.data && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
     retry: false,
   });
 
-  if (user.data?.mustChangePassword) {
+  if (user.data?.mustChangePassword || user.data?.mustLinkGoogle) {
     return (
       <div
         className="portal-shell"
@@ -45,6 +46,7 @@ export function Results({ attemptId }: { attemptId: string }) {
         }}
       >
         <FirstLoginPasswordModal user={user.data} />
+        <GoogleLinkModal user={user.data} />
       </div>
     );
   }
