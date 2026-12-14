@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -290,12 +290,7 @@ export function AdminDashboard() {
   const user = useUser();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<AdminTab>('overview');
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const sp = new URLSearchParams(window.location.search);
-    if (sp.has('google')) setTab('online-classes');
-    else if (sp.get('tab') === 'discussions') setTab('discussions');
-  }, []);
+  const initializedTabRef = useRef(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   useEffect(() => {
@@ -311,6 +306,21 @@ export function AdminDashboard() {
 
   const isSuperAdmin = Boolean(user.data?.roles?.includes('ADMIN'));
   const isAdmin = isSuperAdmin || Boolean(user.data?.roles?.includes('TEACHER'));
+
+  // Teachers land directly on their assigned classes & sessions first; Admins land on Overview
+  useEffect(() => {
+    if (!user.data || initializedTabRef.current) return;
+    initializedTabRef.current = true;
+    const sp =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    if (sp?.has('google')) {
+      setTab('online-classes');
+    } else if (sp?.get('tab') === 'discussions') {
+      setTab('discussions');
+    } else if (!user.data.roles.includes('ADMIN') && user.data.roles.includes('TEACHER')) {
+      setTab('online-classes');
+    }
+  }, [user.data]);
 
   useEffect(() => {
     if (!user.isPending && !user.isError && user.data && !isAdmin) {
@@ -1112,8 +1122,10 @@ export function AdminDashboard() {
       subtitle: 'Xuất bản, đặt mã truy cập và phân quyền đề thi',
     },
     'online-classes': {
-      title: 'Lớp học trực tuyến',
-      subtitle: 'Quản lý lớp học, lịch học, học sinh và video xem lại',
+      title: isSuperAdmin ? 'Lớp học trực tuyến' : 'Lớp học của tôi',
+      subtitle: isSuperAdmin
+        ? 'Quản lý lớp học, lịch học, học sinh và video xem lại'
+        : 'Danh sách lớp bạn phụ trách và lịch các buổi học',
     },
     discussions: {
       title: 'Trao đổi với giáo viên',
@@ -1144,44 +1156,67 @@ export function AdminDashboard() {
   const NAV_GROUPS: Array<{
     label: string;
     items: Array<{ id: AdminTab; label: string; icon: typeof BarChart3 }>;
-  }> = [
-    {
-      label: 'TỔNG QUAN',
-      items: [{ id: 'overview', label: 'Tổng quan', icon: BarChart3 }],
-    },
-    {
-      label: 'GIẢNG DẠY & THI CỬ',
-      items: [
-        { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
-        { id: 'online-classes', label: 'Lớp học trực tuyến', icon: GraduationCap },
-        { id: 'discussions', label: 'Trao đổi với giáo viên', icon: MessageSquare },
-      ],
-    },
-    {
-      label: 'KHO ĐỀ & NGÂN HÀNG',
-      items: [
-        { id: 'exams', label: 'Quản lý đề thi', icon: FileText },
-        { id: 'import', label: 'Nhập đề thi', icon: FileUp },
-        { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
-        { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
-      ],
-    },
-    {
-      label: 'HỆ THỐNG & PHÂN QUYỀN',
-      items: [
-        { id: 'users', label: 'Tài khoản & Phân quyền', icon: Users },
-        ...(isSuperAdmin
-          ? [
-              {
-                id: 'exam-settings' as const,
-                label: 'Hiển thị loại kỳ thi',
-                icon: SlidersHorizontal,
-              },
-            ]
-          : []),
-      ],
-    },
-  ];
+  }> = isSuperAdmin
+    ? [
+        {
+          label: 'TỔNG QUAN',
+          items: [{ id: 'overview', label: 'Tổng quan', icon: BarChart3 }],
+        },
+        {
+          label: 'GIẢNG DẠY & THI CỬ',
+          items: [
+            { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
+            { id: 'online-classes', label: 'Lớp học trực tuyến', icon: GraduationCap },
+            { id: 'discussions', label: 'Trao đổi với giáo viên', icon: MessageSquare },
+          ],
+        },
+        {
+          label: 'KHO ĐỀ & NGÂN HÀNG',
+          items: [
+            { id: 'exams', label: 'Quản lý đề thi', icon: FileText },
+            { id: 'import', label: 'Nhập đề thi', icon: FileUp },
+            { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
+            { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
+          ],
+        },
+        {
+          label: 'HỆ THỐNG & PHÂN QUYỀN',
+          items: [
+            { id: 'users', label: 'Tài khoản & Phân quyền', icon: Users },
+            {
+              id: 'exam-settings' as const,
+              label: 'Hiển thị loại kỳ thi',
+              icon: SlidersHorizontal,
+            },
+          ],
+        },
+      ]
+    : [
+        {
+          label: 'GIẢNG DẠY & THI CỬ',
+          items: [
+            { id: 'online-classes', label: 'Lớp học của tôi', icon: GraduationCap },
+            { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
+            { id: 'discussions', label: 'Trao đổi với giáo viên', icon: MessageSquare },
+          ],
+        },
+        {
+          label: 'KHO ĐỀ & NGÂN HÀNG',
+          items: [
+            { id: 'exams', label: 'Quản lý đề thi', icon: FileText },
+            { id: 'import', label: 'Nhập đề thi', icon: FileUp },
+            { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
+            { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
+          ],
+        },
+        {
+          label: 'QUẢN LÝ & TỔNG QUAN',
+          items: [
+            { id: 'users', label: 'Học sinh & Phân quyền', icon: Users },
+            { id: 'overview', label: 'Tổng quan', icon: BarChart3 },
+          ],
+        },
+      ];
 
   return (
     <div className="admin-layout">

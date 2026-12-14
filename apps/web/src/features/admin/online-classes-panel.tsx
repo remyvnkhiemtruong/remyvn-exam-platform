@@ -202,6 +202,7 @@ export function OnlineClassesPanel() {
   const [allowedClasses, setAllowedClasses] = useState('');
 
   // Add / Edit Session form state
+  const [sessionFormOpen, setSessionFormOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState('');
   const [sessionStartsAt, setSessionStartsAt] = useState('');
@@ -386,6 +387,7 @@ export function OnlineClassesPanel() {
   }
 
   function resetSessionForm() {
+    setSessionFormOpen(false);
     setEditingSessionId(null);
     setSessionTitle('');
     setSessionStartsAt('');
@@ -409,6 +411,7 @@ export function OnlineClassesPanel() {
   }
 
   function startEditSession(s: AdminClassSession) {
+    setSessionFormOpen(true);
     setEditingSessionId(s.id);
     setSessionTitle(s.title);
     setSessionStartsAt(toLocalInput(new Date(s.startsAt)));
@@ -948,26 +951,29 @@ export function OnlineClassesPanel() {
         </div>
       )}
 
-      <div className="admin-stats-grid">
-        <div className="admin-stat-card">
-          <span>Tổng lớp học</span>
-          <strong>{allItems.length}</strong>
+      {isSuperAdmin && (
+        <div className="admin-stats-grid">
+          <div className="admin-stat-card">
+            <span>Tổng lớp học</span>
+            <strong>{allItems.length}</strong>
+          </div>
+          <div className="admin-stat-card">
+            <span>Học sinh ghi danh</span>
+            <strong>{totalMembers}</strong>
+          </div>
+          <div className="admin-stat-card">
+            <span>Lịch học đã tạo</span>
+            <strong>{totalSessions}</strong>
+          </div>
+          <div className="admin-stat-card">
+            <span>Kỳ thi đã gán</span>
+            <strong>{totalAssignedContests}</strong>
+          </div>
         </div>
-        <div className="admin-stat-card">
-          <span>Học sinh ghi danh</span>
-          <strong>{totalMembers}</strong>
-        </div>
-        <div className="admin-stat-card">
-          <span>Lịch học đã tạo</span>
-          <strong>{totalSessions}</strong>
-        </div>
-        <div className="admin-stat-card">
-          <span>Kỳ thi đã gán</span>
-          <strong>{totalAssignedContests}</strong>
-        </div>
-      </div>
+      )}
 
-      {/* Tích hợp Google Meet & Google Drive (Zero-RAM) */}
+      {/* Tích hợp Google Meet & Google Drive (chỉ hiện khung cấu hình cho Quản trị viên) */}
+      {isSuperAdmin && (
       <section className="admin-card">
         <div
           style={{
@@ -1063,6 +1069,7 @@ export function OnlineClassesPanel() {
           )}
         </div>
       </section>
+      )}
 
       {/* Collapsible Create / Edit Class Form */}
       {formOpen && (
@@ -1304,7 +1311,9 @@ export function OnlineClassesPanel() {
             gap: '12px',
           }}
         >
-          <h2>Danh sách lớp học ({filteredItems.length})</h2>
+          <h2>
+            {isSuperAdmin ? 'Danh sách lớp học' : 'Lớp học của tôi'} ({filteredItems.length})
+          </h2>
           <div className="admin-actions-inline">
             <input
               className="admin-input"
@@ -1518,115 +1527,158 @@ export function OnlineClassesPanel() {
             </div>
           </div>
 
-          {/* TAB 1: LỊCH HỌC */}
+          {/* TAB 1: LỊCH HỌC (hiện danh sách buổi học trước, khung thêm buổi mở khi cần) */}
           {detailTab === 'sessions' && (
             <div>
-              <form
-                className="admin-form-grid"
-                style={{ marginBottom: '20px' }}
-                onSubmit={(e) => void handleSaveSession(e, selectedClass)}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  marginBottom: '14px',
+                }}
               >
-                <label>
-                  {editingSessionId ? 'Sửa tên buổi học *' : 'Tên buổi học *'}
-                  <input
-                    className="admin-input"
-                    required
-                    value={sessionTitle}
-                    onChange={(e) => setSessionTitle(e.target.value)}
-                    placeholder="VD: Buổi 1 — Đọc hiểu văn bản thông tin"
-                  />
-                </label>
-                <label>
-                  Liên kết phòng học (để trống dùng liên kết mặc định)
-                  <input
-                    className="admin-input"
-                    type="url"
-                    value={sessionMeetUrl}
-                    onChange={(e) => setSessionMeetUrl(e.target.value)}
-                    placeholder={selectedClass.meetUrl}
-                  />
-                </label>
-                <div className="admin-form-full">
-                  <div className="admin-actions-inline">
-                    <span style={{ fontWeight: 600, fontSize: '0.82rem' }}>
-                      <Clock3 size={13} aria-hidden="true" /> Chọn nhanh giờ học:
-                    </span>
-                    <button
-                      type="button"
-                      className="button button-secondary button-small"
-                      onClick={() => applySessionPreset('TONIGHT')}
-                    >
-                      Tối nay 19:30 – 21:00
-                    </button>
-                    <button
-                      type="button"
-                      className="button button-secondary button-small"
-                      onClick={() => applySessionPreset('TOMORROW')}
-                    >
-                      Ngày mai 19:30 – 21:00
-                    </button>
-                  </div>
-                </div>
-                <label>
-                  Giờ bắt đầu *
-                  <input
-                    className="admin-input"
-                    type="datetime-local"
-                    required
-                    value={sessionStartsAt}
-                    onChange={(e) => setSessionStartsAt(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Giờ kết thúc *
-                  <input
-                    className="admin-input"
-                    type="datetime-local"
-                    required
-                    value={sessionEndsAt}
-                    onChange={(e) => setSessionEndsAt(e.target.value)}
-                  />
-                </label>
-                <label className="admin-form-full">
-                  Nội dung / Tài liệu buổi học
-                  <input
-                    className="admin-input"
-                    value={sessionDesc}
-                    onChange={(e) => setSessionDesc(e.target.value)}
-                    placeholder="Ghi chú nội dung buổi học..."
-                  />
-                </label>
-                {!editingSessionId && googleQuery.data?.connected && (
-                  <label className="admin-form-full admin-check">
+                <strong style={{ fontSize: '0.96rem' }}>
+                  Danh sách buổi học ({selectedClass.sessions.length})
+                </strong>
+                <button
+                  type="button"
+                  className={`button button-small ${sessionFormOpen ? 'button-secondary' : 'button-primary'}`}
+                  onClick={() => {
+                    if (sessionFormOpen) {
+                      resetSessionForm();
+                    } else {
+                      setEditingSessionId(null);
+                      setSessionFormOpen(true);
+                    }
+                  }}
+                >
+                  {sessionFormOpen ? (
+                    <>
+                      <X size={14} aria-hidden="true" /> Đóng khung thêm buổi học
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={14} aria-hidden="true" /> Thêm buổi học mới
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {sessionFormOpen && (
+                <form
+                  className="admin-form-grid"
+                  style={{
+                    marginBottom: '20px',
+                    padding: '16px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border)',
+                    background: 'var(--surface-muted)',
+                  }}
+                  onSubmit={(e) => void handleSaveSession(e, selectedClass)}
+                >
+                  <label>
+                    {editingSessionId ? 'Sửa tên buổi học *' : 'Tên buổi học *'}
                     <input
-                      type="checkbox"
-                      checked={autoCreateGoogleMeet}
-                      onChange={(e) => setAutoCreateGoogleMeet(e.target.checked)}
+                      className="admin-input"
+                      required
+                      value={sessionTitle}
+                      onChange={(e) => setSessionTitle(e.target.value)}
+                      placeholder="VD: Buổi 1 — Đọc hiểu văn bản thông tin"
                     />
-                    Tự động tạo phòng Google Meet mới và gửi lời mời đến toàn bộ email học sinh
-                    trong lớp (khi để trống ô liên kết phòng học)
                   </label>
-                )}
-                <div className="admin-form-full admin-actions-inline">
-                  <button
-                    type="submit"
-                    className="button button-primary button-small"
-                    disabled={busy}
-                  >
-                    <Video size={14} aria-hidden="true" />{' '}
-                    {editingSessionId ? 'Lưu buổi học' : 'Thêm buổi học vào lịch'}
-                  </button>
-                  {editingSessionId && (
+                  <label>
+                    Liên kết phòng học (để trống dùng liên kết mặc định)
+                    <input
+                      className="admin-input"
+                      type="url"
+                      value={sessionMeetUrl}
+                      onChange={(e) => setSessionMeetUrl(e.target.value)}
+                      placeholder={selectedClass.meetUrl}
+                    />
+                  </label>
+                  <div className="admin-form-full">
+                    <div className="admin-actions-inline">
+                      <span style={{ fontWeight: 600, fontSize: '0.82rem' }}>
+                        <Clock3 size={13} aria-hidden="true" /> Chọn nhanh giờ học:
+                      </span>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        onClick={() => applySessionPreset('TONIGHT')}
+                      >
+                        Tối nay 19:30 – 21:00
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        onClick={() => applySessionPreset('TOMORROW')}
+                      >
+                        Ngày mai 19:30 – 21:00
+                      </button>
+                    </div>
+                  </div>
+                  <label>
+                    Giờ bắt đầu *
+                    <input
+                      className="admin-input"
+                      type="datetime-local"
+                      required
+                      value={sessionStartsAt}
+                      onChange={(e) => setSessionStartsAt(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Giờ kết thúc *
+                    <input
+                      className="admin-input"
+                      type="datetime-local"
+                      required
+                      value={sessionEndsAt}
+                      onChange={(e) => setSessionEndsAt(e.target.value)}
+                    />
+                  </label>
+                  <label className="admin-form-full">
+                    Nội dung / Tài liệu buổi học
+                    <input
+                      className="admin-input"
+                      value={sessionDesc}
+                      onChange={(e) => setSessionDesc(e.target.value)}
+                      placeholder="Ghi chú nội dung buổi học..."
+                    />
+                  </label>
+                  {!editingSessionId && googleQuery.data?.connected && (
+                    <label className="admin-form-full admin-check">
+                      <input
+                        type="checkbox"
+                        checked={autoCreateGoogleMeet}
+                        onChange={(e) => setAutoCreateGoogleMeet(e.target.checked)}
+                      />
+                      Tự động tạo phòng Google Meet mới và gửi lời mời đến toàn bộ email học sinh
+                      trong lớp (khi để trống ô liên kết phòng học)
+                    </label>
+                  )}
+                  <div className="admin-form-full admin-actions-inline">
+                    <button
+                      type="submit"
+                      className="button button-primary button-small"
+                      disabled={busy}
+                    >
+                      <Video size={14} aria-hidden="true" />{' '}
+                      {editingSessionId ? 'Lưu buổi học' : 'Thêm buổi học vào lịch'}
+                    </button>
                     <button
                       type="button"
                       className="button button-secondary button-small"
                       onClick={resetSessionForm}
                     >
-                      <X size={14} aria-hidden="true" /> Hủy sửa
+                      <X size={14} aria-hidden="true" /> Hủy
                     </button>
-                  )}
-                </div>
-              </form>
+                  </div>
+                </form>
+              )}
 
               <div className="admin-table-wrap">
                 <table className="admin-table">
