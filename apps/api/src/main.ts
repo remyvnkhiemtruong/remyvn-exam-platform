@@ -1,5 +1,4 @@
 import 'reflect-metadata';
-import express from 'express';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -8,6 +7,16 @@ import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.ts';
 import { ApiErrorFilter } from './common/errors.ts';
 import type { Request, Response, NextFunction } from 'express';
+
+function routeMaxJsonBytes(reqPath: string): number {
+  const path = reqPath.replace(/\/+$/, '');
+  if (path === '/api/v1/admin/uploads/image') return 8 * 1024 * 1024;
+  if (path === '/api/v1/admin/exams/import' || path === '/api/v1/admin/questions/bulk-import') {
+    return 4 * 1024 * 1024;
+  }
+  return 512 * 1024;
+}
+
 export async function createApp() {
   const allowedOrigins = (process.env.WEB_ORIGIN ?? 'http://localhost:3000')
     .split(',')
@@ -35,7 +44,7 @@ export async function createApp() {
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
   });
-  // Enforce Origin check BEFORE parsing potentially large JSON request bodies
+  // Enforce Origin check and Content-Length cap BEFORE parsing potentially large JSON bodies
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
     if (
@@ -43,19 +52,25 @@ export async function createApp() {
       (!req.headers.origin || !allowedOrigins.includes(req.headers.origin))
     )
       return res.status(403).json({ error: { message: 'Nguồn yêu cầu không được cho phép.' } });
+    const contentLength = Number(req.headers['content-length'] ?? 0);
+    if (Number.isFinite(contentLength) && contentLength > routeMaxJsonBytes(req.path)) {
+      return res.status(413).json({
+        error: { status: 413, message: 'Dữ liệu tải lên vượt quá dung lượng cho phép.' },
+        serverTime: new Date().toISOString(),
+      });
+    }
     next();
   });
-  // Route-scoped JSON limits protect low-RAM containers from pre-auth large payload DoS
-  const uploadJsonParser = express.json({ limit: '8mb' });
-  const importJsonParser = express.json({ limit: '4mb' });
-  const defaultJsonParser = express.json({ limit: '512kb' });
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const path = req.path.replace(/\/+$/, '');
-    if (path === '/api/v1/admin/uploads/image') return uploadJsonParser(req, res, next);
-    if (path === '/api/v1/admin/exams/import' || path === '/api/v1/admin/questions/bulk') {
-      return importJsonParser(req, res, next);
-    }
-    return defaultJsonParser(req, res, next);
+  // Route-scoped JSON body limit (also guards chunked requests without Content-Length)
+  app.useBodyParser('json', {
+    limit: '8mb',
+    verify: (req: Request, _res: Response, buf: Buffer) => {
+      if (buf.length > routeMaxJsonBytes(req.path)) {
+        const err = new Error('Payload too large') as Error & { status?: number };
+        err.status = 413;
+        throw err;
+      }
+    },
   });
   app.useGlobalFilters(new ApiErrorFilter());
   app.enableShutdownHooks();
