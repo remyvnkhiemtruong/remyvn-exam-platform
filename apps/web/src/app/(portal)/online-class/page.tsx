@@ -6,7 +6,6 @@ import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
   Calendar,
-  Clock3,
   ExternalLink,
   Lock,
   PlayCircle,
@@ -17,6 +16,7 @@ import {
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
+import { formatDateTimeShort, formatSessionRange, formatTimeOnly } from '@/lib/format';
 
 type StudentSession = {
   id: string;
@@ -134,16 +134,15 @@ function parseEmbedVideo(url: string): {
   return { embedUrl: url, openUrl: url, provider: 'external' };
 }
 
-function formatSessionEnd(startsAt: string, endsAt: string): string {
-  const s = new Date(startsAt);
-  const e = new Date(endsAt);
-  const sameDay =
-    s.getFullYear() === e.getFullYear() &&
-    s.getMonth() === e.getMonth() &&
-    s.getDate() === e.getDate();
-  return sameDay
-    ? e.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-    : e.toLocaleString('vi-VN');
+function formatAttendanceNote(item: StudentSession): string | null {
+  if (!item.myAttendance) return null;
+  const a = item.myAttendance;
+  if (a.status === 'PRESENT') return `Có mặt (${a.durationMinutes} phút)`;
+  if (a.status === 'PARTIAL') {
+    return `Chưa đủ ${item.minAttendanceMinutes ?? 30} phút (${a.durationMinutes} phút)`;
+  }
+  if (a.status === 'EXCUSED') return 'Nghỉ có phép';
+  return 'Vắng mặt';
 }
 
 export default function OnlineClassPage() {
@@ -213,7 +212,7 @@ export default function OnlineClassPage() {
 
   return (
     <div className="container section">
-      <PageHeading eyebrow="HỌC TẬP" title="Lớp học trực tuyến" />
+      <PageHeading title="Lớp học" />
 
       {user.isPending ? (
         <div className="skeleton-list" role="status" aria-label="Đang kiểm tra tài khoản">
@@ -264,115 +263,59 @@ export default function OnlineClassPage() {
           description="Lớp học sẽ hiển thị tại đây khi giáo viên thêm bạn vào lớp."
         />
       ) : (
-        <div style={{ display: 'grid', gap: '28px' }}>
-          {/* Danh sách lớp học (dạng bảng ngang chuẩn) */}
-          <section>
-            <h2 style={{ marginBottom: '12px', fontSize: '1.15rem' }}>
-              Danh sách lớp của bạn ({items.length})
-            </h2>
-            <div className="portal-table-wrap">
-              <table className="portal-table">
-                <thead>
-                  <tr>
-                    <th>Lớp học</th>
-                    <th>Môn & Giáo viên</th>
-                    <th>Nội dung</th>
-                    <th style={{ textAlign: 'right' }}>Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((cls) => {
-                    const isSelected = selectedClass?.id === cls.id;
-                    return (
-                      <tr
-                        key={cls.id}
-                        style={
-                          isSelected ? { background: 'var(--soft-blue)' } : undefined
-                        }
-                      >
-                        <td>
-                          <strong>{cls.title}</strong>
-                        </td>
-                        <td>
-                          <div>{cls.subjectName}</div>
-                          <div className="portal-table-sub">{cls.teacherName}</div>
-                        </td>
-                        <td>
-                          <div className="portal-table-badges">
-                            <span className="status-badge">
-                              <Calendar size={12} aria-hidden="true" />{' '}
-                              {cls.sessions.length || 1} buổi học
-                            </span>
-                            <span className="status-badge">
-                              <Trophy size={12} aria-hidden="true" /> {cls.contests.length} kỳ thi
-                            </span>
-                          </div>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className={`button button-small ${isSelected ? 'button-primary' : 'button-secondary'}`}
-                            onClick={() => setSelectedId(cls.id)}
-                          >
-                            {isSelected ? 'Đang xem' : 'Mở lớp'}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+        <div style={{ display: 'grid', gap: '20px' }}>
+          {items.length > 1 && (
+            <div className="portal-tabs" role="tablist" aria-label="Chọn lớp học">
+              {items.map((cls) => {
+                const isSelected = selectedClass?.id === cls.id;
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    className="portal-tab"
+                    onClick={() => setSelectedId(cls.id)}
+                  >
+                    {cls.title}
+                  </button>
+                );
+              })}
             </div>
-          </section>
+          )}
 
-          {/* Chi tiết lớp học đang chọn */}
           {selectedClass && (
             <section>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '12px',
-                  marginBottom: '14px',
-                }}
-              >
-                <div>
-                  <span className="eyebrow">
-                    {selectedClass.subjectName} · {selectedClass.teacherName}
-                  </span>
-                  <h2 style={{ margin: '4px 0 0', fontSize: '1.25rem' }}>{selectedClass.title}</h2>
+              <div style={{ marginBottom: '12px' }}>
+                <h2 style={{ margin: 0, fontSize: '1.15rem' }}>{selectedClass.title}</h2>
+                <div className="portal-table-sub">
+                  {selectedClass.subjectName} · {selectedClass.teacherName}
                 </div>
-                <div
-                  role="tablist"
-                  aria-label="Nội dung lớp học"
-                  style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}
+              </div>
+
+              <div className="portal-tabs" role="tablist" aria-label="Nội dung lớp học">
+                <button
+                  type="button"
+                  role="tab"
+                  id="tab-class-schedule"
+                  aria-controls="panel-class-schedule"
+                  aria-selected={activeTab === 'schedule'}
+                  className="portal-tab"
+                  onClick={() => setActiveTab('schedule')}
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    id="tab-class-schedule"
-                    aria-controls="panel-class-schedule"
-                    aria-selected={activeTab === 'schedule'}
-                    className={`button button-small ${activeTab === 'schedule' ? 'button-primary' : 'button-secondary'}`}
-                    onClick={() => setActiveTab('schedule')}
-                  >
-                    <Calendar size={14} aria-hidden="true" /> Lịch học ({scheduleItems.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    id="tab-class-contests"
-                    aria-controls="panel-class-contests"
-                    aria-selected={activeTab === 'contests'}
-                    className={`button button-small ${activeTab === 'contests' ? 'button-primary' : 'button-secondary'}`}
-                    onClick={() => setActiveTab('contests')}
-                  >
-                    <Trophy size={14} aria-hidden="true" /> Kỳ thi của lớp (
-                    {selectedClass.contests.length})
-                  </button>
-                </div>
+                  Lịch học ({scheduleItems.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="tab-class-contests"
+                  aria-controls="panel-class-contests"
+                  aria-selected={activeTab === 'contests'}
+                  className="portal-tab"
+                  onClick={() => setActiveTab('contests')}
+                >
+                  Kỳ thi của lớp ({selectedClass.contests.length})
+                </button>
               </div>
 
               {activeTab === 'schedule' ? (
@@ -387,30 +330,29 @@ export default function OnlineClassPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {scheduleItems.map((item) => (
-                        <tr key={item.id}>
-                          <td>
-                            <strong>{item.title}</strong>
-                            {item.description && (
-                              <div className="portal-table-sub">{item.description}</div>
-                            )}
-                          </td>
-                          <td>
-                            <div>
-                              <Clock3 size={13} aria-hidden="true" />{' '}
-                              {new Date(item.startsAt).toLocaleString('vi-VN')}
-                            </div>
-                            <div className="portal-table-sub">
-                              đến {formatSessionEnd(item.startsAt, item.endsAt)}
-                              {item.status === 'ENDED' &&
-                                item.actualEndedAt &&
-                                Date.parse(item.actualEndedAt) > Date.parse(item.endsAt) + 2 * 60_000 && (
-                                  <> · kết thúc {formatSessionEnd(item.startsAt, item.actualEndedAt)}</>
-                                )}
-                            </div>
-                          </td>
-                          <td>
-                            <div className="portal-table-badges">
+                      {scheduleItems.map((item) => {
+                        const attNote = formatAttendanceNote(item);
+                        const overtimeExtended =
+                          item.status === 'ENDED' &&
+                          item.actualEndedAt &&
+                          Date.parse(item.actualEndedAt) > Date.parse(item.endsAt) + 2 * 60_000;
+                        return (
+                          <tr key={item.id}>
+                            <td>
+                              <strong>{item.title}</strong>
+                              {item.description && (
+                                <div className="portal-table-sub">{item.description}</div>
+                              )}
+                            </td>
+                            <td>
+                              <div>{formatSessionRange(item.startsAt, item.endsAt)}</div>
+                              {overtimeExtended && item.actualEndedAt && (
+                                <div className="portal-table-sub">
+                                  Kết thúc thực tế {formatTimeOnly(item.actualEndedAt)}
+                                </div>
+                              )}
+                            </td>
+                            <td>
                               <span
                                 className={`status-badge ${
                                   item.status === 'LIVE'
@@ -422,100 +364,79 @@ export default function OnlineClassPage() {
                               >
                                 {item.status === 'LIVE'
                                   ? item.isOvertime
-                                    ? 'Đang diễn ra (quá giờ)'
+                                    ? 'Quá giờ'
                                     : 'Đang diễn ra'
                                   : item.status === 'ENDED'
                                     ? 'Đã kết thúc'
                                     : 'Sắp diễn ra'}
                               </span>
                               {item.status === 'LIVE' && item.teacherInMeet && (
-                                <span className="status-badge status-badge-done">
-                                  GV đang trong phòng họp
-                                </span>
+                                <div className="portal-table-sub">GV đang trong phòng</div>
                               )}
-                              {item.myAttendance && (
-                                <span
-                                  className={`status-badge ${
-                                    item.myAttendance.status === 'PRESENT'
-                                      ? 'status-badge-done'
-                                      : item.myAttendance.status === 'PARTIAL'
-                                        ? 'status-badge-progress'
-                                        : ''
-                                  }`}
-                                >
-                                  {item.myAttendance.status === 'PRESENT'
-                                    ? `Đã điểm danh (${item.myAttendance.durationMinutes} phút)`
-                                    : item.myAttendance.status === 'PARTIAL'
-                                      ? `Chưa đủ ${item.minAttendanceMinutes ?? 30} phút (${item.myAttendance.durationMinutes} phút)`
-                                      : item.myAttendance.status === 'EXCUSED'
-                                        ? 'Nghỉ có phép'
-                                        : 'Vắng mặt'}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            {item.status === 'LIVE' ? (
-                              isSafeHttpUrl(item.meetUrl) ? (
-                                <a
-                                  href={item.meetUrl!}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="button button-primary button-small"
-                                >
-                                  <Video size={14} aria-hidden="true" /> Vào phòng học{' '}
-                                  <ExternalLink size={13} aria-hidden="true" />
-                                </a>
-                              ) : (
-                                <span className="portal-table-sub">Chưa có liên kết phòng học</span>
-                              )
-                            ) : item.status === 'UPCOMING' ? (
-                              <span className="portal-table-sub">Mở trước giờ học 10 phút</span>
-                            ) : item.youtubeUrl ? (
-                              (() => {
-                                const parsed = parseEmbedVideo(item.youtubeUrl);
-                                if (parsed.provider === 'invalid') {
-                                  return (
-                                    <span className="portal-table-sub">Liên kết video không hợp lệ</span>
-                                  );
-                                }
-                                if (parsed.provider === 'external') {
-                                  return (
-                                    <a
-                                      href={parsed.openUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="button button-secondary button-small"
-                                    >
-                                      <PlayCircle size={14} aria-hidden="true" /> Xem lại bài giảng
-                                    </a>
-                                  );
-                                }
-                                const provider: 'drive' | 'youtube' = parsed.provider;
-                                return (
-                                  <button
-                                    type="button"
-                                    className="button button-secondary button-small"
-                                    onClick={() =>
-                                      setReplayVideo({
-                                        title: item.title,
-                                        subtitle: `${selectedClass.title} · ${new Date(item.startsAt).toLocaleString('vi-VN')}`,
-                                        embedUrl: parsed.embedUrl,
-                                        openUrl: parsed.openUrl,
-                                        provider,
-                                      })
-                                    }
+                              {attNote && <div className="portal-table-sub">{attNote}</div>}
+                            </td>
+                            <td style={{ textAlign: 'right' }}>
+                              {item.status === 'LIVE' ? (
+                                isSafeHttpUrl(item.meetUrl) ? (
+                                  <a
+                                    href={item.meetUrl!}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="button button-primary button-small"
                                   >
-                                    <PlayCircle size={14} aria-hidden="true" /> Xem lại bài giảng
-                                  </button>
-                                );
-                              })()
-                            ) : (
-                              <span className="portal-table-sub">Chưa có video xem lại</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                                    <Video size={14} aria-hidden="true" /> Vào phòng học
+                                  </a>
+                                ) : (
+                                  <span className="portal-table-sub">Chưa có liên kết</span>
+                                )
+                              ) : item.status === 'UPCOMING' ? (
+                                <span className="portal-table-sub">Mở trước 10 phút</span>
+                              ) : item.youtubeUrl ? (
+                                (() => {
+                                  const parsed = parseEmbedVideo(item.youtubeUrl);
+                                  if (parsed.provider === 'invalid') {
+                                    return (
+                                      <span className="portal-table-sub">Liên kết không hợp lệ</span>
+                                    );
+                                  }
+                                  if (parsed.provider === 'external') {
+                                    return (
+                                      <a
+                                        href={parsed.openUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="button button-secondary button-small"
+                                      >
+                                        <PlayCircle size={14} aria-hidden="true" /> Xem lại
+                                      </a>
+                                    );
+                                  }
+                                  const provider: 'drive' | 'youtube' = parsed.provider;
+                                  return (
+                                    <button
+                                      type="button"
+                                      className="button button-secondary button-small"
+                                      onClick={() =>
+                                        setReplayVideo({
+                                          title: item.title,
+                                          subtitle: `${selectedClass.title} · ${formatDateTimeShort(item.startsAt)}`,
+                                          embedUrl: parsed.embedUrl,
+                                          openUrl: parsed.openUrl,
+                                          provider,
+                                        })
+                                      }
+                                    >
+                                      <PlayCircle size={14} aria-hidden="true" /> Xem lại
+                                    </button>
+                                  );
+                                })()
+                              ) : (
+                                <span className="portal-table-sub">Chưa có video</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -544,11 +465,10 @@ export default function OnlineClassPage() {
                             <div className="portal-table-sub">Mã: {ct.code}</div>
                           </td>
                           <td>
-                            <div>{new Date(ct.startsAt).toLocaleString('vi-VN')}</div>
-                            <div className="portal-table-sub">
-                              đến {new Date(ct.endsAt).toLocaleString('vi-VN')}
-                              {ct.timeLimitMinutes ? ` · ${ct.timeLimitMinutes} phút` : ''}
-                            </div>
+                            <div>{formatSessionRange(ct.startsAt, ct.endsAt)}</div>
+                            {ct.timeLimitMinutes && (
+                              <div className="portal-table-sub">{ct.timeLimitMinutes} phút</div>
+                            )}
                           </td>
                           <td>
                             <span
@@ -574,19 +494,19 @@ export default function OnlineClassPage() {
                                   href={`/exams/${ct.examId}`}
                                   className="button button-primary button-small"
                                 >
-                                  <Trophy size={14} aria-hidden="true" /> Vào thi
+                                  Vào thi
                                 </Link>
                               ) : (
                                 <span className="portal-table-sub">Chưa gắn đề</span>
                               )
                             ) : ct.status === 'UPCOMING' ? (
-                              <span className="portal-table-sub">Chờ đến giờ mở</span>
+                              <span className="portal-table-sub">Chờ giờ mở</span>
                             ) : ct.scoreboardAvailable ? (
                               <Link href="/contests" className="button button-secondary button-small">
-                                <Trophy size={14} aria-hidden="true" /> Xem bảng xếp hạng
+                                Bảng xếp hạng
                               </Link>
                             ) : (
-                              <span className="portal-table-sub">Đã kết thúc</span>
+                              <span className="portal-table-sub">—</span>
                             )}
                           </td>
                         </tr>
@@ -604,30 +524,12 @@ export default function OnlineClassPage() {
           role="dialog"
           aria-modal="true"
           aria-label={`Xem lại bài giảng: ${replayVideo.title}`}
+          className="portal-modal-overlay"
           onClick={() => setReplayVideo(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 120,
-            background: 'rgba(15, 23, 42, 0.72)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-          }}
         >
           <div
+            className="portal-modal-card portal-modal-video"
             onClick={(e) => e.stopPropagation()}
-            style={{
-              width: 'min(960px, calc((100dvh - 180px) * 16 / 9), 100%)',
-              maxHeight: 'calc(100dvh - 32px)',
-              overflowY: 'auto',
-              background: 'var(--surface)',
-              color: 'var(--text)',
-              borderRadius: '14px',
-              border: '1px solid var(--border)',
-              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.35)',
-            }}
           >
             <div
               style={{
@@ -641,25 +543,25 @@ export default function OnlineClassPage() {
               }}
             >
               <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                <strong style={{ fontSize: '1.02rem' }}>{replayVideo.title}</strong>
+                <strong style={{ fontSize: '1rem' }}>{replayVideo.title}</strong>
                 <div className="portal-table-sub">{replayVideo.subtitle}</div>
               </div>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <a
                   href={replayVideo.openUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="button button-secondary button-small"
                 >
-                  <ExternalLink size={14} aria-hidden="true" /> Mở ở cửa sổ mới
+                  <ExternalLink size={14} aria-hidden="true" /> Mở cửa sổ mới
                 </a>
                 <button
                   type="button"
-                  className="button button-secondary button-small"
+                  className="icon-button"
                   onClick={() => setReplayVideo(null)}
                   aria-label="Đóng trình phát video"
                 >
-                  <X size={15} aria-hidden="true" /> Đóng
+                  <X size={18} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -700,9 +602,7 @@ export default function OnlineClassPage() {
                 className="portal-table-sub"
                 style={{ padding: '10px 18px', borderTop: '1px solid var(--border)' }}
               >
-                Video được bảo vệ quyền xem riêng cho lớp. Nếu khung phát yêu cầu đăng nhập hoặc báo
-                chưa có quyền, hãy bấm <strong>Mở ở cửa sổ mới</strong> và đăng nhập đúng email đã
-                đăng ký với giáo viên.
+                Nếu khung phát yêu cầu đăng nhập, chọn <strong>Mở cửa sổ mới</strong> bằng đúng Gmail đã liên kết.
               </div>
             )}
           </div>

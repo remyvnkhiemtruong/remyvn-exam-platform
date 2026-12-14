@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, FileText, X } from 'lucide-react';
+import { CheckCircle2, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 
@@ -124,18 +124,9 @@ export function EssayGradingModal({
       }}
     >
       <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: '12px',
-            marginBottom: '16px',
-          }}
-        >
+        <div className="admin-modal-head">
           <div>
-            <span className="eyebrow">CHẤM BÀI TỰ LUẬN</span>
-            <h2 style={{ margin: '4px 0 0', fontSize: '1.2rem' }}>
+            <h2>
               {detailQuery.data
                 ? `${detailQuery.data.student.fullName} (${detailQuery.data.student.username})`
                 : 'Đang tải bài làm...'}
@@ -147,7 +138,7 @@ export function EssayGradingModal({
                   ? ` · Lớp ${detailQuery.data.student.className}`
                   : ''}
                 {detailQuery.data.grade
-                  ? ` · Điểm trắc nghiệm: ${detailQuery.data.grade.autoPoints} điểm`
+                  ? ` · Trắc nghiệm: ${detailQuery.data.grade.autoPoints} điểm`
                   : ''}
               </div>
             )}
@@ -159,7 +150,7 @@ export function EssayGradingModal({
             disabled={busy}
             onClick={onClose}
           >
-            <X size={20} />
+            <X size={18} />
           </button>
         </div>
 
@@ -170,17 +161,9 @@ export function EssayGradingModal({
         ) : !detailQuery.data?.essayQuestions.length ? (
           <p className="admin-sub">Đề thi này không có câu hỏi tự luận.</p>
         ) : (
-          <form onSubmit={(e) => void handleSave(e)} style={{ display: 'grid', gap: '16px' }}>
+          <form onSubmit={(e) => void handleSave(e)} style={{ display: 'grid', gap: '12px' }}>
             {detailQuery.data.essayQuestions.map((q) => (
-              <div
-                key={q.questionId}
-                style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  background: 'var(--surface-muted)',
-                }}
-              >
+              <div key={q.questionId} className="admin-essay-item">
                 <div
                   style={{
                     display: 'flex',
@@ -192,19 +175,18 @@ export function EssayGradingModal({
                   }}
                 >
                   <strong>
-                    <FileText size={14} aria-hidden="true" /> Câu {q.number} (Tối đa {q.maxPoints}{' '}
-                    điểm)
+                    Câu {q.number} <span className="admin-sub">(tối đa {q.maxPoints} điểm)</span>
                   </strong>
                   <label
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '8px',
-                      fontSize: '0.875rem',
+                      fontSize: '0.85rem',
                       fontWeight: 600,
                     }}
                   >
-                    Điểm chấm:
+                    Điểm:
                     <input
                       className="admin-input"
                       type="number"
@@ -212,7 +194,7 @@ export function EssayGradingModal({
                       min={0}
                       max={q.maxPoints}
                       required
-                      style={{ width: '96px' }}
+                      style={{ width: '92px' }}
                       value={drafts[q.questionId] ?? ''}
                       onChange={(e) =>
                         setDrafts((prev) => ({ ...prev, [q.questionId]: e.target.value }))
@@ -221,23 +203,11 @@ export function EssayGradingModal({
                   </label>
                 </div>
                 {q.promptText && (
-                  <div style={{ fontSize: '0.875rem', color: 'var(--muted)', margin: '0 0 10px' }}>
+                  <div style={{ fontSize: '0.86rem', color: 'var(--muted)', margin: '0 0 10px' }}>
                     <RichContent content={{ text: q.promptText }} />
                   </div>
                 )}
-                <div
-                  style={{
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: '8px',
-                    padding: '12px',
-                    whiteSpace: 'pre-wrap',
-                    fontSize: '0.92rem',
-                    lineHeight: 1.6,
-                    maxHeight: '280px',
-                    overflowY: 'auto',
-                  }}
-                >
+                <div className="admin-essay-answer">
                   {q.studentAnswer.trim() ? (
                     q.studentAnswer
                   ) : (
@@ -247,19 +217,20 @@ export function EssayGradingModal({
                 <label
                   style={{
                     display: 'grid',
-                    gap: '6px',
-                    marginTop: '12px',
-                    fontSize: '0.85rem',
+                    gap: '5px',
+                    marginTop: '10px',
+                    fontSize: '0.83rem',
                     fontWeight: 600,
+                    color: 'var(--muted)',
                   }}
                 >
-                  Nhận xét bài tự luận (hiển thị cho học sinh):
+                  Nhận xét (tùy chọn)
                   <textarea
                     className="admin-input"
-                    rows={3}
+                    rows={2}
                     maxLength={4000}
                     style={{ resize: 'vertical', fontWeight: 400, lineHeight: 1.5 }}
-                    placeholder="Nhập nhận xét chi tiết về bố cục, lập luận, diễn đạt hoặc góp ý cải thiện..."
+                    placeholder="Nhận xét về bố cục, lập luận, diễn đạt..."
                     value={comments[q.questionId] ?? ''}
                     onChange={(e) =>
                       setComments((prev) => ({ ...prev, [q.questionId]: e.target.value }))
@@ -275,7 +246,7 @@ export function EssayGradingModal({
               </div>
             )}
 
-            <div className="admin-actions-inline" style={{ justifyContent: 'flex-end' }}>
+            <div className="admin-actions-inline" style={{ justifyContent: 'flex-end', marginTop: '4px' }}>
               <button
                 type="button"
                 className="button button-secondary"
@@ -286,7 +257,7 @@ export function EssayGradingModal({
               </button>
               <button type="submit" className="button button-primary" disabled={busy}>
                 <CheckCircle2 size={15} aria-hidden="true" />{' '}
-                {busy ? 'Đang lưu điểm...' : 'Lưu điểm tự luận'}
+                {busy ? 'Đang lưu...' : 'Lưu điểm'}
               </button>
             </div>
           </form>

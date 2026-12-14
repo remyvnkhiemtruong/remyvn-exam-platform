@@ -3,16 +3,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  CheckCircle2,
   ClipboardCheck,
   Download,
-  Link2,
   RefreshCw,
   Search,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { formatDateTimeShort } from '@/lib/format';
 
 type AttendanceItem = {
   attendanceId: string | null;
@@ -332,72 +330,52 @@ export function SessionAttendanceModal({
     >
       <div
         className="portal-modal-card"
-        style={{ maxWidth: '1040px', width: '96vw' }}
+        style={{ maxWidth: '1000px', width: '96vw' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: '12px',
-            marginBottom: '14px',
-          }}
-        >
+        <div className="admin-modal-head">
           <div>
-            <span className="eyebrow">ĐIỂM DANH GOOGLE MEET · {classTitle}</span>
-            <h2 style={{ margin: '4px 0 0', fontSize: '1.2rem' }}>
-              {data ? data.session.title : 'Đang tải bảng điểm danh...'}
-            </h2>
+            <h2>{data ? data.session.title : 'Đang tải bảng điểm danh...'}</h2>
             {data && (
               <div className="admin-sub">
-                {new Date(data.session.startsAt).toLocaleString('vi-VN')} — Ngưỡng tính có mặt:{' '}
-                <strong>≥ {minMins} phút</strong>
+                {classTitle} · {formatDateTimeShort(data.session.startsAt)} · Ngưỡng ≥ {minMins}{' '}
+                phút
                 {data.session.attendanceSyncedAt
-                  ? ` · Đồng bộ gần nhất: ${new Date(data.session.attendanceSyncedAt).toLocaleString('vi-VN')}`
-                  : ' · Chưa đồng bộ từ Google Meet'}
+                  ? ` · Đồng bộ ${formatDateTimeShort(data.session.attendanceSyncedAt)}`
+                  : ' · Chưa đồng bộ Meet'}
               </div>
             )}
           </div>
           <button
             type="button"
-            className="button button-secondary button-small"
+            className="icon-button"
             onClick={onClose}
             disabled={busy}
             aria-label="Đóng cửa sổ điểm danh"
           >
-            <X size={16} aria-hidden="true" />
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
 
         {/* Sync & Export Toolbar */}
-        <div
-          className="admin-actions-inline"
-          style={{
-            padding: '12px',
-            borderRadius: '10px',
-            background: 'var(--surface-muted)',
-            border: '1px solid var(--border)',
-            marginBottom: '14px',
-            justifyContent: 'space-between',
-          }}
-        >
+        <div className="admin-inline-bar" style={{ marginBottom: '12px' }}>
           <div className="admin-actions-inline">
             <label
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '8px',
-                fontSize: '0.88rem',
+                gap: '6px',
+                fontSize: '0.84rem',
+                color: 'var(--muted)',
               }}
             >
-              <span>Tối thiểu (phút):</span>
+              <span>Tối thiểu (phút)</span>
               <input
                 type="number"
                 min={1}
                 max={240}
                 className="admin-input"
-                style={{ width: '80px', padding: '6px 8px' }}
+                style={{ width: '72px', padding: '5px 8px' }}
                 value={minMinutesDraft}
                 onChange={(e) => setMinMinutesDraft(e.target.value)}
               />
@@ -414,7 +392,7 @@ export function SessionAttendanceModal({
               }
             >
               <RefreshCw size={14} aria-hidden="true" />{' '}
-              {busy ? 'Đang đồng bộ...' : 'Đồng bộ điểm danh Meet'}
+              {busy ? 'Đang đồng bộ...' : 'Đồng bộ Meet'}
             </button>
           </div>
           <button
@@ -423,7 +401,7 @@ export function SessionAttendanceModal({
             disabled={!data || !data.items.length}
             onClick={handleExportCsv}
           >
-            <Download size={14} aria-hidden="true" /> Xuất Excel (CSV)
+            <Download size={14} aria-hidden="true" /> Xuất CSV
           </button>
         </div>
 
@@ -451,91 +429,54 @@ export function SessionAttendanceModal({
           </div>
         ) : data ? (
           <>
-            {/* Summary cards */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                gap: '10px',
-                marginBottom: '16px',
-              }}
-            >
-              <div className="admin-kpi">
-                <div className="admin-kpi-label">Có mặt (≥ {minMins} phút)</div>
-                <div className="admin-kpi-value" style={{ color: 'var(--portal-success)' }}>
-                  {data.stats.presentCount} / {data.stats.totalStudents}
-                </div>
-                <div className="admin-sub">Chuyên cần: {data.stats.attendanceRate}%</div>
-              </div>
-              <div className="admin-kpi">
-                <div className="admin-kpi-label">Chưa đủ {minMins} phút</div>
-                <div className="admin-kpi-value">{data.stats.partialCount}</div>
-                <div className="admin-sub">Có vào Meet nhưng dưới ngưỡng</div>
-              </div>
-              <div className="admin-kpi">
-                <div className="admin-kpi-label">Vắng / Có phép</div>
-                <div className="admin-kpi-value">
-                  {data.stats.absentCount} / {data.stats.excusedCount}
-                </div>
-                <div className="admin-sub">Vắng mặt / Nghỉ có phép</div>
-              </div>
-              <div className="admin-kpi">
-                <div className="admin-kpi-label">Chưa ghép hồ sơ Meet</div>
-                <div className="admin-kpi-value">{data.stats.unmatchedCount}</div>
-                <div className="admin-sub">Tên hiển thị khác họ tên</div>
-              </div>
-            </div>
+            <p className="admin-sub" style={{ margin: '0 0 12px' }}>
+              Chuyên cần: <strong style={{ color: 'var(--text)' }}>{data.stats.attendanceRate}%</strong> (
+              {data.stats.presentCount}/{data.stats.totalStudents} có mặt)
+              {data.stats.unmatchedCount > 0
+                ? ` · ${data.stats.unmatchedCount} người chưa khớp hồ sơ`
+                : ''}
+            </p>
 
             {/* Unmatched Google Meet participants */}
             {data.unmatched.length > 0 && (
               <div
                 style={{
-                  padding: '12px 14px',
-                  borderRadius: '10px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--surface-muted)',
-                  marginBottom: '16px',
+                  borderTop: '1px solid var(--border)',
+                  borderBottom: '1px solid var(--border)',
+                  padding: '12px 0',
+                  marginBottom: '14px',
                 }}
               >
-                <div style={{ fontWeight: 600, marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Link2 size={15} aria-hidden="true" /> Người tham gia Meet chưa khớp tên học sinh (
-                  {data.unmatched.length})
+                <div style={{ fontWeight: 600, fontSize: '0.88rem', marginBottom: '4px' }}>
+                  Chưa khớp hồ sơ ({data.unmatched.length})
                 </div>
-                <p className="admin-sub" style={{ marginBottom: '10px' }}>
-                  Chọn đúng học sinh tương ứng rồi bấm &ldquo;Ghép học sinh&rdquo; — hệ thống sẽ ghi nhớ
-                  tài khoản Google của bạn đó cho mọi buổi học sau.
+                <p className="admin-sub" style={{ margin: '0 0 10px' }}>
+                  Chọn học sinh tương ứng để lưu ghép Google Meet cho các buổi sau.
                 </p>
                 <div style={{ display: 'grid', gap: '8px' }}>
                   {data.unmatched.map((un) => (
                     <div
                       key={un.id}
                       className="admin-actions-inline"
-                      style={{
-                        justifyContent: 'space-between',
-                        padding: '8px 10px',
-                        borderRadius: '8px',
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                      }}
+                      style={{ justifyContent: 'space-between' }}
                     >
                       <div>
                         <strong>{un.meetDisplayName}</strong>
                         <div className="admin-sub">
-                          Thời lượng: <strong>{formatDuration(un.durationSeconds)}</strong> ·{' '}
-                          {formatClock(un.firstJoinedAt)} – {formatClock(un.lastLeftAt)} ({un.joinCount}{' '}
-                          lượt vào)
+                          {formatDuration(un.durationSeconds)} · {formatClock(un.firstJoinedAt)}–
+                          {formatClock(un.lastLeftAt)} ({un.joinCount} lượt)
                         </div>
                       </div>
                       <div className="admin-actions-inline">
                         <select
                           className="admin-select"
-                          style={{ minWidth: '220px' }}
+                          style={{ minWidth: '210px' }}
                           value={linkTargets[un.id] ?? ''}
                           onChange={(e) =>
                             setLinkTargets((prev) => ({ ...prev, [un.id]: e.target.value }))
                           }
                         >
-                          <option value="">-- Chọn học sinh trong lớp --</option>
+                          <option value="">-- Chọn học sinh --</option>
                           {data.items.map((st) => (
                             <option key={st.userId} value={st.userId}>
                               {st.fullName} ({st.className || st.username})
@@ -544,11 +485,11 @@ export function SessionAttendanceModal({
                         </select>
                         <button
                           type="button"
-                          className="button button-primary button-small"
+                          className="button button-secondary button-small"
                           disabled={busy || !linkTargets[un.id]}
                           onClick={() => void handleLinkUnmatched(un)}
                         >
-                          <UserCheck size={14} aria-hidden="true" /> Ghép học sinh
+                          Ghép
                         </button>
                       </div>
                     </div>
@@ -557,61 +498,59 @@ export function SessionAttendanceModal({
               </div>
             )}
 
-            {/* Filters */}
-            <div
-              className="admin-actions-inline"
-              style={{ marginBottom: '10px', justifyContent: 'space-between' }}
-            >
-              <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: '340px' }}>
-                <Search
-                  size={14}
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    left: '10px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    opacity: 0.6,
-                  }}
-                />
-                <input
-                  className="admin-input"
-                  style={{ paddingLeft: '30px' }}
-                  placeholder="Tìm theo tên, tài khoản, lớp..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-              <div className="admin-actions-inline">
-                {(
-                  [
-                    ['ALL', `Tất cả (${data.items.length})`],
-                    ['PRESENT', `Có mặt (${data.stats.presentCount})`],
-                    ['PARTIAL', `Chưa đủ giờ (${data.stats.partialCount})`],
-                    ['ABSENT', `Vắng (${data.stats.absentCount})`],
-                    ['EXCUSED', `Có phép (${data.stats.excusedCount})`],
-                  ] as const
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    className={`button button-small ${statusFilter === val ? 'button-primary' : 'button-secondary'}`}
-                    onClick={() => setStatusFilter(val)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+            {/* Filter subtabs + search */}
+            <div className="admin-subtabs" role="tablist" aria-label="Lọc trạng thái điểm danh">
+              {(
+                [
+                  ['ALL', `Tất cả (${data.items.length})`],
+                  ['PRESENT', `Có mặt (${data.stats.presentCount})`],
+                  ['PARTIAL', `Chưa đủ giờ (${data.stats.partialCount})`],
+                  ['ABSENT', `Vắng (${data.stats.absentCount})`],
+                  ['EXCUSED', `Có phép (${data.stats.excusedCount})`],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === val}
+                  className="admin-subtab"
+                  onClick={() => setStatusFilter(val)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ position: 'relative', maxWidth: '300px', marginBottom: '12px' }}>
+              <Search
+                size={14}
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: '10px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--muted)',
+                }}
+              />
+              <input
+                className="admin-input"
+                style={{ paddingLeft: '30px' }}
+                placeholder="Tìm tên, tài khoản, lớp..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
             </div>
 
             {/* Roster Table */}
-            <div className="admin-table-wrap" style={{ maxHeight: '420px', overflowY: 'auto' }}>
+            <div className="admin-table-wrap" style={{ maxHeight: '400px', overflowY: 'auto' }}>
               <table className="admin-table">
                 <thead>
                   <tr>
                     <th>Học sinh</th>
                     <th>Google Meet</th>
-                    <th>Thời lượng học</th>
+                    <th>Thời lượng</th>
                     <th>Trạng thái</th>
                     <th>Điều chỉnh</th>
                   </tr>
@@ -633,12 +572,12 @@ export function SessionAttendanceModal({
                             <>
                               <div>{item.meetDisplayName}</div>
                               <div className="admin-sub">
-                                {formatClock(item.firstJoinedAt)} – {formatClock(item.lastLeftAt)} (
+                                {formatClock(item.firstJoinedAt)}–{formatClock(item.lastLeftAt)} (
                                 {item.joinCount} lượt)
                               </div>
                             </>
                           ) : (
-                            <span className="admin-sub">Chưa ghi nhận</span>
+                            <span className="admin-sub">—</span>
                           )}
                         </td>
                         <td>
@@ -650,45 +589,30 @@ export function SessionAttendanceModal({
                           )}
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
-                            <span className={`admin-tag ${meta.tagClass}`}>{meta.label}</span>
-                            {item.source === 'MANUAL' && (
-                              <span className="admin-tag admin-tag-muted">Thủ công</span>
-                            )}
-                          </div>
+                          <span className={`admin-tag ${meta.tagClass}`}>{meta.label}</span>
+                          {item.source === 'MANUAL' && (
+                            <div className="admin-sub">Thủ công</div>
+                          )}
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
-                            <button
-                              type="button"
-                              className={`button button-small ${item.status === 'PRESENT' ? 'button-primary' : 'button-secondary'}`}
-                              disabled={busy || item.status === 'PRESENT'}
-                              onClick={() =>
-                                void handleManualStatus(item.userId, 'PRESENT', item.fullName)
-                              }
-                            >
-                              <CheckCircle2 size={13} aria-hidden="true" /> Có mặt
-                            </button>
-                            <button
-                              type="button"
-                              className={`button button-small ${item.status === 'EXCUSED' ? 'button-primary' : 'button-secondary'}`}
-                              disabled={busy || item.status === 'EXCUSED'}
-                              onClick={() =>
-                                void handleManualStatus(item.userId, 'EXCUSED', item.fullName)
-                              }
-                            >
-                              Có phép
-                            </button>
-                            <button
-                              type="button"
-                              className={`button button-small ${item.status === 'ABSENT' ? 'button-primary' : 'button-secondary'}`}
-                              disabled={busy || item.status === 'ABSENT'}
-                              onClick={() =>
-                                void handleManualStatus(item.userId, 'ABSENT', item.fullName)
-                              }
-                            >
-                              Vắng
-                            </button>
+                          <div className="admin-seg-control" role="group" aria-label={`Điểm danh ${item.fullName}`}>
+                            {(
+                              [
+                                ['PRESENT', 'Có mặt'],
+                                ['EXCUSED', 'Có phép'],
+                                ['ABSENT', 'Vắng'],
+                              ] as const
+                            ).map(([st, lbl]) => (
+                              <button
+                                key={st}
+                                type="button"
+                                aria-pressed={item.status === st}
+                                disabled={busy || item.status === st}
+                                onClick={() => void handleManualStatus(item.userId, st, item.fullName)}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
                           </div>
                         </td>
                       </tr>
@@ -697,7 +621,7 @@ export function SessionAttendanceModal({
                   {!filteredItems.length && (
                     <tr>
                       <td colSpan={5} className="admin-table-empty">
-                        <ClipboardCheck size={18} aria-hidden="true" /> Không có học sinh phù hợp bộ
+                        <ClipboardCheck size={16} aria-hidden="true" /> Không có học sinh phù hợp bộ
                         lọc.
                       </td>
                     </tr>

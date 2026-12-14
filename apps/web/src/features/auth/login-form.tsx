@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
-import { LockKeyhole, Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { api, setCsrfToken } from '@/lib/api';
 import { useUser } from '@/components/providers';
 import { Button } from '@/components/ui/button';
@@ -83,16 +83,11 @@ export function LoginForm() {
 
   return (
     <form className="login-panel" onSubmit={handleSubmit(submit)}>
-      <span className="login-icon">
-        <LockKeyhole size={27} aria-hidden="true" />
-      </span>
       <h1>{site.name}</h1>
-      <p className="login-description">Đăng nhập để tham gia kỳ thi và lớp học trực tuyến.</p>
       <label>
         Tên đăng nhập
         <input
           {...register('username')}
-          aria-label="Tên đăng nhập"
           autoComplete="username"
           autoCapitalize="none"
           spellCheck={false}
@@ -110,7 +105,6 @@ export function LoginForm() {
         <span className="password-input">
           <input
             type={showPassword ? 'text' : 'password'}
-            aria-label="Mật khẩu"
             {...register('password')}
             autoComplete="current-password"
             aria-invalid={!!errors.password}

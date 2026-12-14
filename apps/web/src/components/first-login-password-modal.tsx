@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useQueryClient } from '@tanstack/react-query';
-import { Eye, EyeOff, KeyRound } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { api, setCsrfToken } from '@/lib/api';
 import type { User } from '@/lib/types';
 
@@ -74,21 +74,11 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
         <Dialog.Overlay className="first-login-overlay" />
         <Dialog.Content
           className="first-login-modal"
-          style={{
-            position: 'fixed',
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 1000,
-          }}
           onEscapeKeyDown={(e) => e.preventDefault()}
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
         >
           <form onSubmit={(e) => void handleSubmit(e)}>
-            <div className="first-login-icon" aria-hidden="true">
-              <KeyRound size={24} />
-            </div>
             <Dialog.Title asChild>
               <h2 id="first-login-title">Đổi mật khẩu lần đầu</h2>
             </Dialog.Title>
@@ -175,14 +165,14 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '14px' }}>
+            <div className="first-login-actions">
               <button
                 type="submit"
                 className="button button-primary"
                 style={{ flex: 1 }}
                 disabled={busy}
               >
-                {busy ? 'Đang cập nhật...' : 'Xác nhận đổi mật khẩu'}
+                {busy ? 'Đang cập nhật...' : 'Đổi mật khẩu'}
               </button>
               <button
                 type="button"

@@ -7,16 +7,13 @@ import {
   ArrowLeft,
   ArrowRight,
   BarChart3,
-  BookOpen,
   ChevronLeft,
   ChevronRight,
-  Clock3,
   Database,
   FileCheck2,
   FileText,
   FileUp,
   GraduationCap,
-  KeyRound,
   Menu,
   MessageSquare,
   Plus,
@@ -32,6 +29,7 @@ import {
 } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
+import { formatDateTimeShort } from '@/lib/format';
 import { OnlineClassesPanel } from './online-classes-panel';
 import { DiscussionsPanel } from './discussions-panel';
 import { ContestsPanel } from './contests-panel';
@@ -39,6 +37,7 @@ import { ExamSettingsPanel } from './exam-settings-panel';
 import { EssayGradingModal } from './essay-grading-modal';
 import { StudentProfileModal } from './student-profile-modal';
 import { LatexToolbar, LatexLivePreview } from './latex-toolbar';
+import { RowActionMenu } from './row-action-menu';
 import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 import { Failure } from '@/components/common';
 import {
@@ -1279,28 +1278,12 @@ export function AdminDashboard() {
                     >
                       <Icon size={18} />
                       {(!sidebarCollapsed || mobileDrawerOpen) && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                          {item.label}
+                        <>
+                          <span>{item.label}</span>
                           {item.id === 'discussions' && openDiscussionsCount > 0 && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                minWidth: '18px',
-                                height: '18px',
-                                padding: '0 5px',
-                                borderRadius: '999px',
-                                background: '#dc2626',
-                                color: '#fff',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                              }}
-                            >
-                              {openDiscussionsCount}
-                            </span>
+                            <span className="admin-nav-badge">{openDiscussionsCount}</span>
                           )}
-                        </span>
+                        </>
                       )}
                     </button>
                   );
@@ -1329,19 +1312,18 @@ export function AdminDashboard() {
             <h1>{TAB_TITLES[tab].title}</h1>
             <p className="admin-header-sub">{TAB_TITLES[tab].subtitle}</p>
           </div>
-          {isSuperAdmin &&
-            (['overview', 'exams', 'bank', 'generator'] as AdminTab[]).includes(tab) && (
-              <div className="admin-actions-inline">
-                <button
-                  type="button"
-                  className="button button-secondary button-small"
-                  disabled={busy}
-                  onClick={() => void handleSyncFromExams()}
-                >
-                  <RefreshCw size={15} /> Đồng bộ câu hỏi
-                </button>
-              </div>
-            )}
+          {isSuperAdmin && tab === 'bank' && (
+            <div className="admin-actions-inline">
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                disabled={busy}
+                onClick={() => void handleSyncFromExams()}
+              >
+                <RefreshCw size={15} /> Đồng bộ câu hỏi
+              </button>
+            </div>
+          )}
         </header>
 
         {notice && (
@@ -1362,100 +1344,31 @@ export function AdminDashboard() {
             <Failure message={overviewQuery.error.message} />
           ) : overviewQuery.data ? (
             <>
-              <section className="admin-grid-stats" aria-label="Thống kê tổng quan">
-                <div className="admin-stat-card">
-                  <div className="admin-stat-meta">
-                    <span className="admin-stat-label">Tổng đề thi</span>
-                    <strong>{overviewQuery.data.stats.totalExams.toLocaleString('vi-VN')}</strong>
-                    <span className="admin-stat-sub">
-                      {overviewQuery.data.stats.publishedExams} công khai ·{' '}
-                      {overviewQuery.data.stats.draftExams} nháp
-                    </span>
-                  </div>
-                  <div className="admin-stat-icon admin-icon-blue">
-                    <BookOpen size={20} />
-                  </div>
+              <section className="admin-metric-strip" aria-label="Thống kê tổng quan">
+                <div className="admin-metric-cell">
+                  <span>Tổng đề thi</span>
+                  <strong>{overviewQuery.data.stats.totalExams.toLocaleString('vi-VN')}</strong>
+                  <small>
+                    {overviewQuery.data.stats.publishedExams} công khai ·{' '}
+                    {overviewQuery.data.stats.draftExams} nháp
+                  </small>
                 </div>
-                <div className="admin-stat-card">
-                  <div className="admin-stat-meta">
-                    <span className="admin-stat-label">Ngân hàng câu hỏi</span>
-                    <strong>{overviewQuery.data.stats.totalQuestions.toLocaleString('vi-VN')}</strong>
-                    <span className="admin-stat-sub">Sẵn sàng sinh đề ngẫu nhiên</span>
-                  </div>
-                  <div className="admin-stat-icon admin-icon-emerald">
-                    <Database size={20} />
-                  </div>
+                <div className="admin-metric-cell">
+                  <span>Ngân hàng câu hỏi</span>
+                  <strong>{overviewQuery.data.stats.totalQuestions.toLocaleString('vi-VN')}</strong>
+                  <small>Sẵn sàng sinh đề</small>
                 </div>
-                <div className="admin-stat-card">
-                  <div className="admin-stat-meta">
-                    <span className="admin-stat-label">Tổng tài khoản</span>
-                    <strong>{overviewQuery.data.stats.totalUsers.toLocaleString('vi-VN')}</strong>
-                    <span className="admin-stat-sub">
-                      {overviewQuery.data.stats.allowedUsers.toLocaleString('vi-VN')} học sinh được
-                      cấp quyền làm đề
-                    </span>
-                  </div>
-                  <div className="admin-stat-icon admin-icon-indigo">
-                    <Users size={20} />
-                  </div>
+                <div className="admin-metric-cell">
+                  <span>Tổng tài khoản</span>
+                  <strong>{overviewQuery.data.stats.totalUsers.toLocaleString('vi-VN')}</strong>
+                  <small>
+                    {overviewQuery.data.stats.allowedUsers.toLocaleString('vi-VN')} được làm đề
+                  </small>
                 </div>
-                <div className="admin-stat-card">
-                  <div className="admin-stat-meta">
-                    <span className="admin-stat-label">Lượt làm bài</span>
-                    <strong>{overviewQuery.data.stats.totalAttempts.toLocaleString('vi-VN')}</strong>
-                    <span className="admin-stat-sub">
-                      {overviewQuery.data.stats.inProgressAttempts} bài đang làm
-                    </span>
-                  </div>
-                  <div className="admin-stat-icon admin-icon-amber">
-                    <Clock3 size={20} />
-                  </div>
-                </div>
-              </section>
-
-              <section className="admin-panel" aria-label="Thao tác nhanh">
-                <h2>Thao tác nhanh</h2>
-                <div className="admin-actions-inline">
-                  <button
-                    type="button"
-                    className="button button-primary button-small"
-                    onClick={() => {
-                      setNotice(null);
-                      setTab('contests');
-                    }}
-                  >
-                    <Trophy size={15} /> Quản lý &amp; Tạo kỳ thi
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-secondary button-small"
-                    onClick={() => {
-                      setNotice(null);
-                      setTab('online-classes');
-                    }}
-                  >
-                    <GraduationCap size={15} /> Lớp học trực tuyến
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-secondary button-small"
-                    onClick={() => {
-                      setNotice(null);
-                      setTab('import');
-                    }}
-                  >
-                    <FileUp size={15} /> Nhập đề thi mới
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-secondary button-small"
-                    onClick={() => {
-                      setNotice(null);
-                      setTab('users');
-                    }}
-                  >
-                    <Users size={15} /> Tài khoản &amp; Phân quyền
-                  </button>
+                <div className="admin-metric-cell">
+                  <span>Lượt làm bài</span>
+                  <strong>{overviewQuery.data.stats.totalAttempts.toLocaleString('vi-VN')}</strong>
+                  <small>{overviewQuery.data.stats.inProgressAttempts} đang làm</small>
                 </div>
               </section>
 
@@ -1473,8 +1386,8 @@ export function AdminDashboard() {
                     </div>
                   ) : (
                     <p className="admin-lead">
-                      Ngân hàng câu hỏi hiện chưa có dữ liệu. Bấm <strong>Đồng bộ câu hỏi</strong>{' '}
-                      ở góc trên để nạp tự động toàn bộ câu hỏi từ các đề thi hiện có.
+                      Ngân hàng câu hỏi hiện chưa có dữ liệu. Vào mục{' '}
+                      <strong>Ngân hàng câu hỏi</strong> để đồng bộ hoặc thêm mới.
                     </p>
                   )}
                 </section>
@@ -1486,9 +1399,7 @@ export function AdminDashboard() {
                       <div className="admin-list-row" key={l.id}>
                         <div>
                           <strong>{l.actor}</strong>
-                          <span className="admin-subtext">
-                            {new Date(l.createdAt).toLocaleString('vi-VN')}
-                          </span>
+                          <span className="admin-subtext">{formatDateTimeShort(l.createdAt)}</span>
                         </div>
                         <span className="admin-tag">
                           {AUDIT_EVENT_LABELS[l.event] ?? l.event}
@@ -1578,65 +1489,25 @@ export function AdminDashboard() {
                       </td>
                       <td>{exam.attemptCount}</td>
                       <td>
-                        <div className="admin-actions-inline">
-                          <span
-                            className={`admin-tag ${exam.published ? 'admin-tag-success' : 'admin-tag-muted'}`}
-                          >
-                            {exam.published ? 'Đã xuất bản' : 'Bản nháp'}
-                          </span>
-                          <span
-                            className={`admin-tag ${exam.examEnded ? 'admin-tag-success' : 'admin-tag-muted'}`}
-                          >
-                            {exam.examEnded ? 'Đã kết thúc · Mở luyện tập' : 'Đang thi · Tắt luyện tập'}
-                          </span>
-                          {exam.accessCode && (
-                            <span className="admin-tag admin-tag-success">
-                              Mã: {exam.accessCode}
-                            </span>
-                          )}
-                          <span
-                            className={`admin-tag ${exam.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
-                          >
-                            {exam.accessMode === 'RESTRICTED'
+                        <span
+                          className={`admin-tag ${exam.published ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                        >
+                          {exam.published ? 'Đã xuất bản' : 'Bản nháp'}
+                        </span>
+                        <span className="admin-subtext">
+                          {[
+                            exam.examEnded ? 'Luyện tập mở' : 'Đang thi',
+                            exam.accessCode ? `Mã: ${exam.accessCode}` : '',
+                            exam.accessMode === 'RESTRICTED'
                               ? `Giới hạn (${exam.grantCount})`
-                              : 'Học sinh được phép'}
-                          </span>
-                        </div>
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
                       </td>
                       <td>
                         <div className="admin-actions-inline">
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => void handleTogglePublish(exam)}
-                          >
-                            {exam.published ? 'Ẩn đề' : 'Xuất bản'}
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => void handleToggleExamEnded(exam)}
-                          >
-                            {exam.examEnded ? 'Mở lại kỳ thi' : 'Kết thúc kỳ thi'}
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => void handleSetAccessCode(exam)}
-                          >
-                            {exam.accessCode ? 'Đổi mã truy cập' : 'Đặt mã truy cập'}
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => void openExamAccessEditor(exam.id)}
-                          >
-                            Phân quyền
-                          </button>
                           <Link
                             className="button button-secondary button-small"
                             href={
@@ -1647,6 +1518,32 @@ export function AdminDashboard() {
                           >
                             Mở đề
                           </Link>
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            disabled={busy}
+                            onClick={() => void handleTogglePublish(exam)}
+                          >
+                            {exam.published ? 'Ẩn đề' : 'Xuất bản'}
+                          </button>
+                          <RowActionMenu
+                            disabled={busy}
+                            ariaLabel={`Thao tác khác cho ${exam.title}`}
+                            items={[
+                              {
+                                label: exam.examEnded ? 'Mở lại kỳ thi' : 'Kết thúc kỳ thi',
+                                onClick: () => void handleToggleExamEnded(exam),
+                              },
+                              {
+                                label: exam.accessCode ? 'Đổi mã truy cập' : 'Đặt mã truy cập',
+                                onClick: () => void handleSetAccessCode(exam),
+                              },
+                              {
+                                label: 'Phân quyền truy cập',
+                                onClick: () => void openExamAccessEditor(exam.id),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1665,7 +1562,10 @@ export function AdminDashboard() {
             </div>
             {accessExamId && (
               <div className="admin-access-editor">
-                <h3>Phân quyền truy cập đề thi</h3>
+                <h3>
+                  Phân quyền đề thi:{' '}
+                  {(examsQuery.data?.items ?? []).find((ex) => ex.id === accessExamId)?.title ?? ''}
+                </h3>
                 <div className="admin-toolbar">
                   <label className="admin-checkbox">
                     <input
@@ -1806,17 +1706,16 @@ export function AdminDashboard() {
                         <td>{a.examTitle}</td>
                         <td>{MODE_LABELS[a.mode] ?? a.mode}</td>
                         <td>
-                          <div className="admin-actions-inline">
+                          {a.pendingManual ? (
+                            <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
+                          ) : (
                             <span className="admin-tag">
                               {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
                             </span>
-                            {a.pendingManual && (
-                              <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
-                            )}
-                          </div>
+                          )}
                         </td>
                         <td>{shownScore !== null ? `${shownScore} / ${a.maxPoints}` : '—'}</td>
-                        <td>{new Date(a.startedAt).toLocaleString('vi-VN')}</td>
+                        <td>{formatDateTimeShort(a.startedAt)}</td>
                         <td>
                           {a.status !== 'IN_PROGRESS' && (
                             <button
@@ -1853,11 +1752,9 @@ export function AdminDashboard() {
       {/* TAB 3: IMPORT EXAM */}
       {tab === 'import' && (
         <section className="admin-panel">
-          <h2>Nhập đề thi mới (JSON)</h2>
           <p className="admin-lead">
-            Hỗ trợ đủ 5 dạng câu hỏi: <code>TRUE_FALSE</code>, <code>SINGLE_CHOICE</code>,{' '}
-            <code>MATCHING</code>, <code>SHORT_ANSWER</code>, <code>ESSAY</code>. Hệ thống kiểm
-            tra cấu trúc và đáp án trước khi ghi vào cơ sở dữ liệu.
+            Hỗ trợ đủ 5 dạng câu hỏi: Đúng / Sai, Trắc nghiệm 4 lựa chọn, Ghép cặp, Trả lời ngắn và
+            Tự luận. Hệ thống kiểm tra cấu trúc và đáp án trước khi lưu.
           </p>
           <div className="admin-toolbar">
             <button
@@ -2484,10 +2381,8 @@ export function AdminDashboard() {
       {/* TAB 5: RANDOM EXAM GENERATOR */}
       {tab === 'generator' && (
         <section className="admin-panel">
-          <h2>Sinh đề thi ngẫu nhiên theo dạng câu hỏi</h2>
           <p className="admin-lead">
-            Chọn môn học và thiết lập số lượng câu cho từng dạng. Hệ thống bốc ngẫu nhiên không
-            trùng lặp từ Ngân hàng câu hỏi và phát hành ngay đề thi hoàn chỉnh.
+            {getSubjectMatrixPreset(genType, genSubject).standardNote}
           </p>
           <form onSubmit={(e) => void handleGenerateExam(e)}>
             <div className="admin-form-grid">
@@ -2540,49 +2435,6 @@ export function AdminDashboard() {
                 </select>
               </div>
               <div className="admin-field">
-                <label>Quy chuẩn đề theo môn</label>
-                <button
-                  type="button"
-                  className="button button-secondary button-small"
-                  onClick={() => {
-                    const preset = getSubjectMatrixPreset(genType, genSubject);
-                    setGenMinutes(preset.minutes);
-                    const nextBp: Record<
-                      QuestionKind,
-                      {
-                        count: number;
-                        difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED';
-                        topic: string;
-                        pointsPerQuestion?: number;
-                        sectionTitle?: string;
-                      }
-                    > = {
-                      TRUE_FALSE: { count: 0, difficulty: 'ALL', topic: '' },
-                      SINGLE_CHOICE: { count: 0, difficulty: 'ALL', topic: '' },
-                      MATCHING: { count: 0, difficulty: 'ALL', topic: '' },
-                      SHORT_ANSWER: { count: 0, difficulty: 'ALL', topic: '' },
-                      ESSAY: { count: 0, difficulty: 'ALL', topic: '' },
-                    };
-                    for (const r of preset.rules) {
-                      nextBp[r.kind] = {
-                        count: r.count,
-                        difficulty: 'ALL',
-                        topic: '',
-                        pointsPerQuestion: r.pointsPerQuestion,
-                        sectionTitle: r.sectionTitle,
-                      };
-                    }
-                    setGenBlueprint(nextBp);
-                    showMsg('success', `Đã áp dụng: ${preset.standardNote}`);
-                  }}
-                >
-                  <Sparkles size={14} /> Áp dụng ma trận chuẩn
-                </button>
-                <span className="admin-subtext">
-                  {getSubjectMatrixPreset(genType, genSubject).standardNote}
-                </span>
-              </div>
-              <div className="admin-field">
                 <label>Thời gian làm bài (phút)</label>
                 <input
                   type="number"
@@ -2613,9 +2465,46 @@ export function AdminDashboard() {
               <button
                 type="button"
                 className="button button-secondary button-small"
+                onClick={() => {
+                  const preset = getSubjectMatrixPreset(genType, genSubject);
+                  setGenMinutes(preset.minutes);
+                  const nextBp: Record<
+                    QuestionKind,
+                    {
+                      count: number;
+                      difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED';
+                      topic: string;
+                      pointsPerQuestion?: number;
+                      sectionTitle?: string;
+                    }
+                  > = {
+                    TRUE_FALSE: { count: 0, difficulty: 'ALL', topic: '' },
+                    SINGLE_CHOICE: { count: 0, difficulty: 'ALL', topic: '' },
+                    MATCHING: { count: 0, difficulty: 'ALL', topic: '' },
+                    SHORT_ANSWER: { count: 0, difficulty: 'ALL', topic: '' },
+                    ESSAY: { count: 0, difficulty: 'ALL', topic: '' },
+                  };
+                  for (const r of preset.rules) {
+                    nextBp[r.kind] = {
+                      count: r.count,
+                      difficulty: 'ALL',
+                      topic: '',
+                      pointsPerQuestion: r.pointsPerQuestion,
+                      sectionTitle: r.sectionTitle,
+                    };
+                  }
+                  setGenBlueprint(nextBp);
+                  showMsg('success', `Đã áp dụng: ${preset.standardNote}`);
+                }}
+              >
+                <Sparkles size={14} /> Ma trận chuẩn
+              </button>
+              <button
+                type="button"
+                className="button button-secondary button-small"
                 onClick={applyAvailablePreset}
               >
-                Tự điền theo kho hiện có
+                Điền theo kho hiện có
               </button>
               <label className="admin-checkbox">
                 <input
@@ -2623,93 +2512,94 @@ export function AdminDashboard() {
                   checked={genPublished}
                   onChange={(e) => setGenPublished(e.target.checked)}
                 />
-                Xuất bản đề ngay sau khi sinh
+                Xuất bản ngay
               </label>
             </div>
 
-            <h3>Ma trận dạng câu hỏi</h3>
-            <div className="admin-blueprint-head" aria-hidden="true">
-              <span>Dạng câu hỏi</span>
-              <span>Số câu</span>
-              <span>Độ khó</span>
-              <span>Lọc chủ đề</span>
-              <span>Trong kho</span>
+            <div className="admin-blueprint-table">
+              <div className="admin-blueprint-head" aria-hidden="true">
+                <span>Dạng câu hỏi</span>
+                <span>Số câu</span>
+                <span>Độ khó</span>
+                <span>Lọc chủ đề</span>
+                <span>Trong kho</span>
+              </div>
+              {ALL_KINDS.map((kind) => {
+                const availableCount = avail[kind] ?? 0;
+                const rule = genBlueprint[kind];
+                return (
+                  <div className="admin-blueprint-row" key={kind}>
+                    <div>
+                      <strong>{KIND_LABELS[kind]}</strong>
+                    </div>
+                    <div>
+                      <input
+                        type="number"
+                        aria-label={`Số câu dạng ${KIND_LABELS[kind]}`}
+                        className="admin-input"
+                        min={0}
+                        max={100}
+                        value={rule.count}
+                        onChange={(e) =>
+                          setGenBlueprint({
+                            ...genBlueprint,
+                            [kind]: { ...rule, count: Number(e.target.value) },
+                          })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <select
+                        aria-label={`Độ khó dạng ${KIND_LABELS[kind]}`}
+                        className="admin-select"
+                        value={rule.difficulty}
+                        onChange={(e) =>
+                          setGenBlueprint({
+                            ...genBlueprint,
+                            [kind]: {
+                              ...rule,
+                              difficulty: e.target.value as 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED',
+                            },
+                          })
+                        }
+                      >
+                        <option value="ALL">Mọi độ khó</option>
+                        <option value="BASIC">Cơ bản</option>
+                        <option value="STANDARD">Tiêu chuẩn</option>
+                        <option value="ADVANCED">Nâng cao</option>
+                      </select>
+                    </div>
+                    <div>
+                      <input
+                        aria-label={`Chủ đề dạng ${KIND_LABELS[kind]}`}
+                        className="admin-input"
+                        placeholder="Chủ đề (tùy chọn)"
+                        value={rule.topic}
+                        onChange={(e) =>
+                          setGenBlueprint({
+                            ...genBlueprint,
+                            [kind]: { ...rule, topic: e.target.value },
+                          })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <span
+                        className={`admin-tag ${
+                          rule.count > availableCount
+                            ? 'admin-tag-danger'
+                            : availableCount > 0
+                              ? 'admin-tag-success'
+                              : 'admin-tag-muted'
+                        }`}
+                      >
+                        {availableCount} câu
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            {ALL_KINDS.map((kind) => {
-              const availableCount = avail[kind] ?? 0;
-              const rule = genBlueprint[kind];
-              return (
-                <div className="admin-blueprint-row" key={kind}>
-                  <div>
-                    <strong>{KIND_LABELS[kind]}</strong>
-                  </div>
-                  <div>
-                    <input
-                      type="number"
-                      aria-label={`Số câu dạng ${KIND_LABELS[kind]}`}
-                      className="admin-input"
-                      min={0}
-                      max={100}
-                      value={rule.count}
-                      onChange={(e) =>
-                        setGenBlueprint({
-                          ...genBlueprint,
-                          [kind]: { ...rule, count: Number(e.target.value) },
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <select
-                      aria-label={`Độ khó dạng ${KIND_LABELS[kind]}`}
-                      className="admin-select"
-                      value={rule.difficulty}
-                      onChange={(e) =>
-                        setGenBlueprint({
-                          ...genBlueprint,
-                          [kind]: {
-                            ...rule,
-                            difficulty: e.target.value as 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED',
-                          },
-                        })
-                      }
-                    >
-                      <option value="ALL">Mọi độ khó</option>
-                      <option value="BASIC">Cơ bản</option>
-                      <option value="STANDARD">Tiêu chuẩn</option>
-                      <option value="ADVANCED">Nâng cao</option>
-                    </select>
-                  </div>
-                  <div>
-                    <input
-                      aria-label={`Chủ đề dạng ${KIND_LABELS[kind]}`}
-                      className="admin-input"
-                      placeholder="Chủ đề (tùy chọn)"
-                      value={rule.topic}
-                      onChange={(e) =>
-                        setGenBlueprint({
-                          ...genBlueprint,
-                          [kind]: { ...rule, topic: e.target.value },
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <span
-                      className={`admin-tag ${
-                        rule.count > availableCount
-                          ? 'admin-tag-danger'
-                          : availableCount > 0
-                            ? 'admin-tag-success'
-                            : 'admin-tag-muted'
-                      }`}
-                    >
-                      Kho có: {availableCount}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
 
             <div className="admin-blueprint-summary">
               <div className="admin-actions-inline">
@@ -2765,11 +2655,11 @@ export function AdminDashboard() {
                     <div className="admin-actions-inline">
                       <button
                         type="button"
-                        className="button button-primary button-small"
+                        className="button button-secondary button-small"
                         disabled={busy}
                         onClick={() => void handleBulkAccess({ examAccess: true, grade: g.grade })}
                       >
-                        Mở quyền Khối {g.grade}
+                        Mở quyền
                       </button>
                       <button
                         type="button"
@@ -2777,7 +2667,7 @@ export function AdminDashboard() {
                         disabled={busy || g.allowed === 0}
                         onClick={() => void handleBulkAccess({ examAccess: false, grade: g.grade })}
                       >
-                        Thu hồi Khối {g.grade}
+                        Thu hồi
                       </button>
                     </div>
                   )}
@@ -2967,15 +2857,12 @@ export function AdminDashboard() {
                           )}
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
-                            {u.grade && <span className="admin-tag">Khối {u.grade}</span>}
-                            {u.className && <span className="admin-tag">{u.className}</span>}
-                            {isStaff &&
-                              u.roles.map((r) => (
-                                <span className="admin-tag admin-tag-muted" key={r}>
-                                  {ROLE_LABELS[r] ?? r}
-                                </span>
-                              ))}
+                          <div>
+                            {isStaff
+                              ? u.roles.map((r) => ROLE_LABELS[r] ?? r).join(', ')
+                              : [u.grade ? `Khối ${u.grade}` : '', u.className ?? '']
+                                  .filter(Boolean)
+                                  .join(' · ') || '—'}
                           </div>
                           {(u.phone || u.email) && (
                             <span className="admin-subtext">
@@ -2985,34 +2872,23 @@ export function AdminDashboard() {
                         </td>
                         <td>
                           {u.onlineClasses && u.onlineClasses.length > 0 ? (
-                            <div className="admin-actions-inline">
-                              {u.onlineClasses.map((cls) => (
-                                <span className="admin-tag admin-tag-success" key={cls.id}>
-                                  {cls.title}
-                                </span>
-                              ))}
-                            </div>
+                            <span>{u.onlineClasses.map((cls) => cls.title).join(', ')}</span>
                           ) : (
-                            <span className="admin-subtext">Chưa ghi danh</span>
+                            <span className="admin-subtext">—</span>
                           )}
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
-                            {isStaff ? (
-                              <span className="admin-tag admin-tag-success">Toàn quyền</span>
-                            ) : (
-                              <span
-                                className={`admin-tag ${u.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
-                              >
-                                {u.examAccess ? 'Được làm đề' : 'Chưa cấp quyền'}
-                              </span>
-                            )}
+                          {!u.active ? (
+                            <span className="admin-tag admin-tag-danger">Đã khóa</span>
+                          ) : isStaff ? (
+                            <span className="admin-tag admin-tag-success">Toàn quyền</span>
+                          ) : (
                             <span
-                              className={`admin-tag ${u.active ? 'admin-tag-success' : 'admin-tag-danger'}`}
+                              className={`admin-tag ${u.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
                             >
-                              {u.active ? 'Hoạt động' : 'Đã khóa'}
+                              {u.examAccess ? 'Được làm đề' : 'Chưa cấp quyền'}
                             </span>
-                          </div>
+                          )}
                         </td>
                         <td>
                           <div className="admin-actions-inline">
@@ -3026,35 +2902,33 @@ export function AdminDashboard() {
                             {!isStaff && (
                               <button
                                 type="button"
-                                className={`button button-small ${u.examAccess ? 'button-secondary' : 'button-primary'}`}
+                                className="button button-secondary button-small"
                                 disabled={busy}
                                 onClick={() => void handleToggleUserExamAccess(u)}
                               >
-                                {u.examAccess ? 'Thu hồi quyền' : 'Cấp quyền'}
+                                {u.examAccess ? 'Thu hồi' : 'Cấp quyền'}
                               </button>
                             )}
-                            {(!isStaff || isSuperAdmin) && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="button button-secondary button-small"
-                                  disabled={busy || u.id === user.data?.id}
-                                  onClick={() => void handleToggleUserActive(u)}
-                                >
-                                  {u.active ? 'Khóa' : 'Mở khóa'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="button button-secondary button-small"
-                                  disabled={busy || u.id === user.data?.id}
-                                  onClick={() => {
-                                    setResetUserId(resetUserId === u.id ? null : u.id);
-                                    setResetPasswordVal('');
-                                  }}
-                                >
-                                  <KeyRound size={14} /> Đổi mật khẩu
-                                </button>
-                              </>
+                            {(!isStaff || isSuperAdmin) && u.id !== user.data?.id && (
+                              <RowActionMenu
+                                disabled={busy}
+                                ariaLabel={`Thao tác khác cho ${u.fullName}`}
+                                items={[
+                                  {
+                                    label: 'Đổi mật khẩu',
+                                    onClick: () => {
+                                      setResetUserId(resetUserId === u.id ? null : u.id);
+                                      setResetPasswordVal('');
+                                    },
+                                  },
+                                  {
+                                    label: u.active ? 'Khóa tài khoản' : 'Mở khóa tài khoản',
+                                    danger: u.active,
+                                    dividerBefore: true,
+                                    onClick: () => void handleToggleUserActive(u),
+                                  },
+                                ]}
+                              />
                             )}
                           </div>
                           {resetUserId === u.id && (

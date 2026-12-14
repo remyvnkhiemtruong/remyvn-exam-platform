@@ -159,9 +159,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
             className="brand"
             onClick={() => setMenu(false)}
           >
-            <span className="brand-icon">
-              <BookOpen size={23} aria-hidden="true" />
-            </span>
+            <BookOpen size={18} aria-hidden="true" />
             <span>
               {site.name}
               {site.school && <small>{site.school}</small>}
@@ -206,7 +204,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                     onClick={() => setMenu(false)}
                     aria-current={pathname.startsWith('/online-class') ? 'page' : undefined}
                   >
-                    Lớp học trực tuyến
+                    Lớp học
                   </Link>
                 )}
                 <Link
@@ -214,7 +212,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                   onClick={() => setMenu(false)}
                   aria-current={pathname.startsWith('/discussions') ? 'page' : undefined}
                 >
-                  Trao đổi với giáo viên
+                  Trao đổi
                 </Link>
                 <Link
                   href="/student"
@@ -222,7 +220,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                   onClick={() => setMenu(false)}
                   aria-current={pathname.startsWith('/student') ? 'page' : undefined}
                 >
-                  Hồ sơ cá nhân
+                  Hồ sơ
                 </Link>
               </>
             ) : null}
@@ -232,9 +230,10 @@ export function SiteShell({ children }: { children: ReactNode }) {
               type="button"
               className="icon-button"
               onClick={toggleTheme}
+              title={dark ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}
               aria-label={dark ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}
             >
-              {dark ? <Sun size={19} aria-hidden="true" /> : <Moon size={19} aria-hidden="true" />}
+              {dark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
             </button>
             {user.isPending ? null : user.data ? (
               <>
@@ -252,6 +251,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   className="icon-button"
+                  title="Đăng xuất"
                   aria-label="Đăng xuất"
                   disabled={loggingOut}
                   onClick={() => void logout()}
@@ -272,20 +272,8 @@ export function SiteShell({ children }: { children: ReactNode }) {
           </p>
         )}
         {linkSuccess && (
-          <p
-            role="status"
-            style={{
-              margin: 0,
-              padding: '8px 16px',
-              textAlign: 'center',
-              fontSize: '0.88rem',
-              fontWeight: 600,
-              background: '#dcfce7',
-              color: '#166534',
-              borderBottom: '1px solid #bbf7d0',
-            }}
-          >
-            Đã liên kết tài khoản Google thành công!
+          <p role="status" className="site-header-notice">
+            Đã liên kết tài khoản Google thành công.
           </p>
         )}
       </header>

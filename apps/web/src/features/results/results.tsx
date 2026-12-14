@@ -37,14 +37,7 @@ export function Results({ attemptId }: { attemptId: string }) {
 
   if (user.data?.mustChangePassword || user.data?.mustLinkGoogle) {
     return (
-      <div
-        className="portal-shell"
-        style={{
-          minHeight: '100dvh',
-          background: 'var(--background)',
-          color: 'var(--text)',
-        }}
-      >
+      <div className="portal-shell results-viewport">
         <FirstLoginPasswordModal user={user.data} />
         <GoogleLinkModal user={user.data} />
       </div>
@@ -53,17 +46,7 @@ export function Results({ attemptId }: { attemptId: string }) {
 
   if (user.isPending || (user.data && result.isPending)) {
     return (
-      <div
-        className="portal-shell"
-        role="status"
-        style={{
-          minHeight: '100dvh',
-          display: 'grid',
-          placeItems: 'center',
-          background: 'var(--background)',
-          color: 'var(--text)',
-        }}
-      >
+      <div className="portal-shell results-viewport" role="status">
         Đang tải kết quả...
       </div>
     );
@@ -71,17 +54,7 @@ export function Results({ attemptId }: { attemptId: string }) {
 
   if (!user.data) {
     return (
-      <div
-        className="portal-shell"
-        style={{
-          minHeight: '100dvh',
-          display: 'grid',
-          placeItems: 'center',
-          padding: '24px',
-          background: 'var(--background)',
-          color: 'var(--text)',
-        }}
-      >
+      <div className="portal-shell results-viewport">
         <div style={{ textAlign: 'center', display: 'grid', gap: '14px' }}>
           <h1>Kết quả cá nhân</h1>
           <Link
@@ -97,17 +70,7 @@ export function Results({ attemptId }: { attemptId: string }) {
 
   if (result.error || !result.data) {
     return (
-      <div
-        className="portal-shell"
-        style={{
-          minHeight: '100dvh',
-          display: 'grid',
-          placeItems: 'center',
-          padding: '24px',
-          background: 'var(--background)',
-          color: 'var(--text)',
-        }}
-      >
+      <div className="portal-shell results-viewport">
         <div style={{ width: '100%', maxWidth: '480px', display: 'grid', gap: '16px' }}>
           <Failure
             message={result.error?.message ?? 'Chưa có kết quả.'}
@@ -137,21 +100,11 @@ export function Results({ attemptId }: { attemptId: string }) {
     r.grade.autoPoints > 0 || r.grade.maxPoints > essayMaxTotal;
 
   return (
-    <div
-      className="portal-shell"
-      style={{
-        minHeight: '100dvh',
-        display: 'grid',
-        placeItems: 'center',
-        padding: '24px',
-        background: 'var(--background)',
-        color: 'var(--text)',
-      }}
-    >
-      <div style={{ width: '100%', maxWidth: hasAnyEssayFeedback ? '600px' : '480px' }}>
+    <div className="portal-shell results-viewport">
+      <div style={{ width: '100%', maxWidth: hasAnyEssayFeedback ? '560px' : '460px' }}>
         <section
           className="vsat-result-card"
-          style={hasAnyEssayFeedback ? { maxWidth: '600px' } : undefined}
+          style={hasAnyEssayFeedback ? { maxWidth: '560px' } : undefined}
           aria-label="Thông tin thí sinh và điểm thi"
         >
           <h2>Thông tin thí sinh</h2>
@@ -192,10 +145,8 @@ export function Results({ attemptId }: { attemptId: string }) {
                         : 'Chờ chấm'}
                     </strong>
                   </div>
-                  {item.comment.trim() ? (
+                  {item.comment.trim() && (
                     <div className="vsat-essay-feedback-comment">{item.comment}</div>
-                  ) : (
-                    <div className="vsat-essay-feedback-empty">Chưa có nhận xét bổ sung.</div>
                   )}
                 </div>
               ))}
@@ -203,7 +154,7 @@ export function Results({ attemptId }: { attemptId: string }) {
           )}
         </section>
         <div className="vsat-result-exit-row" style={{ textAlign: 'center', marginTop: '20px' }}>
-          <Link className="button vsat-exit-button" href={exitHref}>
+          <Link className="button button-secondary" href={exitHref}>
             Thoát
           </Link>
         </div>

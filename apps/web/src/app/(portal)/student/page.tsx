@@ -6,7 +6,8 @@ import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure } from '@/components/common';
 import { useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, Clock3, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { ArrowRight, ShieldAlert } from 'lucide-react';
+import { formatDateTimeShort } from '@/lib/format';
 import {
   ATTEMPT_STATUS_LABELS,
   formatExamCode,
@@ -45,19 +46,19 @@ export default function Student() {
     enabled: !!user.data && !isStaff && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
   });
   if (isStaff) return null;
+  const allAttempts = attempts.data?.items ?? [];
+  const inProgressCount = allAttempts.filter((a) => a.status === 'IN_PROGRESS').length;
+  const finishedCount = allAttempts.filter((a) => a.status !== 'IN_PROGRESS').length;
+  const visibleAttempts = allAttempts.filter(
+    (a) =>
+      filter === 'ALL' ||
+      (filter === 'FINISHED' ? a.status !== 'IN_PROGRESS' : a.status === filter),
+  );
+
   return (
     <div className="container section student-dashboard">
-      <div className="dashboard-heading">
-        <div>
-          <p className="eyebrow">
-            HỒ SƠ HỌC SINH
-            {user.data?.className ? ` · LỚP ${user.data.className}` : ''}
-          </p>
-          <h1>{user.data?.fullName ?? 'Hồ sơ cá nhân'}</h1>
-        </div>
-        <Link className="button button-secondary" href="/contests">
-          <BookOpen size={17} /> Xem lịch kỳ thi
-        </Link>
+      <div className="portal-page-bar">
+        <h1>{user.data?.fullName ?? 'Hồ sơ cá nhân'}</h1>
       </div>
       {user.isPending ? (
         <div className="catalog-loading" role="status">
@@ -75,77 +76,70 @@ export default function Student() {
         </div>
       ) : (
         <>
-          <section
-            style={{
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
-              borderRadius: '12px',
-              padding: '20px',
-              marginBottom: '20px',
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-              gap: '12px 20px',
-            }}
-            aria-label="Thông tin học sinh"
-          >
+          <dl className="student-profile-grid" aria-label="Thông tin học sinh">
             <div>
-              <div className="portal-table-sub">Tên đăng nhập</div>
-              <strong>{user.data.username}</strong>
+              <dt>Tên đăng nhập</dt>
+              <dd>{user.data.username}</dd>
             </div>
-            <div>
-              <div className="portal-table-sub">Khối / Lớp</div>
-              <strong>
-                {user.data.grade ? `Khối ${user.data.grade}` : '—'}
-                {user.data.className ? ` · ${user.data.className}` : ''}
-              </strong>
-            </div>
-            <div>
-              <div className="portal-table-sub">Ngày sinh</div>
-              <strong>{user.data.dateOfBirth || 'Chưa cập nhật'}</strong>
-            </div>
-            <div>
-              <div className="portal-table-sub">Số điện thoại</div>
-              <strong>{user.data.phone || 'Chưa cập nhật'}</strong>
-            </div>
-            <div>
-              <div className="portal-table-sub">Email</div>
-              <strong>{user.data.email || 'Chưa cập nhật'}</strong>
-            </div>
-            <div>
-              <div className="portal-table-sub">Trường học</div>
-              <strong>{user.data.schoolName || 'Chưa cập nhật'}</strong>
-            </div>
-            <div>
-              <div className="portal-table-sub">Tài khoản Google</div>
-              {user.data.googleLinked ? (
-                <span className="status-badge status-badge-done">
-                  Đã liên kết: {user.data.googleEmail}
-                </span>
-              ) : (
-                <span className="status-badge">Chưa liên kết</span>
-              )}
-            </div>
-            <div style={{ gridColumn: '1 / -1' }}>
-              <div className="portal-table-sub" style={{ marginBottom: '6px' }}>
-                Lớp học trực tuyến đang học
+            {(user.data.grade || user.data.className) && (
+              <div>
+                <dt>Khối / Lớp</dt>
+                <dd>
+                  {[user.data.grade ? `Khối ${user.data.grade}` : '', user.data.className ?? '']
+                    .filter(Boolean)
+                    .join(' · ')}
+                </dd>
               </div>
-              {onlineClasses.data?.items.length ? (
-                <div className="portal-table-badges">
+            )}
+            {user.data.dateOfBirth && (
+              <div>
+                <dt>Ngày sinh</dt>
+                <dd>{user.data.dateOfBirth}</dd>
+              </div>
+            )}
+            {user.data.phone && (
+              <div>
+                <dt>Số điện thoại</dt>
+                <dd>{user.data.phone}</dd>
+              </div>
+            )}
+            {user.data.email && (
+              <div>
+                <dt>Email</dt>
+                <dd>{user.data.email}</dd>
+              </div>
+            )}
+            {user.data.schoolName && (
+              <div>
+                <dt>Trường học</dt>
+                <dd>{user.data.schoolName}</dd>
+              </div>
+            )}
+            <div>
+              <dt>Tài khoản Google</dt>
+              <dd>
+                {user.data.googleLinked ? (
+                  <span className="status-badge status-badge-done">
+                    {user.data.googleEmail || 'Đã liên kết'}
+                  </span>
+                ) : (
+                  <span className="status-badge">Chưa liên kết</span>
+                )}
+              </dd>
+            </div>
+            {onlineClasses.data?.items.length ? (
+              <div style={{ gridColumn: '1 / -1' }}>
+                <dt style={{ marginBottom: '6px' }}>Lớp học đang theo học</dt>
+                <dd className="portal-table-badges">
                   {onlineClasses.data.items.map((cls) => (
-                    <Link
-                      key={cls.id}
-                      href="/online-class"
-                      className="status-badge status-badge-progress"
-                    >
+                    <Link key={cls.id} href="/online-class" className="student-class-link">
                       {cls.title} ({cls.subjectName})
                     </Link>
                   ))}
-                </div>
-              ) : (
-                <span className="portal-table-sub">Chưa ghi danh lớp học trực tuyến nào.</span>
-              )}
-            </div>
-          </section>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
 
           {user.data.roles.includes('STUDENT') &&
             !user.data.roles.includes('ADMIN') &&
@@ -154,7 +148,7 @@ export default function Student() {
               ? user.data.accessScope === 'NONE'
               : user.data.examAccess === false &&
                 !onlineClasses.data?.items.length &&
-                !attempts.data?.items.length) && (
+                !allAttempts.length) && (
               <div role="status" className="notice-warning">
                 <ShieldAlert size={20} />
                 <div>
@@ -163,50 +157,33 @@ export default function Student() {
                 </div>
               </div>
             )}
-          {attempts.data && (
-            <div className="dashboard-summary">
-              <div>
-                <Clock3 size={22} />
-                <strong>
-                  {attempts.data.items.filter((a) => a.status === 'IN_PROGRESS').length}
-                </strong>
-                <span>Bài đang làm</span>
+
+          <div style={{ marginBottom: '12px' }}>
+            <h2 style={{ margin: '0 0 10px', fontSize: '1.1rem' }}>Bài làm gần đây</h2>
+            {allAttempts.length > 0 && (
+              <div className="portal-tabs" role="tablist" aria-label="Lọc bài làm">
+                {(
+                  [
+                    ['ALL', `Tất cả (${allAttempts.length})`],
+                    ['IN_PROGRESS', `Đang làm (${inProgressCount})`],
+                    ['FINISHED', `Đã kết thúc (${finishedCount})`],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    className="portal-tab"
+                    aria-selected={filter === value}
+                    onClick={() => setFilter(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-              <div>
-                <CheckCircle2 size={22} />
-                <strong>
-                  {attempts.data.items.filter((a) => a.status !== 'IN_PROGRESS').length}
-                </strong>
-                <span>Bài đã kết thúc</span>
-              </div>
-              <div>
-                <BookOpen size={22} />
-                <strong>
-                  {new Set(attempts.data.items.map((a) => a.typeCode ?? 'VSAT')).size}
-                </strong>
-                <span>Kỳ thi trong danh sách</span>
-              </div>
-            </div>
-          )}
-          <div className="dashboard-list-heading">
-            <h2>Bài làm gần đây</h2>
-            <nav className="dashboard-filters" aria-label="Lọc bài làm">
-              {[
-                ['ALL', 'Tất cả'],
-                ['IN_PROGRESS', 'Đang làm'],
-                ['FINISHED', 'Đã kết thúc'],
-              ].map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={filter === value}
-                  onClick={() => setFilter(value!)}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
+            )}
           </div>
+
           {attempts.error ? (
             <Failure message={attempts.error.message} onRetry={() => void attempts.refetch()} />
           ) : attempts.isPending ? (
@@ -214,20 +191,14 @@ export default function Student() {
               <div className="skeleton-row" />
               <div className="skeleton-row" />
             </div>
-          ) : attempts.data?.items.length ? (
-            attempts.data.items
-              .filter(
-                (a) =>
-                  filter === 'ALL' ||
-                  (filter === 'FINISHED' ? a.status !== 'IN_PROGRESS' : a.status === filter),
-              )
-              .map((a) => (
+          ) : allAttempts.length ? (
+            visibleAttempts.length ? (
+              visibleAttempts.map((a) => (
                 <article className="attempt-item" key={a.id}>
                   <div>
                     <h3>{a.title}</h3>
                     <p>
-                      {formatExamCode(a.typeCode)} ·{' '}
-                      {new Date(a.startedAt).toLocaleString('vi-VN')}{' '}
+                      {formatExamCode(a.typeCode)} · {formatDateTimeShort(a.startedAt)}{' '}
                       <span
                         className={`status-badge ${
                           a.status === 'IN_PROGRESS' ? 'status-badge-progress' : 'status-badge-done'
@@ -246,6 +217,21 @@ export default function Student() {
                   </Link>
                 </article>
               ))
+            ) : (
+              <Empty
+                title="Chưa có bài làm ở trạng thái này"
+                description="Chuyển bộ lọc để xem toàn bộ lịch sử làm bài."
+                action={
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => setFilter('ALL')}
+                  >
+                    Xem tất cả
+                  </button>
+                }
+              />
+            )
           ) : (
             <Empty
               title="Bạn chưa làm bài nào"
@@ -257,26 +243,6 @@ export default function Student() {
               }
             />
           )}
-          {attempts.data?.items.length &&
-          !attempts.data.items.some(
-            (a) =>
-              filter === 'ALL' ||
-              (filter === 'FINISHED' ? a.status !== 'IN_PROGRESS' : a.status === filter),
-          ) ? (
-            <Empty
-              title="Chưa có bài làm ở trạng thái này"
-              description="Chuyển bộ lọc để xem toàn bộ lịch sử làm bài."
-              action={
-                <button
-                  type="button"
-                  className="button button-secondary button-small"
-                  onClick={() => setFilter('ALL')}
-                >
-                  Xem tất cả
-                </button>
-              }
-            />
-          ) : null}
         </>
       )}
     </div>

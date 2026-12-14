@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Calendar, Clock3, KeyRound, Lock, Search, Trophy, X } from 'lucide-react';
+import { ArrowRight, Calendar, Lock, Search, X } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
+import { formatDateTimeShort, formatSessionRange } from '@/lib/format';
 
 type PublicContest = {
   id: string;
@@ -89,7 +90,9 @@ export default function ContestsPage() {
     enabled: Boolean(scoreboardContest?.id),
   });
 
-  const allItems = (contests.data?.items ?? []).filter((c) => {
+  const rawItems = contests.data?.items ?? [];
+  const hasPrivateContests = rawItems.some((c) => c.isPrivate);
+  const allItems = rawItems.filter((c) => {
     if (hidePrivate && c.isPrivate) return false;
     if (search.trim()) {
       const q = search.trim().toLowerCase();
@@ -105,29 +108,29 @@ export default function ContestsPage() {
 
   if (isStaff) return null;
 
+  function renderContestMeta(c: PublicContest) {
+    const parts = [`Mã: ${c.code}`];
+    if (c.isPrivate) parts.push('Riêng tư');
+    if (c.requiresAccessCode) parts.push('Cần mã');
+    return parts.join(' · ');
+  }
+
   return (
     <div className="container section">
       <div className="portal-page-bar">
-        <PageHeading eyebrow="LỊCH THI & PHÒNG THI" title="Kỳ thi" />
-        {user.data && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                fontSize: '0.875rem',
-                color: 'var(--muted)',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={hidePrivate}
-                onChange={(e) => setHidePrivate(e.target.checked)}
-              />
-              Ẩn kỳ thi riêng tư
-            </label>
+        <PageHeading title="Kỳ thi" />
+        {user.data && rawItems.length > 0 && (
+          <div className="portal-filter-bar">
+            {hasPrivateContests && (
+              <label className="portal-check-inline">
+                <input
+                  type="checkbox"
+                  checked={hidePrivate}
+                  onChange={(e) => setHidePrivate(e.target.checked)}
+                />
+                Ẩn kỳ thi riêng tư
+              </label>
+            )}
             <div style={{ position: 'relative', maxWidth: '100%' }}>
               <Search
                 size={15}
@@ -213,20 +216,18 @@ export default function ContestsPage() {
           }
         />
       ) : (
-        <div style={{ display: 'grid', gap: '32px' }}>
-          {/* ĐANG DIỄN RA */}
-          <section>
-            <h2 style={{ marginBottom: '12px', fontSize: '1.15rem' }}>
-              Đang diễn ra ({running.length})
-            </h2>
-            {running.length ? (
+        <div style={{ display: 'grid', gap: '28px' }}>
+          {running.length > 0 && (
+            <section>
+              <h2 style={{ marginBottom: '10px', fontSize: '1.05rem' }}>
+                Đang diễn ra ({running.length})
+              </h2>
               <div className="portal-table-wrap">
                 <table className="portal-table">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
-                      <th>Thời gian & Thời lượng</th>
-                      <th>Phân loại</th>
+                      <th>Thời gian</th>
                       <th style={{ textAlign: 'right' }}>Thao tác</th>
                     </tr>
                   </thead>
@@ -235,28 +236,14 @@ export default function ContestsPage() {
                       <tr key={c.id}>
                         <td>
                           <strong>{c.title}</strong>
-                          <div className="portal-table-sub">Mã: {c.code}</div>
+                          <div className="portal-table-sub">{renderContestMeta(c)}</div>
                           {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td>
-                          <div>
-                            <Clock3 size={13} aria-hidden="true" /> Kết thúc:{' '}
-                            {new Date(c.endsAt).toLocaleString('vi-VN')}
-                          </div>
+                          <div>Đến {formatDateTimeShort(c.endsAt)}</div>
                           {c.timeLimitMinutes && (
-                            <div className="portal-table-sub">{c.timeLimitMinutes} phút làm bài</div>
+                            <div className="portal-table-sub">{c.timeLimitMinutes} phút</div>
                           )}
-                        </td>
-                        <td>
-                          <div className="portal-table-badges">
-                            <span className="status-badge status-badge-progress">Đang diễn ra</span>
-                            {c.isPrivate && <span className="status-badge">Riêng tư</span>}
-                            {c.requiresAccessCode && (
-                              <span className="status-badge">
-                                <KeyRound size={12} aria-hidden="true" /> Cần mã
-                              </span>
-                            )}
-                          </div>
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           {c.examId ? (
@@ -275,24 +262,20 @@ export default function ContestsPage() {
                   </tbody>
                 </table>
               </div>
-            ) : (
-              <p className="detail-mode-note">Hiện chưa có kỳ thi nào đang diễn ra.</p>
-            )}
-          </section>
+            </section>
+          )}
 
-          {/* SẮP DIỄN RA */}
-          <section>
-            <h2 style={{ marginBottom: '12px', fontSize: '1.15rem' }}>
-              Sắp diễn ra ({upcoming.length})
-            </h2>
-            {upcoming.length ? (
+          {upcoming.length > 0 && (
+            <section>
+              <h2 style={{ marginBottom: '10px', fontSize: '1.05rem' }}>
+                Sắp diễn ra ({upcoming.length})
+              </h2>
               <div className="portal-table-wrap">
                 <table className="portal-table">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
-                      <th>Thời gian mở</th>
-                      <th>Phân loại</th>
+                      <th>Thời gian</th>
                       <th style={{ textAlign: 'right' }}>Trạng thái</th>
                     </tr>
                   </thead>
@@ -301,48 +284,29 @@ export default function ContestsPage() {
                       <tr key={c.id}>
                         <td>
                           <strong>{c.title}</strong>
-                          <div className="portal-table-sub">Mã: {c.code}</div>
+                          <div className="portal-table-sub">{renderContestMeta(c)}</div>
                           {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td>
-                          <div>
-                            <Calendar size={13} aria-hidden="true" />{' '}
-                            {new Date(c.startsAt).toLocaleString('vi-VN')}
-                          </div>
+                          <div>{formatSessionRange(c.startsAt, c.endsAt)}</div>
                           {c.timeLimitMinutes && (
-                            <div className="portal-table-sub">{c.timeLimitMinutes} phút làm bài</div>
+                            <div className="portal-table-sub">{c.timeLimitMinutes} phút</div>
                           )}
                         </td>
-                        <td>
-                          <div className="portal-table-badges">
-                            {c.isPrivate && <span className="status-badge">Riêng tư</span>}
-                            {c.requiresAccessCode && (
-                              <span className="status-badge">
-                                <KeyRound size={12} aria-hidden="true" /> Cần mã
-                              </span>
-                            )}
-                            {!c.isPrivate && !c.requiresAccessCode && (
-                              <span className="portal-table-sub">Mở</span>
-                            )}
-                          </div>
-                        </td>
                         <td style={{ textAlign: 'right' }}>
-                          <span className="status-badge">Chờ đến giờ mở</span>
+                          <span className="portal-table-sub">Chờ giờ mở</span>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            ) : (
-              <p className="detail-mode-note">Hiện chưa có lịch kỳ thi sắp diễn ra.</p>
-            )}
-          </section>
+            </section>
+          )}
 
-          {/* ĐÃ KẾT THÚC */}
           {ended.length > 0 && (
             <section>
-              <h2 style={{ marginBottom: '12px', fontSize: '1.15rem' }}>
+              <h2 style={{ marginBottom: '10px', fontSize: '1.05rem' }}>
                 Đã kết thúc ({ended.length})
               </h2>
               <div className="portal-table-wrap">
@@ -351,7 +315,6 @@ export default function ContestsPage() {
                     <tr>
                       <th>Kỳ thi</th>
                       <th>Thời gian</th>
-                      <th>Trạng thái</th>
                       <th style={{ textAlign: 'right' }}>Thao tác</th>
                     </tr>
                   </thead>
@@ -360,17 +323,11 @@ export default function ContestsPage() {
                       <tr key={c.id}>
                         <td>
                           <strong>{c.title}</strong>
-                          <div className="portal-table-sub">Mã: {c.code}</div>
+                          <div className="portal-table-sub">{renderContestMeta(c)}</div>
                           {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td>
-                          <div>{new Date(c.startsAt).toLocaleString('vi-VN')}</div>
-                          <div className="portal-table-sub">
-                            Kết thúc: {new Date(c.endsAt).toLocaleString('vi-VN')}
-                          </div>
-                        </td>
-                        <td>
-                          <span className="status-badge status-badge-done">Đã kết thúc</span>
+                          <div>{formatSessionRange(c.startsAt, c.endsAt)}</div>
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           <div
@@ -388,10 +345,10 @@ export default function ContestsPage() {
                             {c.scoreboardAvailable && (
                               <button
                                 type="button"
-                                className="button button-primary button-small"
+                                className="button button-secondary button-small"
                                 onClick={() => setScoreboardContest(c)}
                               >
-                                <Trophy size={14} aria-hidden="true" /> Bảng xếp hạng
+                                Bảng xếp hạng
                               </button>
                             )}
                             {!c.scoreboardAvailable && !(c.virtualAvailable && c.examId) && (
@@ -428,8 +385,8 @@ export default function ContestsPage() {
               }}
             >
               <div>
-                <span className="eyebrow">BẢNG XẾP HẠNG CHÍNH THỨC</span>
-                <h2 style={{ margin: '4px 0 0' }}>{scoreboardContest.title}</h2>
+                <h2 style={{ margin: 0, fontSize: '1.15rem' }}>{scoreboardContest.title}</h2>
+                <div className="portal-table-sub">Bảng xếp hạng</div>
               </div>
               <button
                 type="button"

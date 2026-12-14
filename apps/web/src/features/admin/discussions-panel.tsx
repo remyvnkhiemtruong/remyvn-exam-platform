@@ -3,16 +3,15 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  BookOpen,
   CheckCircle2,
   MessageSquare,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
-  User as UserIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { formatDateTimeShort } from '@/lib/format';
 import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 
 type AdminDiscussionSummary = {
@@ -187,81 +186,71 @@ export function DiscussionsPanel() {
         </div>
       )}
 
-      {/* Filter & search bar */}
-      <section className="admin-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
-          <div className="admin-actions-inline">
-            {(
-              [
-                ['ALL', `Tất cả (${stats.totalCount})`],
-                ['OPEN', `Chờ trả lời (${stats.openCount})`],
-                ['ANSWERED', `Đã trả lời (${stats.answeredCount})`],
-                ['RESOLVED', `Đã giải quyết (${stats.resolvedCount})`],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                className={`button button-small ${statusFilter === val ? 'button-primary' : 'button-secondary'}`}
-                onClick={() => setStatusFilter(val)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+      {/* Filter tabs & search */}
+      <div className="admin-subtabs" role="tablist" aria-label="Lọc trạng thái trao đổi">
+        {(
+          [
+            ['ALL', `Tất cả (${stats.totalCount})`],
+            ['OPEN', `Chờ trả lời (${stats.openCount})`],
+            ['ANSWERED', `Đã trả lời (${stats.answeredCount})`],
+            ['RESOLVED', `Đã giải quyết (${stats.resolvedCount})`],
+          ] as const
+        ).map(([val, label]) => (
+          <button
+            key={val}
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === val}
+            className="admin-subtab"
+            onClick={() => setStatusFilter(val)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
-          <div className="admin-actions-inline">
-            <select
-              className="admin-input"
-              aria-label="Lọc nguồn thắc mắc"
-              style={{ width: 'auto' }}
-              value={sourceFilter}
-              onChange={(e) =>
-                setSourceFilter(e.target.value as 'ALL' | 'PRACTICE' | 'GENERAL')
-              }
-            >
-              <option value="ALL">Mọi nguồn câu hỏi</option>
-              <option value="PRACTICE">Từ chế độ luyện tập</option>
-              <option value="GENERAL">Trao đổi chung</option>
-            </select>
-            <div style={{ position: 'relative', minWidth: '220px' }}>
-              <Search
-                size={14}
-                aria-hidden="true"
-                style={{
-                  position: 'absolute',
-                  left: '10px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  color: 'var(--muted)',
-                }}
-              />
-              <input
-                className="admin-input"
-                style={{ paddingLeft: '30px' }}
-                placeholder="Tìm tên học sinh, câu hỏi..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              className="button button-secondary button-small"
-              onClick={() => void refreshAll()}
-            >
-              <RefreshCw size={14} aria-hidden="true" /> Làm mới
-            </button>
-          </div>
+      <div className="admin-toolbar" style={{ marginBottom: 0 }}>
+        <div style={{ position: 'relative', flex: '1 1 220px', maxWidth: '300px' }}>
+          <Search
+            size={14}
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: '10px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--muted)',
+            }}
+          />
+          <input
+            className="admin-input"
+            style={{ paddingLeft: '30px' }}
+            placeholder="Tìm học sinh, câu hỏi..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </div>
-      </section>
+        <select
+          className="admin-select"
+          aria-label="Lọc nguồn thắc mắc"
+          style={{ width: 'auto' }}
+          value={sourceFilter}
+          onChange={(e) => setSourceFilter(e.target.value as 'ALL' | 'PRACTICE' | 'GENERAL')}
+        >
+          <option value="ALL">Mọi nguồn</option>
+          <option value="PRACTICE">Từ luyện tập</option>
+          <option value="GENERAL">Trao đổi chung</option>
+        </select>
+        <button
+          type="button"
+          className="icon-button"
+          title="Làm mới"
+          aria-label="Làm mới danh sách trao đổi"
+          onClick={() => void refreshAll()}
+        >
+          <RefreshCw size={15} aria-hidden="true" />
+        </button>
+      </div>
 
       {/* Split inbox */}
       {listQuery.isPending ? (
@@ -289,6 +278,10 @@ export function DiscussionsPanel() {
             {items.map((t) => {
               const isActive = t.id === activeId;
               const meta = STATUS_META[t.status];
+              const subParts = [
+                `${t.student.fullName}${t.student.className ? ` (${t.student.className})` : ''}`,
+                t.questionNumber !== null ? `Câu ${t.questionNumber}` : '',
+              ].filter(Boolean);
               return (
                 <button
                   key={t.id}
@@ -298,27 +291,10 @@ export function DiscussionsPanel() {
                 >
                   <div className="discussion-list-head">
                     <span className={`admin-tag ${meta.tagClass}`}>{meta.label}</span>
-                    <span className="admin-sub">
-                      {new Date(t.lastMessageAt).toLocaleString('vi-VN', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        day: '2-digit',
-                        month: '2-digit',
-                      })}
-                    </span>
+                    <span className="admin-sub">{formatDateTimeShort(t.lastMessageAt)}</span>
                   </div>
                   <strong className="discussion-list-title">{t.title}</strong>
-                  <div className="discussion-list-meta">
-                    <span>
-                      <UserIcon size={11} aria-hidden="true" /> {t.student.fullName}
-                      {t.student.className ? ` (${t.student.className})` : ''}
-                    </span>
-                    {t.questionNumber !== null && (
-                      <span className="admin-tag admin-tag-info">
-                        <BookOpen size={11} aria-hidden="true" /> Câu {t.questionNumber}
-                      </span>
-                    )}
-                  </div>
+                  <div className="discussion-list-meta">{subParts.join(' · ')}</div>
                   {t.lastMessage && (
                     <div className="discussion-list-preview">{t.lastMessage.content}</div>
                   )}
@@ -336,19 +312,17 @@ export function DiscussionsPanel() {
               <>
                 <div className="discussion-detail-header">
                   <div>
-                    <div className="admin-actions-inline" style={{ marginBottom: '6px' }}>
+                    <h2 style={{ margin: 0, fontSize: '1.05rem' }}>{detail.title}</h2>
+                    <div className="discussion-list-meta" style={{ marginTop: '6px' }}>
                       <span className={`admin-tag ${STATUS_META[detail.status].tagClass}`}>
                         {STATUS_META[detail.status].label}
                       </span>
-                      <span className="admin-tag admin-tag-muted">
+                      <span>
                         {detail.student.fullName} ({detail.student.username})
                         {detail.student.className ? ` · ${detail.student.className}` : ''}
                       </span>
-                      {detail.onlineClass && (
-                        <span className="admin-tag admin-tag-info">{detail.onlineClass.title}</span>
-                      )}
+                      {detail.onlineClass && <span>· {detail.onlineClass.title}</span>}
                     </div>
-                    <h2 style={{ margin: 0, fontSize: '1.08rem' }}>{detail.title}</h2>
                   </div>
                   <div className="admin-actions-inline">
                     {detail.status !== 'RESOLVED' ? (
@@ -358,7 +332,7 @@ export function DiscussionsPanel() {
                         disabled={busy}
                         onClick={() => void handleChangeStatus('RESOLVED')}
                       >
-                        <CheckCircle2 size={14} aria-hidden="true" /> Đánh dấu đã giải quyết
+                        <CheckCircle2 size={14} aria-hidden="true" /> Đã giải quyết
                       </button>
                     ) : (
                       <button
@@ -397,9 +371,9 @@ export function DiscussionsPanel() {
                       >
                         <div className="discussion-bubble-head">
                           <strong>
-                            {m.authorName} {isTeacher ? '(Giáo viên)' : '(Học sinh)'}
+                            {m.authorName} · {isTeacher ? 'Giáo viên' : 'Học sinh'}
                           </strong>
-                          <span>{new Date(m.createdAt).toLocaleString('vi-VN')}</span>
+                          <span>{formatDateTimeShort(m.createdAt)}</span>
                         </div>
                         <div className="discussion-bubble-body">{m.content}</div>
                       </div>

@@ -25,25 +25,14 @@ export function LatexToolbar({
   onInsert: (snippet: string) => void;
 }) {
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        gap: '6px',
-        marginBottom: '6px',
-      }}
-    >
-      <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--muted)' }}>
-        Chèn LaTeX:
-      </span>
+    <div className="latex-toolbar-strip">
+      <span className="latex-toolbar-label">LaTeX:</span>
       {LATEX_SNIPPETS.map((s) => (
         <button
           key={s.label}
           type="button"
           title={s.title}
-          className="button button-secondary button-small"
-          style={{ padding: '2px 8px', minHeight: '26px', fontSize: '0.78rem' }}
+          className="latex-toolbar-btn"
           onClick={() => onInsert(s.snippet)}
         >
           {s.label}

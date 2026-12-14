@@ -65,10 +65,9 @@ export function ExamSettingsPanel() {
         </div>
       )}
       <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>Hiển thị loại kỳ thi</h2>
-          <p>Loại kỳ thi đang tắt sẽ ẩn khỏi thanh điều hướng và danh mục của học sinh.</p>
-        </div>
+        <p className="admin-sub" style={{ margin: '0 0 12px' }}>
+          Loại kỳ thi đang tắt sẽ ẩn khỏi danh mục của học sinh.
+        </p>
         <div className="admin-table-wrap">
           <table className="admin-table">
             <thead>
@@ -120,11 +119,11 @@ export function ExamSettingsPanel() {
                     <td>
                       <button
                         type="button"
-                        className={`button button-small ${active ? 'button-secondary' : 'button-primary'}`}
+                        className="button button-secondary button-small"
                         disabled={busyCode === item.code}
                         onClick={() => void toggleStatus(item)}
                       >
-                        {active ? 'Tắt kỳ thi' : 'Bật kỳ thi'}
+                        {active ? 'Tắt' : 'Bật'}
                       </button>
                     </td>
                   </tr>

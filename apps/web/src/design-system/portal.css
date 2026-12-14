@@ -2175,3 +2175,322 @@ html {
     max-height: 320px;
   }
 }
+
+/* ==========================================================================
+   Minimalist Editorial Simplification Layer
+   ========================================================================== */
+.portal-shell .container {
+  max-width: 1120px;
+  padding-inline: clamp(16px, 3vw, 32px);
+}
+
+.portal-shell .section {
+  padding-block: 28px 48px;
+}
+
+.portal-shell .site-header {
+  min-height: var(--header-height);
+  box-shadow: none;
+}
+
+.portal-shell .header-inner {
+  min-height: var(--header-height);
+}
+
+.portal-shell .brand {
+  gap: 8px;
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.portal-shell .site-header-notice {
+  margin: 0;
+  padding: 8px 16px;
+  text-align: center;
+  font-size: 0.85rem;
+  font-weight: 500;
+  background: var(--portal-success-bg);
+  color: var(--portal-success);
+  border-bottom: 1px solid var(--portal-success-border);
+}
+
+/* Quiet borderless status badges */
+.portal-shell .status-badge {
+  border: 0;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.portal-shell .status-badge-warning {
+  background: var(--portal-warning-bg);
+  color: var(--portal-warning);
+}
+
+/* Flat Underline Tabs for Student Portal */
+.portal-shell .portal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.portal-shell .portal-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--transition-fast);
+}
+
+.portal-shell .portal-tab:hover {
+  color: var(--text);
+}
+
+.portal-shell .portal-tab[aria-selected='true'],
+.portal-shell .portal-tab[aria-pressed='true'] {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.portal-shell .portal-tab[aria-selected='true']::after,
+.portal-shell .portal-tab[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  background: var(--primary);
+  border-radius: 2px 2px 0 0;
+}
+
+/* Portal Filter Bar */
+.portal-shell .portal-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.portal-shell .portal-check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+/* Calm Flat Modals (no blur scrim, no card-in-card borders) */
+.first-login-overlay,
+.portal-shell .portal-modal-overlay {
+  backdrop-filter: none;
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.first-login-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  box-shadow: var(--shadow-modal);
+  border-radius: 12px;
+}
+
+.first-login-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.portal-shell .portal-modal-card {
+  box-shadow: var(--shadow-modal);
+  border-radius: 12px;
+}
+
+.portal-shell .portal-modal-card .portal-table-wrap {
+  border: 0;
+  border-radius: 0;
+}
+
+.portal-shell .portal-modal-video {
+  max-width: 920px;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Flat Login Panel */
+.portal-shell .login-panel {
+  max-width: 380px;
+  box-shadow: none;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 28px 26px;
+}
+
+.portal-shell .login-panel h1 {
+  margin: 0 0 18px;
+  font-size: 1.35rem;
+  letter-spacing: -0.02em;
+}
+
+.portal-shell .login-panel label {
+  margin: 14px 0;
+}
+
+/* Clean Results Viewport & Card */
+.portal-shell.results-viewport,
+.portal-shell .results-viewport {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--background);
+  color: var(--text);
+}
+
+.portal-shell .vsat-result-card {
+  box-shadow: none;
+  padding: 32px 28px;
+  border-radius: 12px;
+}
+
+.portal-shell .vsat-result-score,
+:root[data-theme='dark'] .portal-shell .vsat-result-score {
+  color: var(--primary);
+}
+
+.portal-shell .vsat-essay-feedback-item {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 12px 0 0;
+}
+
+.portal-shell .vsat-essay-feedback-item:first-of-type {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+/* Clean Student Profile Grid */
+.portal-shell .student-profile-grid {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px 20px;
+  margin-bottom: 24px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px 20px;
+}
+
+.portal-shell .student-profile-grid dt {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.portal-shell .student-profile-grid dd {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.portal-shell .student-class-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.portal-shell .student-class-link:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+/* Flat Hairline Discussion Thread List & Soft Bubbles */
+.discussion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-y: auto;
+}
+
+.discussion-list-item {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 14px;
+}
+
+.discussion-list-item:last-child {
+  border-bottom: 0;
+}
+
+.discussion-list-item.active {
+  background: var(--soft-blue);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+.discussion-bubble {
+  border: 0;
+  padding: 11px 14px;
+}
+
+.discussion-bubble.teacher {
+  background: var(--soft-blue);
+}
+
+.discussion-notice {
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+  font-size: 0.88rem;
+  border: 1px solid var(--portal-success-border);
+  background: var(--portal-success-bg);
+  color: var(--portal-success);
+}
+
+.discussion-notice-error {
+  border-color: var(--portal-error-border);
+  background: var(--portal-error-bg);
+  color: var(--portal-error);
+}
+
+.portal-shell .portal-table tbody td {
+  padding: 12px 14px;
+}
+
+.portal-shell .portal-table thead th {
+  font-size: 0.74rem;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 10px 14px;
+}

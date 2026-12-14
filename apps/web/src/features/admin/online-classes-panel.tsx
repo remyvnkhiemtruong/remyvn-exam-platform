@@ -3,34 +3,24 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Video,
-  Youtube,
-  Trash2,
   Plus,
   Copy,
   Check,
-  Eye,
-  EyeOff,
   ExternalLink,
-  Pencil,
   X,
-  Calendar,
-  Trophy,
-  BookOpen,
-  Users,
   ClipboardCheck,
   UserPlus,
-  Clock3,
   FileCheck2,
   Link2,
   Unlink,
   RefreshCw,
-  HardDrive,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { formatDateTimeShort, formatSessionRange, formatTimeOnly } from '@/lib/format';
 import { useUser } from '@/components/providers';
 import { EssayGradingModal } from './essay-grading-modal';
 import { SessionAttendanceModal } from './session-attendance-modal';
+import { RowActionMenu } from './row-action-menu';
 
 type AdminClassSession = {
   id: string;
@@ -143,18 +133,6 @@ type ContestOption = {
 function toLocalInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function formatSessionEndTime(startsAt: string, endsAt: string): string {
-  const s = new Date(startsAt);
-  const e = new Date(endsAt);
-  const sameDay =
-    s.getFullYear() === e.getFullYear() &&
-    s.getMonth() === e.getMonth() &&
-    s.getDate() === e.getDate();
-  return sameDay
-    ? e.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-    : e.toLocaleString('vi-VN');
 }
 
 export function OnlineClassesPanel() {
@@ -952,75 +930,47 @@ export function OnlineClassesPanel() {
       )}
 
       {isSuperAdmin && (
-        <div className="admin-stats-grid">
-          <div className="admin-stat-card">
-            <span>Tổng lớp học</span>
+        <div className="admin-metric-strip">
+          <div className="admin-metric-cell">
+            <span>Lớp học</span>
             <strong>{allItems.length}</strong>
           </div>
-          <div className="admin-stat-card">
+          <div className="admin-metric-cell">
             <span>Học sinh ghi danh</span>
             <strong>{totalMembers}</strong>
           </div>
-          <div className="admin-stat-card">
-            <span>Lịch học đã tạo</span>
+          <div className="admin-metric-cell">
+            <span>Buổi học</span>
             <strong>{totalSessions}</strong>
           </div>
-          <div className="admin-stat-card">
+          <div className="admin-metric-cell">
             <span>Kỳ thi đã gán</span>
             <strong>{totalAssignedContests}</strong>
           </div>
         </div>
       )}
 
-      {/* Tích hợp Google Meet & Google Drive (chỉ hiện khung cấu hình cho Quản trị viên) */}
+      {/* Tích hợp Google Meet & Drive (chỉ Quản trị viên) */}
       {isSuperAdmin && (
-      <section className="admin-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: '0.96rem' }}>
-                <Video size={16} aria-hidden="true" style={{ verticalAlign: '-2px' }} /> Tích hợp
-                Google Meet &amp; Google Drive
-              </strong>
-              {googleQuery.isPending ? (
-                <span className="admin-tag admin-tag-muted">Đang kiểm tra trạng thái...</span>
-              ) : googleQuery.error ? (
-                <span className="admin-tag admin-tag-danger">Không kiểm tra được trạng thái Google</span>
-              ) : googleQuery.data?.connected ? (
-                <span className="admin-tag admin-tag-success">
-                  Đã kết nối: {googleQuery.data.email}
-                </span>
-              ) : googleQuery.data?.configured ? (
-                <span className="admin-tag admin-tag-muted">Chưa kết nối tài khoản Google</span>
-              ) : (
-                <span className="admin-tag admin-tag-muted">
-                  Chưa cấu hình kết nối Google trên máy chủ
-                </span>
-              )}
-            </div>
-            <div className="admin-sub">
-              {googleQuery.isPending
-                ? 'Đang kiểm tra kết nối Google Meet và Google Drive...'
-                : googleQuery.data?.connected
-                  ? 'Tự động hóa đang bật: Tự tạo Google Meet + mời email trước giờ học 30 phút · Tự quét & nhúng video Drive sau khi kết thúc 2 giờ.'
-                  : googleQuery.data?.configured
-                    ? isSuperAdmin
-                      ? 'Kết nối 1 lần tài khoản Gmail hệ thống để bật tự tạo Meet trước 30 phút và tự quét + nhúng video Drive sau 2 giờ.'
-                      : 'Liên hệ quản trị viên để kết nối tài khoản Google hệ thống cho tính năng tự tạo Meet và đồng bộ video.'
-                    : isSuperAdmin
-                      ? `Cần cấu hình mã ứng dụng Google trên máy chủ. Địa chỉ chuyển hướng: ${googleQuery.data?.redirectUri ?? (typeof window !== 'undefined' ? `${window.location.origin}/api/v1/admin/google/callback` : '/api/v1/admin/google/callback')}`
-                      : 'Tính năng tự động kết nối Google chưa được quản trị viên kích hoạt.'}
-            </div>
+        <div className="admin-inline-bar">
+          <div className="admin-actions-inline">
+            <strong style={{ fontSize: '0.88rem' }}>Google Meet &amp; Drive</strong>
+            {googleQuery.isPending ? (
+              <span className="admin-tag admin-tag-muted">Đang kiểm tra...</span>
+            ) : googleQuery.error ? (
+              <span className="admin-tag admin-tag-danger">Lỗi kết nối</span>
+            ) : googleQuery.data?.connected ? (
+              <>
+                <span className="admin-tag admin-tag-success">{googleQuery.data.email}</span>
+                <span className="admin-sub">Tự tạo Meet (-30p) · Tự quét video Drive (+2h)</span>
+              </>
+            ) : googleQuery.data?.configured ? (
+              <span className="admin-tag admin-tag-muted">Chưa kết nối</span>
+            ) : (
+              <span className="admin-tag admin-tag-muted">Chưa cấu hình máy chủ</span>
+            )}
           </div>
-          {isSuperAdmin && !googleQuery.isPending && !googleQuery.error && (
+          {!googleQuery.isPending && !googleQuery.error && (
             <div className="admin-actions-inline">
               {googleQuery.data?.connected ? (
                 <button
@@ -1029,7 +979,7 @@ export function OnlineClassesPanel() {
                   disabled={busy}
                   onClick={() => void handleDisconnectGoogle()}
                 >
-                  <Unlink size={14} aria-hidden="true" /> Ngắt kết nối
+                  <Unlink size={13} aria-hidden="true" /> Ngắt kết nối
                 </button>
               ) : googleQuery.data?.configured ? (
                 <button
@@ -1038,7 +988,7 @@ export function OnlineClassesPanel() {
                   disabled={busy}
                   onClick={() => void handleConnectGoogle()}
                 >
-                  <Link2 size={14} aria-hidden="true" /> Kết nối tài khoản Google
+                  <Link2 size={13} aria-hidden="true" /> Kết nối Google
                 </button>
               ) : (
                 <button
@@ -1056,11 +1006,11 @@ export function OnlineClassesPanel() {
                 >
                   {copiedId === 'google-redirect-uri' ? (
                     <>
-                      <Check size={14} aria-hidden="true" /> Đã sao chép địa chỉ
+                      <Check size={13} aria-hidden="true" /> Đã chép URI
                     </>
                   ) : (
                     <>
-                      <Copy size={14} aria-hidden="true" /> Sao chép địa chỉ chuyển hướng
+                      <Copy size={13} aria-hidden="true" /> Sao chép URI
                     </>
                   )}
                 </button>
@@ -1068,37 +1018,28 @@ export function OnlineClassesPanel() {
             </div>
           )}
         </div>
-      </section>
       )}
 
       {/* Collapsible Create / Edit Class Form */}
       {formOpen && (
         <section className="admin-card">
-          <div
-            className="admin-card-head"
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'flex-start',
-              gap: '12px',
-            }}
-          >
+          <div className="admin-modal-head">
             <div>
-              <h2>
-                <BookOpen size={18} aria-hidden="true" />{' '}
-                {editingId ? 'Chỉnh sửa lớp học trực tuyến' : 'Tạo lớp học trực tuyến'}
-              </h2>
-              <p>Điền tên lớp, môn học và liên kết phòng học mặc định — thời gian khóa học đã được điền sẵn.</p>
+              <h2>{editingId ? 'Chỉnh sửa lớp học' : 'Tạo lớp học mới'}</h2>
+              <p className="admin-sub" style={{ margin: '4px 0 0' }}>
+                Điền tên lớp, môn học và giáo viên phụ trách.
+              </p>
             </div>
             <button
               type="button"
-              className="button button-secondary button-small"
+              className="icon-button"
+              aria-label="Đóng biểu mẫu"
               onClick={() => {
                 resetForm();
                 setFormOpen(false);
               }}
             >
-              <X size={14} aria-hidden="true" /> Đóng
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
           <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
@@ -1280,7 +1221,6 @@ export function OnlineClassesPanel() {
             </label>
             <div className="admin-form-full admin-actions-inline">
               <button type="submit" className="button button-primary" disabled={busy}>
-                <BookOpen size={16} aria-hidden="true" />{' '}
                 {editingId ? 'Lưu thay đổi' : 'Tạo lớp học'}
               </button>
               <button
@@ -1301,57 +1241,45 @@ export function OnlineClassesPanel() {
 
       {/* List-first Classes Table */}
       <section className="admin-card">
-        <div
-          className="admin-card-head"
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
-          <h2>
-            {isSuperAdmin ? 'Danh sách lớp học' : 'Lớp học của tôi'} ({filteredItems.length})
-          </h2>
+        <div className="admin-toolbar" style={{ justifyContent: 'space-between' }}>
           <div className="admin-actions-inline">
             <input
               className="admin-input"
               style={{ maxWidth: '240px' }}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm tên lớp, môn học, giáo viên..."
+              placeholder="Tìm lớp học, môn, giáo viên..."
             />
             <select
               className="admin-select"
-              style={{ maxWidth: '170px' }}
+              style={{ maxWidth: '165px' }}
               value={statusFilter}
               onChange={(e) =>
                 setStatusFilter(e.target.value as 'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED')
               }
             >
-              <option value="ALL">Tất cả trạng thái</option>
+              <option value="ALL">Mọi trạng thái</option>
               <option value="LIVE">Đang diễn ra</option>
               <option value="UPCOMING">Sắp diễn ra</option>
               <option value="ENDED">Đã kết thúc</option>
             </select>
-            {!formOpen && (
-              <button
-                type="button"
-                className="button button-primary button-small"
-                onClick={openCreateForm}
-              >
-                <Plus size={15} aria-hidden="true" /> Tạo lớp học mới
-              </button>
-            )}
           </div>
+          {!formOpen && (
+            <button
+              type="button"
+              className="button button-primary button-small"
+              onClick={openCreateForm}
+            >
+              <Plus size={15} aria-hidden="true" /> Tạo lớp học
+            </button>
+          )}
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
             <thead>
               <tr>
                 <th>Lớp học</th>
-                <th>Quy mô & Nội dung</th>
+                <th>Quy mô</th>
                 <th>Phân quyền</th>
                 <th>Thao tác</th>
               </tr>
@@ -1383,7 +1311,7 @@ export function OnlineClassesPanel() {
                 return (
                   <tr
                     key={item.id}
-                    style={isSelected ? { background: 'var(--soft-blue)' } : undefined}
+                    className={isSelected ? 'admin-row-selected' : undefined}
                   >
                     <td>
                       <strong>{item.title}</strong>
@@ -1391,32 +1319,20 @@ export function OnlineClassesPanel() {
                         {item.subjectName} · {item.teacherName}
                       </div>
                     </td>
-                    <td>
-                      <div className="admin-actions-inline">
-                        <span className="admin-tag admin-tag-muted">
-                          <Users size={12} aria-hidden="true" /> {item.memberCount ?? 0} học sinh
-                        </span>
-                        <span className="admin-tag admin-tag-muted">
-                          <Calendar size={12} aria-hidden="true" /> {item.sessions.length} buổi
-                        </span>
-                        <span className="admin-tag admin-tag-success">
-                          <Trophy size={12} aria-hidden="true" /> {item.contests.length} kỳ thi
-                        </span>
-                      </div>
+                    <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {item.memberCount ?? 0} học sinh · {item.sessions.length} buổi ·{' '}
+                      {item.contests.length} kỳ thi
                     </td>
                     <td>
-                      <div className="admin-actions-inline">
-                        {!item.published && (
-                          <span className="admin-tag admin-tag-danger">Đang ẩn</span>
-                        )}
+                      {!item.published ? (
+                        <span className="admin-tag admin-tag-danger">Đang ẩn</span>
+                      ) : (
                         <span
-                          className={`admin-tag ${item.accessMode === 'RESTRICTED' ? 'admin-tag-danger' : 'admin-tag-muted'}`}
+                          className={`admin-tag ${item.accessMode === 'RESTRICTED' ? 'admin-tag-warning' : 'admin-tag-muted'}`}
                         >
-                          {item.accessMode === 'RESTRICTED'
-                            ? 'Giới hạn theo lớp'
-                            : 'Mở cho học sinh được phép'}
+                          {item.accessMode === 'RESTRICTED' ? 'Giới hạn' : 'Mở'}
                         </span>
-                      </div>
+                      )}
                     </td>
                     <td>
                       <div className="admin-actions-inline">
@@ -1428,40 +1344,28 @@ export function OnlineClassesPanel() {
                             resetSessionForm();
                           }}
                         >
-                          Quản lý lớp
+                          {isSelected ? 'Đang mở' : 'Quản lý'}
                         </button>
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
+                        <RowActionMenu
                           disabled={busy}
-                          onClick={() => startEdit(item)}
-                        >
-                          <Pencil size={14} aria-hidden="true" /> Sửa
-                        </button>
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          disabled={busy}
-                          onClick={() => void handleTogglePublished(item)}
-                        >
-                          {item.published ? (
-                            <>
-                              <EyeOff size={14} aria-hidden="true" /> Ẩn
-                            </>
-                          ) : (
-                            <>
-                              <Eye size={14} aria-hidden="true" /> Hiện
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          disabled={busy}
-                          onClick={() => void handleDelete(item)}
-                        >
-                          <Trash2 size={14} aria-hidden="true" /> Xóa
-                        </button>
+                          ariaLabel={`Thao tác cho lớp ${item.title}`}
+                          items={[
+                            {
+                              label: 'Sửa lớp học',
+                              onClick: () => startEdit(item),
+                            },
+                            {
+                              label: item.published ? 'Ẩn lớp học' : 'Hiện lớp học',
+                              onClick: () => void handleTogglePublished(item),
+                            },
+                            {
+                              label: 'Xóa lớp học',
+                              danger: true,
+                              dividerBefore: true,
+                              onClick: () => void handleDelete(item),
+                            },
+                          ]}
+                        />
                       </div>
                     </td>
                   </tr>
@@ -1474,7 +1378,7 @@ export function OnlineClassesPanel() {
                       'Không tìm thấy lớp học phù hợp bộ lọc.'
                     ) : (
                       <>
-                        Chưa có lớp học nào. Bấm <strong>Tạo lớp học mới</strong> để bắt đầu.
+                        Chưa có lớp học nào. Bấm <strong>Tạo lớp học</strong> để bắt đầu.
                       </>
                     )}
                   </td>
@@ -1488,46 +1392,52 @@ export function OnlineClassesPanel() {
       {/* Selected Class Detail Workspace */}
       {selectedClass && (
         <section className="admin-card">
-          <div className="admin-card-head">
-            <h2>
-              Quản lý lớp: {selectedClass.title}{' '}
-              <span className="admin-sub" style={{ fontWeight: 400 }}>
-                ({selectedClass.subjectName} · {selectedClass.teacherName})
-              </span>
-            </h2>
-            <div className="admin-actions-inline" style={{ marginTop: '12px' }}>
-              <button
-                type="button"
-                className={`button button-small ${detailTab === 'sessions' ? 'button-primary' : 'button-secondary'}`}
-                onClick={() => setDetailTab('sessions')}
-              >
-                <Calendar size={14} aria-hidden="true" /> Lịch học ({selectedClass.sessions.length})
-              </button>
-              <button
-                type="button"
-                className={`button button-small ${detailTab === 'members' ? 'button-primary' : 'button-secondary'}`}
-                onClick={() => setDetailTab('members')}
-              >
-                <Users size={14} aria-hidden="true" /> Học sinh ({selectedClass.memberCount ?? 0})
-              </button>
-              <button
-                type="button"
-                className={`button button-small ${detailTab === 'contests' ? 'button-primary' : 'button-secondary'}`}
-                onClick={() => setDetailTab('contests')}
-              >
-                <Trophy size={14} aria-hidden="true" /> Kỳ thi ({selectedClass.contests.length})
-              </button>
-              <button
-                type="button"
-                className={`button button-small ${detailTab === 'submissions' ? 'button-primary' : 'button-secondary'}`}
-                onClick={() => setDetailTab('submissions')}
-              >
-                <ClipboardCheck size={14} aria-hidden="true" /> Bài làm & Chấm điểm
-              </button>
+          <div style={{ marginBottom: '12px' }}>
+            <h2 style={{ margin: 0, fontSize: '1.08rem' }}>{selectedClass.title}</h2>
+            <div className="admin-sub">
+              {selectedClass.subjectName} · {selectedClass.teacherName}
             </div>
           </div>
+          <div className="admin-subtabs" role="tablist" aria-label="Nội dung quản lý lớp">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'sessions'}
+              className="admin-subtab"
+              onClick={() => setDetailTab('sessions')}
+            >
+              Lịch học ({selectedClass.sessions.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'members'}
+              className="admin-subtab"
+              onClick={() => setDetailTab('members')}
+            >
+              Học sinh ({selectedClass.memberCount ?? 0})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'contests'}
+              className="admin-subtab"
+              onClick={() => setDetailTab('contests')}
+            >
+              Kỳ thi ({selectedClass.contests.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'submissions'}
+              className="admin-subtab"
+              onClick={() => setDetailTab('submissions')}
+            >
+              Bài làm &amp; Chấm điểm
+            </button>
+          </div>
 
-          {/* TAB 1: LỊCH HỌC (hiện danh sách buổi học trước, khung thêm buổi mở khi cần) */}
+          {/* TAB 1: LỊCH HỌC */}
           {detailTab === 'sessions' && (
             <div>
               <div
@@ -1537,12 +1447,12 @@ export function OnlineClassesPanel() {
                   alignItems: 'center',
                   flexWrap: 'wrap',
                   gap: '10px',
-                  marginBottom: '14px',
+                  marginBottom: '12px',
                 }}
               >
-                <strong style={{ fontSize: '0.96rem' }}>
-                  Danh sách buổi học ({selectedClass.sessions.length})
-                </strong>
+                <span className="admin-sub">
+                  {selectedClass.sessions.length} buổi học
+                </span>
                 <button
                   type="button"
                   className={`button button-small ${sessionFormOpen ? 'button-secondary' : 'button-primary'}`}
@@ -1557,11 +1467,11 @@ export function OnlineClassesPanel() {
                 >
                   {sessionFormOpen ? (
                     <>
-                      <X size={14} aria-hidden="true" /> Đóng khung thêm buổi học
+                      <X size={14} aria-hidden="true" /> Đóng
                     </>
                   ) : (
                     <>
-                      <Plus size={14} aria-hidden="true" /> Thêm buổi học mới
+                      <Plus size={14} aria-hidden="true" /> Thêm buổi học
                     </>
                   )}
                 </button>
@@ -1601,8 +1511,8 @@ export function OnlineClassesPanel() {
                   </label>
                   <div className="admin-form-full">
                     <div className="admin-actions-inline">
-                      <span style={{ fontWeight: 600, fontSize: '0.82rem' }}>
-                        <Clock3 size={13} aria-hidden="true" /> Chọn nhanh giờ học:
+                      <span style={{ fontWeight: 600, fontSize: '0.82rem', color: 'var(--muted)' }}>
+                        Chọn nhanh:
                       </span>
                       <button
                         type="button"
@@ -1666,15 +1576,14 @@ export function OnlineClassesPanel() {
                       className="button button-primary button-small"
                       disabled={busy}
                     >
-                      <Video size={14} aria-hidden="true" />{' '}
-                      {editingSessionId ? 'Lưu buổi học' : 'Thêm buổi học vào lịch'}
+                      {editingSessionId ? 'Lưu buổi học' : 'Thêm buổi học'}
                     </button>
                     <button
                       type="button"
                       className="button button-secondary button-small"
                       onClick={resetSessionForm}
                     >
-                      <X size={14} aria-hidden="true" /> Hủy
+                      Hủy
                     </button>
                   </div>
                 </form>
@@ -1783,57 +1692,44 @@ export function OnlineClassesPanel() {
                           )}
                         </td>
                         <td>
-                          <div>{new Date(s.startsAt).toLocaleString('vi-VN')}</div>
-                          <div className="admin-sub">
-                            đến {formatSessionEndTime(s.startsAt, s.endsAt)}
-                            {s.status === 'ENDED' &&
-                              s.actualEndedAt &&
-                              Date.parse(s.actualEndedAt) > Date.parse(s.endsAt) + 2 * 60_000 && (
-                                <> · thực tế {formatSessionEndTime(s.startsAt, s.actualEndedAt)}</>
-                              )}
-                          </div>
+                          <div>{formatSessionRange(s.startsAt, s.endsAt)}</div>
+                          {s.status === 'ENDED' &&
+                            s.actualEndedAt &&
+                            Date.parse(s.actualEndedAt) > Date.parse(s.endsAt) + 2 * 60_000 && (
+                              <div className="admin-sub">
+                                Kết thúc thực tế {formatTimeOnly(s.actualEndedAt)}
+                              </div>
+                            )}
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
-                            <span
-                              className={`admin-tag ${
-                                s.status === 'LIVE' ? 'admin-tag-success' : 'admin-tag-muted'
-                              }`}
-                            >
-                              {s.status === 'LIVE'
-                                ? s.isOvertime
-                                  ? 'Đang diễn ra (quá giờ)'
-                                  : 'Đang diễn ra'
-                                : s.status === 'ENDED'
-                                  ? 'Đã kết thúc'
-                                  : 'Sắp diễn ra'}
-                            </span>
-                            {s.status === 'LIVE' && s.teacherInMeet && (
-                              <span className="admin-tag admin-tag-info">
-                                GV đang trong phòng Meet
-                              </span>
-                            )}
-                            {s.googleEventId && (
-                              <span className="admin-tag admin-tag-success">Meet đã mời email</span>
-                            )}
-                            {s.googleDriveFileId ? (
-                              <span className="admin-tag admin-tag-success">
-                                Video Drive bảo mật
-                              </span>
-                            ) : (
-                              s.youtubeUrl && (
-                                <span className="admin-tag admin-tag-success">
-                                  Có video xem lại
-                                </span>
-                              )
-                            )}
-                            {s.attendanceSyncedAt && (
-                              <span className="admin-tag admin-tag-info">
-                                Điểm danh: {s.attendancePresentCount ?? 0}/
-                                {s.attendanceTotalCount ?? selectedClass.memberCount}
-                              </span>
-                            )}
-                          </div>
+                          <span
+                            className={`admin-tag ${
+                              s.status === 'LIVE' ? 'admin-tag-success' : 'admin-tag-muted'
+                            }`}
+                          >
+                            {s.status === 'LIVE'
+                              ? s.isOvertime
+                                ? 'Quá giờ'
+                                : 'Đang diễn ra'
+                              : s.status === 'ENDED'
+                                ? 'Đã kết thúc'
+                                : 'Sắp diễn ra'}
+                          </span>
+                          {(() => {
+                            const notes: string[] = [];
+                            if (s.status === 'LIVE' && s.teacherInMeet) notes.push('GV trong phòng');
+                            if (s.attendanceSyncedAt) {
+                              notes.push(
+                                `Điểm danh ${s.attendancePresentCount ?? 0}/${s.attendanceTotalCount ?? selectedClass.memberCount}`,
+                              );
+                            }
+                            if (s.googleDriveFileId) notes.push('Video Drive');
+                            else if (s.youtubeUrl) notes.push('Có video');
+                            else if (s.googleEventId) notes.push('Đã mời Meet');
+                            return notes.length > 0 ? (
+                              <div className="admin-sub">{notes.join(' · ')}</div>
+                            ) : null;
+                          })()}
                         </td>
                         <td>
                           <div className="admin-actions-inline">
@@ -1844,7 +1740,7 @@ export function OnlineClassesPanel() {
                                 disabled={busy}
                                 onClick={() => void handleEndSessionNow(selectedClass.id, s)}
                               >
-                                <X size={14} aria-hidden="true" /> Kết thúc buổi học
+                                Kết thúc
                               </button>
                             )}
                             <button
@@ -1861,83 +1757,59 @@ export function OnlineClassesPanel() {
                             >
                               <ClipboardCheck size={14} aria-hidden="true" /> Điểm danh
                             </button>
-                            {googleQuery.data?.connected && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="button button-primary button-small"
-                                  disabled={busy}
-                                  onClick={() => void handleGoogleMeetSync(selectedClass.id, s)}
-                                >
-                                  <Video size={14} aria-hidden="true" />{' '}
-                                  {s.googleEventId ? 'Cập nhật Meet + Email' : 'Tạo Meet + Mời email'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="button button-secondary button-small"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setYoutubeEditId(null);
-                                    setDriveSyncId(driveSyncId === s.id ? null : s.id);
-                                    setDriveLinkDraft('');
-                                  }}
-                                >
-                                  <HardDrive size={14} aria-hidden="true" /> Đồng bộ video Drive
-                                </button>
-                              </>
-                            )}
                             <a
                               href={s.meetUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="button button-secondary button-small"
                             >
-                              <ExternalLink size={14} aria-hidden="true" /> Phòng học
+                              <ExternalLink size={13} aria-hidden="true" /> Phòng học
                             </a>
-                            <button
-                              type="button"
-                              className="button button-secondary button-small"
-                              onClick={() => void handleCopyUrl(s.id, s.meetUrl)}
-                            >
-                              {copiedId === s.id ? (
-                                <>
-                                  <Check size={14} aria-hidden="true" /> Đã sao chép
-                                </>
-                              ) : (
-                                <>
-                                  <Copy size={14} aria-hidden="true" /> Sao chép
-                                </>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              className="button button-secondary button-small"
+                            <RowActionMenu
                               disabled={busy}
-                              onClick={() => startEditSession(s)}
-                            >
-                              <Pencil size={14} aria-hidden="true" /> Sửa
-                            </button>
-                            <button
-                              type="button"
-                              className="button button-secondary button-small"
-                              disabled={busy}
-                              onClick={() => {
-                                setDriveSyncId(null);
-                                setYoutubeEditId(s.id);
-                                setYoutubeDraft(s.youtubeUrl ?? '');
-                              }}
-                            >
-                              <Youtube size={14} aria-hidden="true" />{' '}
-                              {s.youtubeUrl ? 'Sửa liên kết video' : 'Dán liên kết video'}
-                            </button>
-                            <button
-                              type="button"
-                              className="button button-secondary button-small"
-                              disabled={busy}
-                              onClick={() => void handleDeleteSession(selectedClass.id, s)}
-                            >
-                              <Trash2 size={14} aria-hidden="true" /> Xóa
-                            </button>
+                              ariaLabel={`Thao tác khác cho ${s.title}`}
+                              items={[
+                                {
+                                  label:
+                                    copiedId === s.id ? 'Đã sao chép liên kết' : 'Sao chép liên kết Meet',
+                                  onClick: () => void handleCopyUrl(s.id, s.meetUrl),
+                                },
+                                {
+                                  label: s.googleEventId
+                                    ? 'Cập nhật Meet + Mời email'
+                                    : 'Tạo Meet + Mời email',
+                                  hidden: !googleQuery.data?.connected,
+                                  onClick: () => void handleGoogleMeetSync(selectedClass.id, s),
+                                },
+                                {
+                                  label: 'Đồng bộ video Drive',
+                                  hidden: !googleQuery.data?.connected,
+                                  onClick: () => {
+                                    setYoutubeEditId(null);
+                                    setDriveSyncId(driveSyncId === s.id ? null : s.id);
+                                    setDriveLinkDraft('');
+                                  },
+                                },
+                                {
+                                  label: s.youtubeUrl ? 'Sửa liên kết video' : 'Dán liên kết video',
+                                  onClick: () => {
+                                    setDriveSyncId(null);
+                                    setYoutubeEditId(s.id);
+                                    setYoutubeDraft(s.youtubeUrl ?? '');
+                                  },
+                                },
+                                {
+                                  label: 'Sửa buổi học',
+                                  dividerBefore: true,
+                                  onClick: () => startEditSession(s),
+                                },
+                                {
+                                  label: 'Xóa buổi học',
+                                  danger: true,
+                                  onClick: () => void handleDeleteSession(selectedClass.id, s),
+                                },
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -2081,7 +1953,7 @@ export function OnlineClassesPanel() {
                             disabled={busy}
                             onClick={() => void handleRemoveMember(selectedClass, m)}
                           >
-                            <Trash2 size={14} aria-hidden="true" /> Xóa khỏi lớp
+                            Gỡ
                           </button>
                         </td>
                       </tr>
@@ -2122,7 +1994,7 @@ export function OnlineClassesPanel() {
                   disabled={busy || !assignContestId}
                   onClick={() => void handleAssignContest(selectedClass)}
                 >
-                  <Trophy size={14} aria-hidden="true" /> Gán kỳ thi vào lớp
+                  <Plus size={14} aria-hidden="true" /> Gán kỳ thi
                 </button>
               </div>
 
@@ -2130,8 +2002,8 @@ export function OnlineClassesPanel() {
                 <table className="admin-table">
                   <thead>
                     <tr>
-                      <th>Mã & Tên kỳ thi</th>
-                      <th>Khung giờ</th>
+                      <th>Kỳ thi</th>
+                      <th>Thời gian</th>
                       <th>Trạng thái</th>
                       <th>Thao tác</th>
                     </tr>
@@ -2141,14 +2013,9 @@ export function OnlineClassesPanel() {
                       <tr key={ct.id}>
                         <td>
                           <strong>{ct.title}</strong>
-                          <div className="admin-sub">Mã: {ct.code}</div>
+                          <div className="admin-sub">{ct.code}</div>
                         </td>
-                        <td>
-                          <div>{new Date(ct.startsAt).toLocaleString('vi-VN')}</div>
-                          <div className="admin-sub">
-                            đến {new Date(ct.endsAt).toLocaleString('vi-VN')}
-                          </div>
-                        </td>
+                        <td>{formatSessionRange(ct.startsAt, ct.endsAt)}</td>
                         <td>
                           <span
                             className={`admin-tag ${
@@ -2169,7 +2036,7 @@ export function OnlineClassesPanel() {
                             disabled={busy}
                             onClick={() => void handleUnassignContest(selectedClass, ct)}
                           >
-                            <Trash2 size={14} aria-hidden="true" /> Gỡ khỏi lớp
+                            Gỡ
                           </button>
                         </td>
                       </tr>
@@ -2191,24 +2058,21 @@ export function OnlineClassesPanel() {
           {detailTab === 'submissions' && (
             <div>
               {submissionsQuery.data?.stats && (
-                <div className="admin-stats-grid" style={{ marginBottom: '16px' }}>
-                  <div className="admin-stat-card">
-                    <span>Tổng lượt làm bài</span>
-                    <strong>{submissionsQuery.data.stats.totalAttempts}</strong>
-                  </div>
-                  <div className="admin-stat-card">
-                    <span>Đã nộp bài</span>
-                    <strong>{submissionsQuery.data.stats.submittedCount}</strong>
-                  </div>
-                  <div className="admin-stat-card">
-                    <span>Điểm trung bình</span>
-                    <strong>
-                      {submissionsQuery.data.stats.averageScore !== null
-                        ? submissionsQuery.data.stats.averageScore
-                        : '—'}
-                    </strong>
-                  </div>
-                </div>
+                <p className="admin-sub" style={{ margin: '0 0 12px' }}>
+                  <strong style={{ color: 'var(--text)' }}>
+                    {submissionsQuery.data.stats.totalAttempts}
+                  </strong>{' '}
+                  lượt làm ·{' '}
+                  <strong style={{ color: 'var(--text)' }}>
+                    {submissionsQuery.data.stats.submittedCount}
+                  </strong>{' '}
+                  đã nộp · Điểm TB:{' '}
+                  <strong style={{ color: 'var(--text)' }}>
+                    {submissionsQuery.data.stats.averageScore !== null
+                      ? submissionsQuery.data.stats.averageScore
+                      : '—'}
+                  </strong>
+                </p>
               )}
 
               <div className="admin-table-wrap">
@@ -2257,7 +2121,9 @@ export function OnlineClassesPanel() {
                           <div className="admin-sub">{sub.examTitle}</div>
                         </td>
                         <td>
-                          <div className="admin-actions-inline">
+                          {sub.pendingManual ? (
+                            <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
+                          ) : (
                             <span
                               className={`admin-tag ${
                                 sub.status === 'SUBMITTED' ? 'admin-tag-success' : 'admin-tag-muted'
@@ -2269,10 +2135,7 @@ export function OnlineClassesPanel() {
                                   ? 'Đã hết giờ'
                                   : 'Đang làm'}
                             </span>
-                            {sub.pendingManual && (
-                              <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
-                            )}
-                          </div>
+                          )}
                         </td>
                         <td>
                           <strong>
@@ -2280,7 +2143,7 @@ export function OnlineClassesPanel() {
                           </strong>
                           {sub.submittedAt && (
                             <div className="admin-sub">
-                              {new Date(sub.submittedAt).toLocaleString('vi-VN')}
+                              {formatDateTimeShort(sub.submittedAt)}
                             </div>
                           )}
                         </td>

@@ -12,12 +12,12 @@ import {
   RotateCcw,
   Send,
   X,
-  BookOpen,
 } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
 import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
+import { formatDateTimeShort } from '@/lib/format';
 
 type DiscussionSummary = {
   id: string;
@@ -241,17 +241,8 @@ export default function DiscussionsPage() {
 
   return (
     <div className="container section">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'flex-end',
-          flexWrap: 'wrap',
-          gap: '12px',
-          marginBottom: '20px',
-        }}
-      >
-        <PageHeading eyebrow="HỖ TRỢ HỌC TẬP" title="Trao đổi với giáo viên" />
+      <div className="portal-page-bar">
+        <PageHeading title="Trao đổi với giáo viên" />
         {user.data && (
           <button
             type="button"
@@ -263,11 +254,11 @@ export default function DiscussionsPage() {
           >
             {composerOpen ? (
               <>
-                <X size={15} aria-hidden="true" /> Đóng khung soạn
+                <X size={15} aria-hidden="true" /> Đóng
               </>
             ) : (
               <>
-                <Plus size={15} aria-hidden="true" /> Đặt câu hỏi mới
+                <Plus size={15} aria-hidden="true" /> Đặt câu hỏi
               </>
             )}
           </button>
@@ -277,15 +268,11 @@ export default function DiscussionsPage() {
       {notice && (
         <div
           role="alert"
-          style={{
-            padding: '12px 16px',
-            borderRadius: '10px',
-            marginBottom: '16px',
-            border: '1px solid var(--border)',
-            background: notice.kind === 'error' ? 'var(--soft-red, #fef2f2)' : 'var(--soft-blue)',
-            color: notice.kind === 'error' ? '#dc2626' : 'var(--text)',
-            fontSize: '0.9rem',
-          }}
+          className={
+            notice.kind === 'error'
+              ? 'discussion-notice discussion-notice-error'
+              : 'discussion-notice'
+          }
         >
           {notice.text}
         </div>
@@ -330,8 +317,8 @@ export default function DiscussionsPage() {
                     gap: '12px',
                   }}
                 >
-                  <label style={{ display: 'grid', gap: '6px', fontSize: '0.88rem', fontWeight: 600 }}>
-                    Gửi đến giáo viên
+                  <label style={{ display: 'grid', gap: '6px', fontSize: '0.86rem', fontWeight: 600 }}>
+                    Giáo viên
                     <select
                       className="portal-input"
                       value={teacherId}
@@ -346,14 +333,14 @@ export default function DiscussionsPage() {
                     </select>
                   </label>
                   {(recipientsQuery.data?.classes.length ?? 0) > 0 && (
-                    <label style={{ display: 'grid', gap: '6px', fontSize: '0.88rem', fontWeight: 600 }}>
-                      Thuộc lớp học trực tuyến (tùy chọn)
+                    <label style={{ display: 'grid', gap: '6px', fontSize: '0.86rem', fontWeight: 600 }}>
+                      Lớp học (tùy chọn)
                       <select
                         className="portal-input"
                         value={onlineClassId}
                         onChange={(e) => setOnlineClassId(e.target.value)}
                       >
-                        <option value="">Không gắn lớp cụ thể</option>
+                        <option value="">Không gắn lớp</option>
                         {(recipientsQuery.data?.classes ?? []).map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.title} ({c.subjectName})
@@ -364,8 +351,8 @@ export default function DiscussionsPage() {
                   )}
                 </div>
 
-                <label style={{ display: 'grid', gap: '6px', fontSize: '0.88rem', fontWeight: 600 }}>
-                  Tiêu đề câu hỏi *
+                <label style={{ display: 'grid', gap: '6px', fontSize: '0.86rem', fontWeight: 600 }}>
+                  Tiêu đề *
                   <input
                     className="portal-input"
                     required
@@ -377,15 +364,15 @@ export default function DiscussionsPage() {
                   />
                 </label>
 
-                <label style={{ display: 'grid', gap: '6px', fontSize: '0.88rem', fontWeight: 600 }}>
-                  Nội dung thắc mắc *
+                <label style={{ display: 'grid', gap: '6px', fontSize: '0.86rem', fontWeight: 600 }}>
+                  Nội dung *
                   <textarea
                     className="portal-input"
                     required
                     rows={4}
                     maxLength={4000}
                     style={{ resize: 'vertical', lineHeight: 1.55 }}
-                    placeholder="Trình bày rõ câu hỏi, đoạn kiến thức hoặc bước làm bạn đang vướng mắc..."
+                    placeholder="Trình bày câu hỏi hoặc đoạn kiến thức đang vướng mắc..."
                     value={content}
                     onChange={(e) => setContent(e.target.value)}
                   />
@@ -413,8 +400,8 @@ export default function DiscussionsPage() {
             </section>
           )}
 
-          {/* Filter pills */}
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {/* Filter tabs */}
+          <div className="portal-tabs" role="tablist" aria-label="Lọc cuộc trao đổi">
             {(
               [
                 ['ALL', 'Tất cả'],
@@ -426,7 +413,9 @@ export default function DiscussionsPage() {
               <button
                 key={val}
                 type="button"
-                className={`button button-small ${statusFilter === val ? 'button-primary' : 'button-secondary'}`}
+                role="tab"
+                aria-selected={statusFilter === val}
+                className="portal-tab"
                 onClick={() => setStatusFilter(val)}
               >
                 {label}
@@ -463,6 +452,11 @@ export default function DiscussionsPage() {
                 {items.map((t) => {
                   const isActive = t.id === activeId;
                   const meta = STATUS_META[t.status];
+                  const metaParts = [
+                    t.questionNumber !== null ? `Câu ${t.questionNumber}` : '',
+                    t.teacher?.fullName ?? '',
+                    t.onlineClass?.title ?? '',
+                  ].filter(Boolean);
                   return (
                     <button
                       key={t.id}
@@ -473,24 +467,13 @@ export default function DiscussionsPage() {
                       <div className="discussion-list-head">
                         <span className={`status-badge ${meta.badgeClass}`}>{meta.label}</span>
                         <span className="portal-table-sub">
-                          {new Date(t.lastMessageAt).toLocaleString('vi-VN', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            day: '2-digit',
-                            month: '2-digit',
-                          })}
+                          {formatDateTimeShort(t.lastMessageAt)}
                         </span>
                       </div>
                       <strong className="discussion-list-title">{t.title}</strong>
-                      <div className="discussion-list-meta">
-                        {t.questionNumber !== null && (
-                          <span className="status-badge">
-                            <BookOpen size={11} aria-hidden="true" /> Câu {t.questionNumber}
-                          </span>
-                        )}
-                        {t.teacher && <span>{t.teacher.fullName}</span>}
-                        {t.onlineClass && <span>· {t.onlineClass.title}</span>}
-                      </div>
+                      {metaParts.length > 0 && (
+                        <div className="discussion-list-meta">{metaParts.join(' · ')}</div>
+                      )}
                       {t.lastMessage && (
                         <div className="discussion-list-preview">{t.lastMessage.content}</div>
                       )}
@@ -509,18 +492,14 @@ export default function DiscussionsPage() {
                   <>
                     <div className="discussion-detail-header">
                       <div>
-                        <div className="portal-table-badges" style={{ marginBottom: '6px' }}>
+                        <h2 style={{ margin: 0, fontSize: '1.08rem' }}>{detail.title}</h2>
+                        <div className="discussion-list-meta" style={{ marginTop: '6px' }}>
                           <span className={`status-badge ${STATUS_META[detail.status].badgeClass}`}>
                             {STATUS_META[detail.status].label}
                           </span>
-                          {detail.onlineClass && (
-                            <span className="status-badge">{detail.onlineClass.title}</span>
-                          )}
-                          {detail.teacher && (
-                            <span className="status-badge">GV: {detail.teacher.fullName}</span>
-                          )}
+                          {detail.teacher && <span>GV: {detail.teacher.fullName}</span>}
+                          {detail.onlineClass && <span>· {detail.onlineClass.title}</span>}
                         </div>
-                        <h2 style={{ margin: 0, fontSize: '1.1rem' }}>{detail.title}</h2>
                       </div>
                       <button
                         type="button"
@@ -568,10 +547,9 @@ export default function DiscussionsPage() {
                           >
                             <div className="discussion-bubble-head">
                               <strong>
-                                {m.authorName}{' '}
-                                {isTeacher ? '(Giáo viên)' : '(Bạn)'}
+                                {isTeacher ? `${m.authorName} · Giáo viên` : 'Bạn'}
                               </strong>
-                              <span>{new Date(m.createdAt).toLocaleString('vi-VN')}</span>
+                              <span>{formatDateTimeShort(m.createdAt)}</span>
                             </div>
                             <div className="discussion-bubble-body">{m.content}</div>
                           </div>

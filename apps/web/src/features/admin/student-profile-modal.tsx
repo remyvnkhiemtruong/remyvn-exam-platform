@@ -2,22 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  BookOpen,
-  Calendar,
-  CheckCircle2,
-  GraduationCap,
-  Link2,
-  Mail,
-  Phone,
-  Plus,
-  School,
-  Trash2,
-  Unlink,
-  User as UserIcon,
-  X,
-} from 'lucide-react';
+import { CheckCircle2, Plus, Unlink, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { formatDateTimeShort } from '@/lib/format';
 import { useUser } from '@/components/providers';
 import { ATTEMPT_STATUS_LABELS, formatExamCode } from '../../../../../packages/exam-config/src/index';
 
@@ -90,6 +77,7 @@ export function StudentProfileModal({
   const queryClient = useQueryClient();
   const syncedUserIdRef = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [modalTab, setModalTab] = useState<'info' | 'classes' | 'attempts'>('info');
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const [fullName, setFullName] = useState('');
@@ -118,6 +106,7 @@ export function StudentProfileModal({
     syncedUserIdRef.current = null;
     setNotice(null);
     setAddClassId('');
+    setModalTab('info');
   }, [userId]);
 
   useEffect(() => {
@@ -282,25 +271,12 @@ export function StudentProfileModal({
         style={{ maxWidth: '820px' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: '12px',
-            marginBottom: '16px',
-          }}
-        >
+        <div className="admin-modal-head">
           <div>
-            <span className="eyebrow">
-              {targetIsStaff ? 'HỒ SƠ QUẢN TRỊ / GIÁO VIÊN' : 'HỒ SƠ HỌC SINH'}
-            </span>
-            <h2 style={{ margin: '4px 0 0', fontSize: '1.3rem' }}>
-              {p ? p.fullName : 'Đang tải thông tin...'}
-            </h2>
+            <h2>{p ? p.fullName : 'Đang tải thông tin...'}</h2>
             {p && (
               <div className="admin-sub">
-                Tài khoản: <strong>{p.username}</strong>
+                {p.username}
                 {p.grade ? ` · Khối ${p.grade}` : ''}
                 {p.className ? ` · Lớp ${p.className}` : ''}
               </div>
@@ -313,7 +289,7 @@ export function StudentProfileModal({
             disabled={busy}
             onClick={onClose}
           >
-            <X size={20} />
+            <X size={18} />
           </button>
         </div>
 
@@ -321,7 +297,7 @@ export function StudentProfileModal({
           <div
             role="alert"
             className={`admin-notice ${notice.kind === 'success' ? 'admin-notice-success' : 'admin-notice-error'}`}
-            style={{ marginBottom: '16px' }}
+            style={{ marginBottom: '12px' }}
           >
             {notice.text}
           </div>
@@ -332,283 +308,287 @@ export function StudentProfileModal({
         ) : profileQuery.error ? (
           <div className="admin-notice admin-notice-error">{profileQuery.error.message}</div>
         ) : p ? (
-          <div style={{ display: 'grid', gap: '20px' }}>
-            {/* Google account link status */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '10px',
-                padding: '12px 14px',
-                borderRadius: '10px',
-                border: '1px solid var(--border)',
-                background: 'var(--surface-muted)',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <Link2 size={15} aria-hidden="true" />
-                <strong>Tài khoản Google:</strong>
-                {p.googleLinked ? (
-                  <>
-                    <span className="admin-tag admin-tag-success">
-                      Đã liên kết ({p.googleEmail})
-                    </span>
-                    {p.googleLinkedAt && (
-                      <span className="admin-sub">
-                        lúc {new Date(p.googleLinkedAt).toLocaleString('vi-VN')}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="admin-tag admin-tag-muted">Chưa liên kết</span>
-                )}
-              </div>
-              {p.googleLinked && canEdit && (
+          <div>
+            {!targetIsStaff && (
+              <div className="admin-subtabs" role="tablist" aria-label="Mục hồ sơ học sinh">
                 <button
                   type="button"
-                  className="button button-secondary button-small"
-                  disabled={busy}
-                  onClick={() => void handleUnlinkGoogle()}
+                  role="tab"
+                  aria-selected={modalTab === 'info'}
+                  className="admin-subtab"
+                  onClick={() => setModalTab('info')}
                 >
-                  <Unlink size={13} aria-hidden="true" /> Gỡ liên kết Google
+                  Hồ sơ
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={modalTab === 'classes'}
+                  className="admin-subtab"
+                  onClick={() => setModalTab('classes')}
+                >
+                  Lớp học ({p.onlineClasses.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={modalTab === 'attempts'}
+                  className="admin-subtab"
+                  onClick={() => setModalTab('attempts')}
+                >
+                  Lịch sử thi ({p.attempts.length})
+                </button>
+              </div>
+            )}
 
-            <form onSubmit={(e) => void handleSaveProfile(e)} style={{ display: 'grid', gap: '12px' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <UserIcon size={16} aria-hidden="true" /> Thông tin cá nhân
-              </h3>
-              {!canEdit && (
-                <p className="admin-sub" style={{ margin: 0 }}>
-                  Bạn chỉ có quyền xem hồ sơ tài khoản quản trị viên / giáo viên khác.
-                </p>
-              )}
-              <div className="admin-form-grid">
-                <div className="admin-field">
-                  <label>Họ và tên *</label>
-                  <input
-                    className="admin-input"
-                    required
-                    disabled={!canEdit || busy}
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                  />
+            {(targetIsStaff || modalTab === 'info') && (
+              <div style={{ display: 'grid', gap: '16px' }}>
+                <div className="admin-inline-bar">
+                  <div className="admin-actions-inline">
+                    <span className="admin-sub">Google:</span>
+                    {p.googleLinked ? (
+                      <>
+                        <span className="admin-tag admin-tag-success">
+                          {p.googleEmail || 'Đã liên kết'}
+                        </span>
+                        {p.googleLinkedAt && (
+                          <span className="admin-sub">
+                            {formatDateTimeShort(p.googleLinkedAt)}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="admin-tag admin-tag-muted">Chưa liên kết</span>
+                    )}
+                  </div>
+                  {p.googleLinked && canEdit && (
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      disabled={busy}
+                      onClick={() => void handleUnlinkGoogle()}
+                    >
+                      <Unlink size={13} aria-hidden="true" /> Gỡ liên kết
+                    </button>
+                  )}
                 </div>
-                <div className="admin-field">
-                  <label>
-                    <Calendar size={13} aria-hidden="true" /> Ngày sinh
-                  </label>
-                  <input
-                    className="admin-input"
-                    disabled={!canEdit || busy}
-                    placeholder="VD: 15/08/2009"
-                    value={dateOfBirth}
-                    onChange={(e) => setDateOfBirth(e.target.value)}
-                  />
-                </div>
-                {!targetIsStaff && (
-                  <>
+
+                <form onSubmit={(e) => void handleSaveProfile(e)} style={{ display: 'grid', gap: '12px' }}>
+                  {!canEdit && (
+                    <p className="admin-sub" style={{ margin: 0 }}>
+                      Bạn chỉ có quyền xem hồ sơ tài khoản quản trị viên / giáo viên khác.
+                    </p>
+                  )}
+                  <div className="admin-form-grid">
                     <div className="admin-field">
-                      <label>Khối lớp</label>
-                      <select
-                        className="admin-select"
+                      <label>Họ và tên *</label>
+                      <input
+                        className="admin-input"
+                        required
                         disabled={!canEdit || busy}
-                        value={grade}
-                        onChange={(e) => setGrade(e.target.value)}
-                      >
-                        <option value="">— Chưa gán khối —</option>
-                        <option value="10">Khối 10</option>
-                        <option value="11">Khối 11</option>
-                        <option value="12">Khối 12</option>
-                      </select>
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                      />
                     </div>
                     <div className="admin-field">
-                      <label>Đang học lớp</label>
+                      <label>Ngày sinh</label>
                       <input
                         className="admin-input"
                         disabled={!canEdit || busy}
-                        placeholder="VD: 12A1"
-                        value={className}
-                        onChange={(e) => setClassName(e.target.value)}
+                        placeholder="VD: 15/08/2009"
+                        value={dateOfBirth}
+                        onChange={(e) => setDateOfBirth(e.target.value)}
                       />
                     </div>
-                  </>
-                )}
-                <div className="admin-field">
-                  <label>
-                    <Phone size={13} aria-hidden="true" /> Số điện thoại
-                  </label>
-                  <input
-                    className="admin-input"
-                    disabled={!canEdit || busy}
-                    placeholder="VD: 0912345678"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                  />
-                </div>
-                <div className="admin-field">
-                  <label>
-                    <Mail size={13} aria-hidden="true" /> Email (nhiều email cách nhau bởi dấu phẩy)
-                  </label>
-                  <input
-                    className="admin-input"
-                    type="text"
-                    disabled={!canEdit || busy}
-                    placeholder="VD: a@gmail.com, b@edu.vn"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                </div>
-                <div className="admin-field">
-                  <label>
-                    <School size={13} aria-hidden="true" /> Trường học / Đơn vị
-                  </label>
-                  <input
-                    className="admin-input"
-                    disabled={!canEdit || busy}
-                    placeholder="VD: THPT Nguyễn Thượng Hiền"
-                    value={schoolName}
-                    onChange={(e) => setSchoolName(e.target.value)}
-                  />
-                </div>
-                <div className="admin-field">
-                  <label>Ghi chú</label>
-                  <input
-                    className="admin-input"
-                    disabled={!canEdit || busy}
-                    placeholder="Ghi chú..."
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                  />
-                </div>
+                    {!targetIsStaff && (
+                      <>
+                        <div className="admin-field">
+                          <label>Khối lớp</label>
+                          <select
+                            className="admin-select"
+                            disabled={!canEdit || busy}
+                            value={grade}
+                            onChange={(e) => setGrade(e.target.value)}
+                          >
+                            <option value="">— Chưa gán khối —</option>
+                            <option value="10">Khối 10</option>
+                            <option value="11">Khối 11</option>
+                            <option value="12">Khối 12</option>
+                          </select>
+                        </div>
+                        <div className="admin-field">
+                          <label>Đang học lớp</label>
+                          <input
+                            className="admin-input"
+                            disabled={!canEdit || busy}
+                            placeholder="VD: 12A1"
+                            value={className}
+                            onChange={(e) => setClassName(e.target.value)}
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div className="admin-field">
+                      <label>Số điện thoại</label>
+                      <input
+                        className="admin-input"
+                        disabled={!canEdit || busy}
+                        placeholder="VD: 0912345678"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                      />
+                    </div>
+                    <div className="admin-field">
+                      <label>Email (cách nhau bởi dấu phẩy)</label>
+                      <input
+                        className="admin-input"
+                        type="text"
+                        disabled={!canEdit || busy}
+                        placeholder="VD: a@gmail.com, b@edu.vn"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                      />
+                    </div>
+                    <div className="admin-field">
+                      <label>Trường học / Đơn vị</label>
+                      <input
+                        className="admin-input"
+                        disabled={!canEdit || busy}
+                        placeholder="VD: THPT Nguyễn Thượng Hiền"
+                        value={schoolName}
+                        onChange={(e) => setSchoolName(e.target.value)}
+                      />
+                    </div>
+                    <div className="admin-field">
+                      <label>Ghi chú</label>
+                      <input
+                        className="admin-input"
+                        disabled={!canEdit || busy}
+                        placeholder="Ghi chú..."
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  {canEdit && (
+                    <div className="admin-actions-inline">
+                      <button type="submit" className="button button-primary button-small" disabled={busy}>
+                        <CheckCircle2 size={14} aria-hidden="true" /> Lưu hồ sơ
+                      </button>
+                    </div>
+                  )}
+                </form>
               </div>
-              {canEdit && (
-                <div className="admin-actions-inline">
-                  <button type="submit" className="button button-primary button-small" disabled={busy}>
-                    <CheckCircle2 size={14} aria-hidden="true" /> Lưu thông tin hồ sơ
+            )}
+
+            {!targetIsStaff && modalTab === 'classes' && (
+              <div>
+                <div className="admin-actions-inline" style={{ marginBottom: '12px' }}>
+                  <select
+                    className="admin-select"
+                    style={{ width: '100%', maxWidth: '340px', minWidth: 0, flex: '1 1 220px' }}
+                    value={addClassId}
+                    onChange={(e) => setAddClassId(e.target.value)}
+                  >
+                    <option value="">-- Chọn lớp để thêm --</option>
+                    {availableClasses.map((cls) => (
+                      <option key={cls.id} value={cls.id}>
+                        {cls.title} ({cls.subjectName} · {cls.teacherName})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="button button-primary button-small"
+                    disabled={busy || !addClassId}
+                    onClick={() => void handleEnrollClass()}
+                  >
+                    <Plus size={14} aria-hidden="true" /> Thêm vào lớp
                   </button>
                 </div>
-              )}
-            </form>
-
-            {!targetIsStaff && (
-              <>
-                <div style={{ borderTop: '1px solid var(--border)', paddingTop: '16px' }}>
-                  <h3 style={{ margin: '0 0 10px', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <GraduationCap size={16} aria-hidden="true" /> Lớp học trực tuyến đang học (
-                    {p.onlineClasses.length})
-                  </h3>
-                  <div className="admin-actions-inline" style={{ marginBottom: '12px' }}>
-                    <select
-                      className="admin-select"
-                      style={{ width: '100%', maxWidth: '340px', minWidth: 0, flex: '1 1 220px' }}
-                      value={addClassId}
-                      onChange={(e) => setAddClassId(e.target.value)}
-                    >
-                      <option value="">-- Chọn lớp học trực tuyến để thêm --</option>
-                      {availableClasses.map((cls) => (
-                        <option key={cls.id} value={cls.id}>
-                          {cls.title} ({cls.subjectName} · {cls.teacherName})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="button button-primary button-small"
-                      disabled={busy || !addClassId}
-                      onClick={() => void handleEnrollClass()}
-                    >
-                      <Plus size={14} aria-hidden="true" /> Thêm vào lớp
-                    </button>
+                {p.onlineClasses.length ? (
+                  <div className="admin-table-wrap">
+                    <table className="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Tên lớp</th>
+                          <th>Môn &amp; Giáo viên</th>
+                          <th>Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {p.onlineClasses.map((cls) => (
+                          <tr key={cls.id}>
+                            <td>
+                              <strong>{cls.title}</strong>
+                            </td>
+                            <td>
+                              {cls.subjectName} · {cls.teacherName}
+                            </td>
+                            <td>
+                              {isSuperAdmin || managedClassIds.has(cls.id) ? (
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  disabled={busy}
+                                  onClick={() => void handleRemoveFromClass(cls.id, cls.title)}
+                                >
+                                  Gỡ
+                                </button>
+                              ) : (
+                                <span className="admin-sub">Lớp GV khác</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
-                  {p.onlineClasses.length ? (
-                    <div className="admin-table-wrap">
-                      <table className="admin-table">
-                        <thead>
-                          <tr>
-                            <th>Tên lớp</th>
-                            <th>Môn &amp; Giáo viên</th>
-                            <th>Thao tác</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {p.onlineClasses.map((cls) => (
-                            <tr key={cls.id}>
-                              <td>
-                                <strong>{cls.title}</strong>
-                              </td>
-                              <td>
-                                {cls.subjectName} · {cls.teacherName}
-                              </td>
-                              <td>
-                                {isSuperAdmin || managedClassIds.has(cls.id) ? (
-                                  <button
-                                    type="button"
-                                    className="button button-secondary button-small"
-                                    disabled={busy}
-                                    onClick={() => void handleRemoveFromClass(cls.id, cls.title)}
-                                  >
-                                    <Trash2 size={13} aria-hidden="true" /> Gỡ khỏi lớp
-                                  </button>
-                                ) : (
-                                  <span className="admin-sub">Lớp giáo viên khác</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <p className="admin-sub">Học sinh chưa ghi danh lớp học trực tuyến nào.</p>
-                  )}
-                </div>
+                ) : (
+                  <p className="admin-sub">Học sinh chưa ghi danh lớp học nào.</p>
+                )}
+              </div>
+            )}
 
-                <div style={{ borderTop: '1px solid var(--border)', paddingTop: '16px' }}>
-                  <h3 style={{ margin: '0 0 10px', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <BookOpen size={16} aria-hidden="true" /> Lịch sử làm bài gần đây ({p.attempts.length})
-                  </h3>
-                  {p.attempts.length ? (
-                    <div className="admin-table-wrap">
-                      <table className="admin-table">
-                        <thead>
-                          <tr>
-                            <th>Đề thi</th>
-                            <th>Trạng thái</th>
-                            <th>Điểm</th>
-                            <th>Thời gian</th>
+            {!targetIsStaff && modalTab === 'attempts' && (
+              <div>
+                {p.attempts.length ? (
+                  <div className="admin-table-wrap">
+                    <table className="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Đề thi</th>
+                          <th>Trạng thái</th>
+                          <th>Điểm</th>
+                          <th>Thời gian</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {p.attempts.map((a) => (
+                          <tr key={a.id}>
+                            <td>
+                              <strong>{a.examTitle}</strong>
+                              <div className="admin-sub">{formatExamCode(a.typeCode)}</div>
+                            </td>
+                            <td>
+                              <span className="admin-tag">
+                                {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                              </span>
+                            </td>
+                            <td>
+                              <strong>{a.score !== null ? `${a.score} / ${a.maxPoints}` : '—'}</strong>
+                              {a.pendingManual && <div className="admin-sub">Chờ chấm tự luận</div>}
+                            </td>
+                            <td>{formatDateTimeShort(a.startedAt)}</td>
                           </tr>
-                        </thead>
-                        <tbody>
-                          {p.attempts.map((a) => (
-                            <tr key={a.id}>
-                              <td>
-                                <strong>{a.examTitle}</strong>
-                                <div className="admin-sub">{formatExamCode(a.typeCode)}</div>
-                              </td>
-                              <td>
-                                <span className="admin-tag">
-                                  {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
-                                </span>
-                              </td>
-                              <td>
-                                <strong>{a.score !== null ? `${a.score} / ${a.maxPoints}` : '—'}</strong>
-                                {a.pendingManual && <div className="admin-sub">Chờ chấm tự luận</div>}
-                              </td>
-                              <td>{new Date(a.startedAt).toLocaleString('vi-VN')}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <p className="admin-sub">Học sinh chưa có lượt làm bài nào.</p>
-                  )}
-                </div>
-              </>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="admin-sub">Học sinh chưa có lượt làm bài nào.</p>
+                )}
+              </div>
             )}
           </div>
         ) : null}

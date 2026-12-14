@@ -3,23 +3,19 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Trophy,
-  Trash2,
-  CheckCircle2,
   Plus,
-  Database,
-  FileText,
   Pencil,
   X,
   Copy,
   Check,
   Sparkles,
-  Clock3,
   BarChart2,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { formatSessionRange } from '@/lib/format';
+import { RowActionMenu } from './row-action-menu';
 import { formatExamCode, getSubjectMatrixPreset } from '../../../../../packages/exam-config/src/index';
 
 type AdminContest = {
@@ -606,81 +602,49 @@ export function ContestsPanel() {
         </div>
       )}
 
-      {/* KPI Row */}
-      <div className="admin-stats-grid">
-        <div className="admin-stat-card">
-          <span>Tổng kỳ thi</span>
-          <strong>{allItems.length}</strong>
-        </div>
-        <div className="admin-stat-card">
-          <span>Đang diễn ra</span>
-          <strong>{runningCount}</strong>
-        </div>
-        <div className="admin-stat-card">
-          <span>Sắp diễn ra</span>
-          <strong>{upcomingCount}</strong>
-        </div>
-        <div className="admin-stat-card">
-          <span>Đã kết thúc</span>
-          <strong>{endedCount}</strong>
-        </div>
-      </div>
-
       {/* Collapsible Create / Edit Form */}
       {formOpen && (
         <section className="admin-card">
-          <div
-            className="admin-card-head"
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'flex-start',
-              gap: '12px',
-            }}
-          >
+          <div className="admin-modal-head">
             <div>
-              <h2>
-                <Trophy size={18} aria-hidden="true" />{' '}
-                {editingId ? 'Chỉnh sửa kỳ thi' : 'Tạo kỳ thi mới'}
-              </h2>
-              <p>Chọn đề, nhập tên và chọn khung giờ nhanh — mã kỳ thi sẽ tự động sinh.</p>
+              <h2>{editingId ? 'Chỉnh sửa kỳ thi' : 'Tạo kỳ thi mới'}</h2>
+              <p className="admin-sub" style={{ margin: '4px 0 0' }}>
+                Chọn đề, nhập tên và khung giờ — mã kỳ thi tự động sinh.
+              </p>
             </div>
             <button
               type="button"
-              className="button button-secondary button-small"
+              className="icon-button"
+              aria-label="Đóng biểu mẫu"
               onClick={() => {
                 resetForm();
                 setFormOpen(false);
               }}
             >
-              <X size={14} aria-hidden="true" /> Đóng
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
 
           <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
             {!editingId && (
               <div className="admin-form-full">
-                <div style={{ fontWeight: 600, marginBottom: '8px', fontSize: '0.85rem' }}>
-                  1. Nguồn đề thi *
+                <div style={{ fontWeight: 600, marginBottom: '6px', fontSize: '0.84rem' }}>
+                  Nguồn đề thi
                 </div>
-                <div className="admin-actions-inline">
+                <div className="admin-seg-control" role="group" aria-label="Chọn nguồn đề thi">
                   <button
                     type="button"
-                    className={`button button-small ${
-                      sourceMode === 'EXISTING_EXAM' ? 'button-primary' : 'button-secondary'
-                    }`}
+                    aria-pressed={sourceMode === 'EXISTING_EXAM'}
                     onClick={() => setSourceMode('EXISTING_EXAM')}
                   >
-                    <FileText size={14} aria-hidden="true" /> Chọn đề có sẵn từ kho đề
+                    Chọn đề có sẵn
                   </button>
                   <button
                     type="button"
-                    className={`button button-small ${
-                      sourceMode === 'QUESTION_BANK' ? 'button-primary' : 'button-secondary'
-                    }`}
+                    aria-pressed={sourceMode === 'QUESTION_BANK'}
                     onClick={() => setSourceMode('QUESTION_BANK')}
                   >
-                    <Database size={14} aria-hidden="true" /> Sinh đề từ ngân hàng câu hỏi
+                    Sinh từ ngân hàng
                   </button>
                 </div>
               </div>
@@ -899,8 +863,8 @@ export function ContestsPanel() {
                   gap: '8px',
                 }}
               >
-                <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>
-                  <Clock3 size={14} aria-hidden="true" /> Chọn nhanh khung giờ:
+                <span style={{ fontWeight: 600, fontSize: '0.84rem', color: 'var(--muted)' }}>
+                  Chọn nhanh khung giờ:
                 </span>
                 <div className="admin-actions-inline">
                   <button
@@ -1048,9 +1012,8 @@ export function ContestsPanel() {
 
             <div className="admin-form-full admin-actions-inline">
               <button type="submit" className="button button-primary" disabled={busy}>
-                <Trophy size={16} aria-hidden="true" />{' '}
                 {editingId
-                  ? 'Lưu thay đổi kỳ thi'
+                  ? 'Lưu thay đổi'
                   : sourceMode === 'QUESTION_BANK'
                     ? 'Sinh đề & Tạo kỳ thi'
                     : 'Tạo kỳ thi'}
@@ -1073,53 +1036,50 @@ export function ContestsPanel() {
 
       {/* List-first Contests Table */}
       <section className="admin-card">
-        <div
-          className="admin-card-head"
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
-          <h2>Danh sách kỳ thi ({filteredItems.length})</h2>
-          <div className="admin-actions-inline">
-            <input
-              className="admin-input"
-              style={{ maxWidth: '220px' }}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm tên hoặc mã kỳ thi..."
-            />
-            <select
-              className="admin-select"
-              style={{ maxWidth: '170px' }}
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as 'ALL' | 'RUNNING' | 'UPCOMING' | 'ENDED')
-              }
+        <div className="admin-subtabs" role="tablist" aria-label="Lọc kỳ thi theo trạng thái">
+          {(
+            [
+              ['ALL', `Tất cả (${allItems.length})`],
+              ['RUNNING', `Đang diễn ra (${runningCount})`],
+              ['UPCOMING', `Sắp diễn ra (${upcomingCount})`],
+              ['ENDED', `Đã kết thúc (${endedCount})`],
+            ] as const
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === val}
+              className="admin-subtab"
+              onClick={() => setStatusFilter(val)}
             >
-              <option value="ALL">Tất cả trạng thái</option>
-              <option value="RUNNING">Đang diễn ra</option>
-              <option value="UPCOMING">Sắp diễn ra</option>
-              <option value="ENDED">Đã kết thúc</option>
-            </select>
-            {!formOpen && (
-              <button type="button" className="button button-primary button-small" onClick={openCreateForm}>
-                <Plus size={15} aria-hidden="true" /> Tạo kỳ thi mới
-              </button>
-            )}
-          </div>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="admin-toolbar" style={{ justifyContent: 'space-between' }}>
+          <input
+            className="admin-input"
+            style={{ maxWidth: '260px' }}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Tìm tên hoặc mã kỳ thi..."
+          />
+          {!formOpen && (
+            <button type="button" className="button button-primary button-small" onClick={openCreateForm}>
+              <Plus size={15} aria-hidden="true" /> Tạo kỳ thi
+            </button>
+          )}
         </div>
 
         <div className="admin-table-wrap">
           <table className="admin-table">
             <thead>
               <tr>
-                <th>Kỳ thi & Đề áp dụng</th>
-                <th>Khung giờ & Thời lượng</th>
-                <th>Trạng thái & Mã truy cập</th>
+                <th>Kỳ thi</th>
+                <th>Thời gian</th>
+                <th>Trạng thái</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
@@ -1153,21 +1113,20 @@ export function ContestsPanel() {
                     <td>
                       <strong>{item.title}</strong>
                       <div className="admin-sub">
-                        Mã: {item.code}
-                        {linkedClass ? ` · Lớp: ${linkedClass.title}` : ''}
+                        {item.code}
+                        {linkedClass ? ` · ${linkedClass.title}` : ''}
                       </div>
                       {linkedExam && (
                         <div className="admin-sub">
-                          Đề: [{formatExamCode(linkedExam.typeCode)}] {linkedExam.title}
+                          [{formatExamCode(linkedExam.typeCode)}] {linkedExam.title}
                         </div>
                       )}
                     </td>
                     <td>
-                      <div>{new Date(item.startsAt).toLocaleString('vi-VN')}</div>
-                      <div className="admin-sub">
-                        đến {new Date(item.endsAt).toLocaleString('vi-VN')}
-                        {item.timeLimitMinutes ? ` · ${item.timeLimitMinutes} phút` : ''}
-                      </div>
+                      <div>{formatSessionRange(item.startsAt, item.endsAt)}</div>
+                      {item.timeLimitMinutes && (
+                        <div className="admin-sub">{item.timeLimitMinutes} phút</div>
+                      )}
                     </td>
                     <td>
                       <div className="admin-actions-inline">
@@ -1185,31 +1144,24 @@ export function ContestsPanel() {
                         {item.accessCode && (
                           <button
                             type="button"
-                            className="admin-tag admin-tag-danger"
-                            style={{ cursor: 'pointer', border: 0 }}
-                            title="Bấm để sao chép mã truy cập"
+                            className="admin-code-chip"
+                            title="Sao chép mã truy cập"
                             onClick={() => void handleCopyCode(item.id, item.accessCode!)}
                           >
                             {copiedId === item.id ? (
                               <>
-                                <Check size={12} aria-hidden="true" /> Đã sao chép
+                                <Check size={11} aria-hidden="true" /> Đã chép
                               </>
                             ) : (
                               <>
-                                <Copy size={12} aria-hidden="true" /> Mã: {item.accessCode}
+                                <Copy size={11} aria-hidden="true" /> {item.accessCode}
                               </>
                             )}
                           </button>
                         )}
-                        <span
-                          className={`admin-tag ${
-                            item.scoreboardPublished ? 'admin-tag-success' : 'admin-tag-muted'
-                          }`}
-                        >
-                          {item.scoreboardPublished
-                            ? 'Bảng xếp hạng: Công bố'
-                            : 'Bảng xếp hạng: Đang ẩn'}
-                        </span>
+                      </div>
+                      <div className="admin-sub">
+                        BXH: {item.scoreboardPublished ? 'Công bố' : 'Đang ẩn'}
                       </div>
                     </td>
                     <td>
@@ -1219,7 +1171,7 @@ export function ContestsPanel() {
                           className="button button-secondary button-small"
                           onClick={() => setScoreboardContest(item)}
                         >
-                          <BarChart2 size={14} aria-hidden="true" /> Bảng xếp hạng
+                          <BarChart2 size={14} aria-hidden="true" /> BXH
                         </button>
                         <button
                           type="button"
@@ -1227,38 +1179,32 @@ export function ContestsPanel() {
                           disabled={busy}
                           onClick={() => startEdit(item)}
                         >
-                          <Pencil size={14} aria-hidden="true" /> Sửa
+                          <Pencil size={13} aria-hidden="true" /> Sửa
                         </button>
-                        {item.status === 'RUNNING' && (
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => void handleEndNow(item)}
-                          >
-                            <CheckCircle2 size={14} aria-hidden="true" /> Kết thúc
-                          </button>
-                        )}
-                        {item.status === 'ENDED' && (
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => void handleToggleScoreboard(item)}
-                          >
-                            {item.scoreboardPublished
-                              ? 'Ẩn bảng xếp hạng'
-                              : 'Công bố bảng xếp hạng'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
+                        <RowActionMenu
                           disabled={busy}
-                          onClick={() => void handleDelete(item)}
-                        >
-                          <Trash2 size={14} aria-hidden="true" /> Xóa
-                        </button>
+                          ariaLabel={`Thao tác khác cho ${item.title}`}
+                          items={[
+                            {
+                              label: 'Kết thúc ngay',
+                              hidden: item.status !== 'RUNNING',
+                              onClick: () => void handleEndNow(item),
+                            },
+                            {
+                              label: item.scoreboardPublished
+                                ? 'Ẩn bảng xếp hạng'
+                                : 'Công bố bảng xếp hạng',
+                              hidden: item.status !== 'ENDED',
+                              onClick: () => void handleToggleScoreboard(item),
+                            },
+                            {
+                              label: 'Xóa kỳ thi',
+                              danger: true,
+                              dividerBefore: item.status === 'RUNNING' || item.status === 'ENDED',
+                              onClick: () => void handleDelete(item),
+                            },
+                          ]}
+                        />
                       </div>
                     </td>
                   </tr>
@@ -1271,7 +1217,7 @@ export function ContestsPanel() {
                       'Không tìm thấy kỳ thi phù hợp bộ lọc.'
                     ) : (
                       <>
-                        Chưa có kỳ thi nào. Bấm <strong>Tạo kỳ thi mới</strong> để bắt đầu.
+                        Chưa có kỳ thi nào. Bấm <strong>Tạo kỳ thi</strong> để bắt đầu.
                       </>
                     )}
                   </td>
@@ -1292,18 +1238,10 @@ export function ContestsPanel() {
           onClick={() => setScoreboardContest(null)}
         >
           <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '12px',
-                marginBottom: '16px',
-              }}
-            >
+            <div className="admin-modal-head">
               <div>
-                <span className="eyebrow">BẢNG XẾP HẠNG KỲ THI</span>
-                <h2 style={{ margin: '4px 0 0' }}>{scoreboardContest.title}</h2>
+                <h2>{scoreboardContest.title}</h2>
+                <div className="admin-sub">Bảng xếp hạng</div>
               </div>
               <button
                 type="button"
@@ -1311,7 +1249,7 @@ export function ContestsPanel() {
                 aria-label="Đóng"
                 onClick={() => setScoreboardContest(null)}
               >
-                <X size={20} />
+                <X size={18} />
               </button>
             </div>
             {scoreboardQuery.isPending ? (

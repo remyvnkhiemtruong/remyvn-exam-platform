@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link2, LogOut } from 'lucide-react';
 import { api, setCsrfToken } from '@/lib/api';
 import type { User } from '@/lib/types';
 
@@ -85,49 +84,25 @@ export function GoogleLinkModal({ user }: { user: User }) {
         <Dialog.Overlay className="first-login-overlay" />
         <Dialog.Content
           className="first-login-modal"
-          style={{
-            position: 'fixed',
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 1000,
-          }}
           onEscapeKeyDown={(e) => e.preventDefault()}
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
         >
           <div style={{ display: 'grid', gap: '12px' }}>
-            <div className="first-login-icon" aria-hidden="true">
-              <Link2 size={24} />
-            </div>
             <Dialog.Title asChild>
-              <h2 id="google-link-title" style={{ margin: 0 }}>
-                Liên kết tài khoản Google bắt buộc
-              </h2>
+              <h2 id="google-link-title">Liên kết tài khoản Google</h2>
             </Dialog.Title>
             <Dialog.Description asChild>
-              <p className="first-login-desc" style={{ margin: 0 }}>
-                Tài khoản <strong>{user.fullName}</strong> ({user.username}) cần liên kết tài khoản
-                Google cá nhân trước khi vào hệ thống để xác thực học sinh, điểm danh Google Meet
-                chính xác và mở quyền xem lại video bài giảng.
+              <p className="first-login-desc">
+                Tài khoản <strong>{user.fullName}</strong> ({user.username}) cần liên kết Gmail cá
+                nhân để điểm danh Google Meet và xem lại video bài giảng.
               </p>
             </Dialog.Description>
 
             {user.email?.trim() && (
-              <div
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--surface-muted)',
-                  fontSize: '0.86rem',
-                  lineHeight: 1.5,
-                  color: 'var(--text)',
-                }}
-              >
-                Gợi ý: hãy đăng nhập đúng Gmail trong hồ sơ của bạn là{' '}
-                <strong>{user.email.trim()}</strong>.
-              </div>
+              <p className="first-login-desc">
+                Gmail theo hồ sơ: <strong>{user.email.trim()}</strong>
+              </p>
             )}
 
             {error && (
@@ -136,7 +111,7 @@ export function GoogleLinkModal({ user }: { user: User }) {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+            <div className="first-login-actions">
               <button
                 type="button"
                 className="button button-primary"
@@ -144,8 +119,7 @@ export function GoogleLinkModal({ user }: { user: User }) {
                 disabled={busy}
                 onClick={() => void handleStartLink()}
               >
-                <Link2 size={16} aria-hidden="true" />{' '}
-                {busy ? 'Đang chuyển đến Google...' : 'Liên kết tài khoản Google'}
+                {busy ? 'Đang chuyển đến Google...' : 'Liên kết Google'}
               </button>
               <button
                 type="button"
@@ -153,7 +127,7 @@ export function GoogleLinkModal({ user }: { user: User }) {
                 disabled={busy}
                 onClick={() => void handleLogout()}
               >
-                <LogOut size={15} aria-hidden="true" /> Đăng xuất
+                Đăng xuất
               </button>
             </div>
           </div>
