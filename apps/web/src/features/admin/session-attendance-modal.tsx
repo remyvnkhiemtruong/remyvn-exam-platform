@@ -124,6 +124,7 @@ export function SessionAttendanceModal({
         `/admin/online-classes/${classId}/sessions/${sessionId}/attendance`,
       ),
     enabled: open,
+    refetchInterval: 60_000,
   });
 
   useEffect(() => {

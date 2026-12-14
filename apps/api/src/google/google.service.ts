@@ -39,7 +39,10 @@ const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 200;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_AUTO_MEET_ATTEMPTS = 6;
-const MAX_AUTO_DRIVE_ATTEMPTS = 8;
+const AUTO_ATTENDANCE_INTERVAL_MS = 5 * 60_000; // Sync Meet attendance every 5 minutes
+const AUTO_RECORDING_DELAY_AFTER_END_MS = 2 * 3600_000; // Start scanning recordings 2 hours after session ends
+const AUTO_RECORDING_POLL_INTERVAL_MS = 5 * 60_000; // Poll every 5 minutes until recording link is attached
+const AUTO_RECORDING_WINDOW_MS = 7 * 24 * 3600_000; // Keep retrying up to 7 days after session ends
 
 function getGoogleConfig() {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
@@ -195,6 +198,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     { actorId: string; purpose: OAuthPurpose; nextPath: string; exp: number }
   >();
   private meetEmailCache = new Map<string, { emails: string[]; exp: number }>();
+  private lastAutoAttendanceAttemptMs = new Map<string, number>();
   private logger = new Logger(GoogleService.name);
 
   constructor(@Inject(DbService) private db: DbService) {}
@@ -204,8 +208,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     // Lightweight Zero-RAM automation ticker every 1 minute:
     // 0) Track live teacher presence in Google Meet (keeps overtime sessions LIVE until teacher leaves)
     // 1) Auto-create Google Meet 30 minutes before session start (for autoMeetEnabled sessions)
-    // 2) Auto-scan Google Meet REST v2 conference recordings 2 hours after session actually ends
-    // 3) Auto-sync Google Meet attendance 10 minutes after session actually ends
+    // 2) Auto-scan Google Meet REST v2 recordings every 5 minutes starting 2 hours after session ends until attached
+    // 3) Auto-sync Google Meet attendance continuously every 5 minutes while live and up to 15m post-end
     this.bootTimer = setTimeout(() => {
       void this.runAutoSyncCycle();
     }, 10_000);
@@ -288,20 +292,19 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // 2. Auto-scan Google Meet recordings 2 hours after session ACTUALLY ends (up to 48 hours window)
-      const twoHoursAgo = new Date(now - 2 * 3600_000);
-      const fortyEightHoursAgo = new Date(now - 48 * 3600_000);
+      // 2. Auto-scan Google Meet recordings starting 2 hours after session ACTUALLY ends,
+      //    polling every 5 minutes continuously until a recording link is found and attached (up to 7 days)
+      const twoHoursAgo = new Date(now - AUTO_RECORDING_DELAY_AFTER_END_MS);
+      const sevenDaysAgo = new Date(now - AUTO_RECORDING_WINDOW_MS);
       const endedSessions = await this.db.onlineClassSession.findMany({
         where: {
-          googleEventId: { not: null },
           googleDriveFileId: null,
           youtubeUrl: null,
           teacherInMeet: false,
-          endsAt: { lte: twoHoursAgo, gte: fortyEightHoursAgo },
-          googleSyncAttempts: { lt: MAX_AUTO_DRIVE_ATTEMPTS },
+          endsAt: { lte: twoHoursAgo, gte: sevenDaysAgo },
           OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
         },
-        orderBy: [{ googleSyncAttempts: 'asc' }, { endsAt: 'desc' }],
+        orderBy: [{ googleSyncNextAt: 'asc' }, { endsAt: 'desc' }],
         take: 8,
         select: {
           id: true,
@@ -317,6 +320,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         },
       });
       for (const s of endedSessions) {
+        if (!extractMeetCode(s.meetUrl)) continue;
         if (computeEffectiveSessionStatus(s, now).status !== 'ENDED') continue;
         const effectiveEndMs = (s.actualEndedAt ?? s.endsAt).getTime();
         if (effectiveEndMs > twoHoursAgo.getTime()) continue;
@@ -325,13 +329,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         } catch (err) {
           const nextAttempts = s.googleSyncAttempts + 1;
           const msg = err instanceof Error ? err.message : String(err);
-          this.logger.debug(`Auto recording sync pending for session ${s.id}: ${msg}`);
+          this.logger.debug(`Auto recording poll pending for session ${s.id}: ${msg}`);
           await this.db.onlineClassSession
             .update({
               where: { id: s.id },
               data: {
                 googleSyncAttempts: nextAttempts,
-                googleSyncNextAt: new Date(Date.now() + backoffDelayMs(nextAttempts)),
+                googleSyncNextAt: new Date(Date.now() + AUTO_RECORDING_POLL_INTERVAL_MS),
                 googleSyncError: msg.slice(0, 400),
               },
             })
@@ -339,18 +343,17 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // 3. Auto-sync Google Meet attendance 10 minutes after session ACTUALLY ends (up to 24 hours window)
-      const tenMinAgo = new Date(now - 10 * 60_000);
+      // 3. Continuously sync Google Meet attendance every 5 minutes:
+      //    - While a session is LIVE (including overtime), refreshes every 5 minutes
+      //    - After a session ends, runs final 5-minute syncs until >= 15m past actual end (within 24h)
       const twentyFourHoursAgo = new Date(now - 24 * 3600_000);
-      const attendanceDueSessions = await this.db.onlineClassSession.findMany({
+      const attendanceCandidates = await this.db.onlineClassSession.findMany({
         where: {
-          googleEventId: { not: null },
-          attendanceSyncedAt: null,
-          teacherInMeet: false,
-          endsAt: { lte: tenMinAgo, gte: twentyFourHoursAgo },
+          startsAt: { lte: nowDate },
+          endsAt: { gte: twentyFourHoursAgo },
         },
-        orderBy: { endsAt: 'desc' },
-        take: 5,
+        orderBy: { startsAt: 'desc' },
+        take: 10,
         select: {
           id: true,
           classId: true,
@@ -361,12 +364,34 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           teacherInMeet: true,
           actualEndedAt: true,
           meetCheckedAt: true,
+          attendanceSyncedAt: true,
         },
       });
-      for (const s of attendanceDueSessions) {
-        if (computeEffectiveSessionStatus(s, now).status !== 'ENDED') continue;
+      if (this.lastAutoAttendanceAttemptMs.size > 200) {
+        this.lastAutoAttendanceAttemptMs.clear();
+      }
+      for (const s of attendanceCandidates) {
+        if (!extractMeetCode(s.meetUrl)) continue;
+        const { status } = computeEffectiveSessionStatus(s, now);
+        if (status === 'UPCOMING') continue;
+
         const effectiveEndMs = (s.actualEndedAt ?? s.endsAt).getTime();
-        if (effectiveEndMs > tenMinAgo.getTime()) continue;
+        const syncedMs = s.attendanceSyncedAt?.getTime() ?? null;
+
+        // If already ended and we already ran a final sync >= 15 min after actual end, stop polling
+        if (status === 'ENDED' && syncedMs !== null && syncedMs >= effectiveEndMs + 15 * 60_000) {
+          continue;
+        }
+        // Throttle to every 5 minutes (by DB synced timestamp or in-memory last attempt timestamp)
+        if (syncedMs !== null && now - syncedMs < AUTO_ATTENDANCE_INTERVAL_MS) {
+          continue;
+        }
+        const lastAttempt = this.lastAutoAttendanceAttemptMs.get(s.id) ?? 0;
+        if (now - lastAttempt < AUTO_ATTENDANCE_INTERVAL_MS) {
+          continue;
+        }
+
+        this.lastAutoAttendanceAttemptMs.set(s.id, now);
         try {
           await this.syncMeetAttendanceForSession(null, s.classId, s.id);
         } catch (err) {
@@ -1908,6 +1933,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       ...students.filter((s) => !teacherIdSet.has(s.id)),
     ];
 
+    const knownBoundIds = new Set(
+      combinedRoster.map((c) => c.googleMeetUserId).filter((v): v is string => Boolean(v)),
+    );
     const allGoogleUserIds = Array.from(
       new Set(
         Array.from(aggregated.values())
@@ -1915,11 +1943,11 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           .filter((id): id is string => Boolean(id)),
       ),
     );
-    const { emailsByGoogleUserId, peopleApiAvailable } = await this.resolveMeetUserEmails(
-      accessToken,
-      allGoogleUserIds,
-      combinedRoster,
-    );
+    const hasUnboundGoogleUser = allGoogleUserIds.some((id) => !knownBoundIds.has(id));
+    const { emailsByGoogleUserId, peopleApiAvailable } =
+      actorId === null && !hasUnboundGoogleUser
+        ? { emailsByGoogleUserId: new Map<string, string[]>(), peopleApiAvailable: true }
+        : await this.resolveMeetUserEmails(accessToken, allGoogleUserIds, combinedRoster);
 
     const matchedByStudentId = new Map<
       string,
@@ -2109,25 +2137,31 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          event: 'ADMIN_GOOGLE_MEET_ATTENDANCE_SYNCED',
-          resourceId: sessionId,
-          metadata: {
-            classId,
-            minAttendanceMinutes: minMinutes,
-            totalStudents: students.length,
-            presentCount,
-            partialCount,
-            absentCount,
-            excusedCount,
-            unmatchedCount: unmatchedList.length,
-            teachersJoinedCount,
-            automated: actorId === null,
+      // Avoid flooding AuditLog on routine 5-minute automated live ticks; always log manual clicks,
+      // the initial automated sync, and the final post-end sync.
+      const shouldAuditSync =
+        actorId !== null || !session.attendanceSyncedAt || computedActualEnd !== null;
+      if (shouldAuditSync) {
+        await tx.auditLog.create({
+          data: {
+            userId: actorId,
+            event: 'ADMIN_GOOGLE_MEET_ATTENDANCE_SYNCED',
+            resourceId: sessionId,
+            metadata: {
+              classId,
+              minAttendanceMinutes: minMinutes,
+              totalStudents: students.length,
+              presentCount,
+              partialCount,
+              absentCount,
+              excusedCount,
+              unmatchedCount: unmatchedList.length,
+              teachersJoinedCount,
+              automated: actorId === null,
+            },
           },
-        },
-      });
+        });
+      }
 
       return {
         totalStudents: students.length,

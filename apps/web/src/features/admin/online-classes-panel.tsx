@@ -264,6 +264,7 @@ export function OnlineClassesPanel() {
   const listQuery = useQuery({
     queryKey: ['admin-online-classes'],
     queryFn: () => api<{ items: AdminOnlineClass[] }>('/admin/online-classes'),
+    refetchInterval: 60_000,
   });
 
   const contestsQuery = useQuery({
