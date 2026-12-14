@@ -1866,6 +1866,7 @@ export class AdminService {
           maxPoints: q.maxPoints,
           studentAnswer: typeof ans === 'string' ? ans : '',
           currentPoints: gq?.points ?? null,
+          currentComment: gq?.comment ?? '',
         };
       });
 
@@ -1895,6 +1896,7 @@ export class AdminService {
     actorRoles: string[],
     attemptId: string,
     scores: Record<string, number>,
+    comments: Record<string, string> = {},
   ) {
     if (!Object.keys(scores).length) {
       throw new BadRequestException('Cần nhập điểm cho ít nhất một câu tự luận.');
@@ -1937,17 +1939,31 @@ export class AdminService {
           );
         }
       }
+      for (const qId of Object.keys(comments)) {
+        if (!essayMap.has(qId)) {
+          throw new BadRequestException(`Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`);
+        }
+      }
 
       const nextQuestions = grade.questions.map((gq) => {
-        if (Object.prototype.hasOwnProperty.call(scores, gq.questionId)) {
+        const hasScore = Object.prototype.hasOwnProperty.call(scores, gq.questionId);
+        const hasComment = Object.prototype.hasOwnProperty.call(comments, gq.questionId);
+        if (!hasScore && !hasComment) return gq;
+        const nextItem = { ...gq };
+        if (hasScore) {
           const pts = round2(scores[gq.questionId]!);
-          return {
-            ...gq,
-            points: pts,
-            correct: gq.maxPoints > 0 && Math.abs(pts - gq.maxPoints) <= 1e-6,
-          };
+          nextItem.points = pts;
+          nextItem.correct = gq.maxPoints > 0 && Math.abs(pts - gq.maxPoints) <= 1e-6;
         }
-        return gq;
+        if (hasComment) {
+          const trimmed = (comments[gq.questionId] ?? '').trim();
+          if (trimmed) {
+            nextItem.comment = trimmed;
+          } else {
+            delete nextItem.comment;
+          }
+        }
+        return nextItem;
       });
 
       const pendingManual = nextQuestions.some((gq) => gq.points === null);
@@ -1967,12 +1983,18 @@ export class AdminService {
         where: { id: attemptId },
         data: { grade: json(nextGrade) },
       });
+      const commentedCount = Object.values(comments).filter((c) => c.trim().length > 0).length;
       await tx.auditLog.create({
         data: {
           userId: actorId,
           event: 'ADMIN_ATTEMPT_GRADED',
           resourceId: attemptId,
-          metadata: { scores, totalPoints: nextGrade.totalPoints, pendingManual },
+          metadata: {
+            scores,
+            commentedCount,
+            totalPoints: nextGrade.totalPoints,
+            pendingManual,
+          },
         },
       });
 

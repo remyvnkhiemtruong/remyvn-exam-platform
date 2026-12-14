@@ -20,6 +20,8 @@ import { ContestController } from './contests/contest.controller.ts';
 import { UploadController } from './uploads/upload.controller.ts';
 import { GoogleService } from './google/google.service.ts';
 import { GoogleController } from './google/google.controller.ts';
+import { DiscussionService } from './discussions/discussion.service.ts';
+import { DiscussionController } from './discussions/discussion.controller.ts';
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 240 }])],
   controllers: [
@@ -32,6 +34,7 @@ import { GoogleController } from './google/google.controller.ts';
     ContestController,
     UploadController,
     GoogleController,
+    DiscussionController,
   ],
   providers: [
     DbService,
@@ -44,6 +47,7 @@ import { GoogleController } from './google/google.controller.ts';
     OnlineClassService,
     ContestService,
     GoogleService,
+    DiscussionService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })

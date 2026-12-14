@@ -54,6 +54,35 @@ export function SectionedResults({ attemptId, code }: { attemptId: string; code:
             </tbody>
           </table>
           <p>Đã nộp bài.</p>
+          {r.essayFeedback &&
+            r.essayFeedback.some((item) => item.points !== null || item.comment.trim()) && (
+              <section aria-label="Điểm và nhận xét tự luận" style={{ marginTop: '16px' }}>
+                <h2>Điểm &amp; nhận xét bài tự luận</h2>
+                {r.essayFeedback
+                  .filter((item) => item.points !== null || item.comment.trim())
+                  .map((item) => (
+                    <div
+                      key={item.questionId}
+                      style={{
+                        border: '1px solid currentColor',
+                        borderRadius: '8px',
+                        padding: '10px 12px',
+                        marginBottom: '8px',
+                      }}
+                    >
+                      <strong>
+                        Câu {item.number}:{' '}
+                        {item.points !== null
+                          ? `${item.points}/${item.maxPoints} điểm`
+                          : 'Chờ chấm'}
+                      </strong>
+                      {item.comment.trim() && (
+                        <p style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap' }}>{item.comment}</p>
+                      )}
+                    </div>
+                  ))}
+              </section>
+            )}
           <p>
             Nộp lúc {new Date(r.submittedAt).toLocaleString('vi-VN')} ·{' '}
             {r.status === 'EXPIRED' ? 'Kết thúc do hết giờ' : 'Nộp chủ động'}

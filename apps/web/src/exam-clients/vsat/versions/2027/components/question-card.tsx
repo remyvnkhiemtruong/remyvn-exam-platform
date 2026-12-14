@@ -4,6 +4,10 @@ import { Lightbulb } from 'lucide-react';
 import { useExamStore } from '@/stores/exam-store';
 import type { Question } from '@/lib/types';
 import { RichContent, stripLeadingPrefix } from '../renderers/rich-content';
+import {
+  PracticeQuestionDoubt,
+  type PracticeQuestionThread,
+} from '@/components/practice-question-doubt';
 
 const PROMPT_PREFIX_RE = /^\s*(?:(?:câu|bài)\s*(?:hỏi\s*)?\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)/i;
 import {
@@ -23,9 +27,15 @@ const renderers = {
 export const VSATQuestionCard = memo(function VSATQuestionCard({
   question: q,
   submitting,
+  practiceAttemptId,
+  existingDoubt,
+  onDoubtSent,
 }: {
   question: Question;
   submitting: boolean;
+  practiceAttemptId?: string;
+  existingDoubt?: PracticeQuestionThread | null;
+  onDoubtSent?: (thread: PracticeQuestionThread) => void;
 }) {
   const answer = useExamStore((s) => s.answers[q.id]),
     locked = useExamStore((s) => s.locked),
@@ -68,6 +78,15 @@ export const VSATQuestionCard = memo(function VSATQuestionCard({
           onChange={(v) => change(q.id, v)}
           disabled={locked || submitting}
         />
+        {practiceAttemptId && (
+          <PracticeQuestionDoubt
+            attemptId={practiceAttemptId}
+            questionId={q.id}
+            questionNumber={q.number}
+            existingThread={existingDoubt}
+            onSent={(t) => onDoubtSent?.(t)}
+          />
+        )}
       </div>
     </article>
   );

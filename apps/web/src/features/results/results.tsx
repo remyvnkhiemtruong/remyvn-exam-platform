@@ -123,6 +123,16 @@ export function Results({ attemptId }: { attemptId: string }) {
 
   const r = result.data;
   const finalScore = r.grade.totalPoints ?? r.grade.autoPoints ?? 0;
+  const gradedEssays = (r.essayFeedback ?? []).filter(
+    (item) => item.points !== null || item.comment.trim().length > 0,
+  );
+  const essayPointsTotal =
+    Math.round(gradedEssays.reduce((sum, item) => sum + (item.points ?? 0), 0) * 100) / 100;
+  const essayMaxTotal =
+    Math.round((r.essayFeedback ?? []).reduce((sum, item) => sum + item.maxPoints, 0) * 100) / 100;
+  const hasAnyEssayFeedback = gradedEssays.length > 0;
+  const hasObjectivePart =
+    r.grade.autoPoints > 0 || r.grade.maxPoints > essayMaxTotal;
 
   return (
     <div
@@ -136,8 +146,12 @@ export function Results({ attemptId }: { attemptId: string }) {
         color: 'var(--text)',
       }}
     >
-      <div style={{ width: '100%', maxWidth: '480px' }}>
-        <section className="vsat-result-card" aria-label="Thông tin thí sinh và điểm thi">
+      <div style={{ width: '100%', maxWidth: hasAnyEssayFeedback ? '600px' : '480px' }}>
+        <section
+          className="vsat-result-card"
+          style={hasAnyEssayFeedback ? { maxWidth: '600px' } : undefined}
+          aria-label="Thông tin thí sinh và điểm thi"
+        >
           <h2>Thông tin thí sinh</h2>
           <p className="vsat-result-meta">Tên đăng nhập: {user.data.username}</p>
           <p className="vsat-result-meta">Họ và tên: {user.data.fullName}</p>
@@ -151,7 +165,39 @@ export function Results({ attemptId }: { attemptId: string }) {
               )}
             </>
           ) : (
-            <div className="vsat-result-score">Điểm thi: {finalScore} điểm</div>
+            <>
+              <div className="vsat-result-score">Điểm thi: {finalScore} điểm</div>
+              {hasAnyEssayFeedback && (
+                <p className="vsat-result-note">
+                  {hasObjectivePart
+                    ? `Trắc nghiệm: ${r.grade.autoPoints} điểm · Tự luận: ${essayPointsTotal}/${essayMaxTotal} điểm`
+                    : `Điểm tự luận: ${essayPointsTotal}/${essayMaxTotal} điểm`}
+                </p>
+              )}
+            </>
+          )}
+
+          {hasAnyEssayFeedback && (
+            <div className="vsat-essay-feedback-list" aria-label="Kết quả và nhận xét bài tự luận">
+              <div className="vsat-essay-feedback-title">Chấm điểm & Nhận xét bài tự luận</div>
+              {gradedEssays.map((item) => (
+                <div key={item.questionId} className="vsat-essay-feedback-item">
+                  <div className="vsat-essay-feedback-head">
+                    <span>Câu {item.number}</span>
+                    <strong>
+                      {item.points !== null
+                        ? `${item.points} / ${item.maxPoints} điểm`
+                        : 'Chờ chấm'}
+                    </strong>
+                  </div>
+                  {item.comment.trim() ? (
+                    <div className="vsat-essay-feedback-comment">{item.comment}</div>
+                  ) : (
+                    <div className="vsat-essay-feedback-empty">Chưa có nhận xét bổ sung.</div>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
         </section>
         <div className="vsat-result-exit-row" style={{ textAlign: 'center', marginTop: '20px' }}>

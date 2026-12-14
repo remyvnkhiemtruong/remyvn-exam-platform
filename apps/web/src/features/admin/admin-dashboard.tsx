@@ -18,6 +18,7 @@ import {
   GraduationCap,
   KeyRound,
   Menu,
+  MessageSquare,
   Plus,
   RefreshCw,
   Shuffle,
@@ -32,6 +33,7 @@ import {
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { OnlineClassesPanel } from './online-classes-panel';
+import { DiscussionsPanel } from './discussions-panel';
 import { ContestsPanel } from './contests-panel';
 import { ExamSettingsPanel } from './exam-settings-panel';
 import { EssayGradingModal } from './essay-grading-modal';
@@ -57,6 +59,7 @@ type AdminTab =
   | 'contests'
   | 'exams'
   | 'online-classes'
+  | 'discussions'
   | 'exam-settings'
   | 'import'
   | 'bank'
@@ -291,6 +294,7 @@ export function AdminDashboard() {
     if (typeof window === 'undefined') return;
     const sp = new URLSearchParams(window.location.search);
     if (sp.has('google')) setTab('online-classes');
+    else if (sp.get('tab') === 'discussions') setTab('discussions');
   }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -337,6 +341,15 @@ export function AdminDashboard() {
     queryFn: () => api<OverviewResponse>('/admin/overview'),
     enabled: isAdmin,
   });
+
+  const discussionsBadgeQuery = useQuery({
+    queryKey: ['admin-discussions-badge'],
+    queryFn: () =>
+      api<{ stats: { openCount: number } }>('/admin/discussions?status=OPEN'),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+  });
+  const openDiscussionsCount = discussionsBadgeQuery.data?.stats?.openCount ?? 0;
 
   // Exams
   const [examSearch, setExamSearch] = useState('');
@@ -1102,6 +1115,10 @@ export function AdminDashboard() {
       title: 'Lớp học trực tuyến',
       subtitle: 'Quản lý lớp học, lịch học, học sinh và video xem lại',
     },
+    discussions: {
+      title: 'Trao đổi với giáo viên',
+      subtitle: 'Tiếp nhận và giải đáp thắc mắc chung và câu hỏi trong chế độ luyện tập của học sinh',
+    },
     'exam-settings': {
       title: 'Hiển thị loại kỳ thi',
       subtitle: 'Bật hoặc tắt hiển thị các loại kỳ thi trên hệ thống',
@@ -1137,6 +1154,7 @@ export function AdminDashboard() {
       items: [
         { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
         { id: 'online-classes', label: 'Lớp học trực tuyến', icon: GraduationCap },
+        { id: 'discussions', label: 'Trao đổi với giáo viên', icon: MessageSquare },
       ],
     },
     {
@@ -1225,7 +1243,30 @@ export function AdminDashboard() {
                       }}
                     >
                       <Icon size={18} />
-                      {(!sidebarCollapsed || mobileDrawerOpen) && <span>{item.label}</span>}
+                      {(!sidebarCollapsed || mobileDrawerOpen) && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          {item.label}
+                          {item.id === 'discussions' && openDiscussionsCount > 0 && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                minWidth: '18px',
+                                height: '18px',
+                                padding: '0 5px',
+                                borderRadius: '999px',
+                                background: '#dc2626',
+                                color: '#fff',
+                                fontSize: '11px',
+                                fontWeight: 700,
+                              }}
+                            >
+                              {openDiscussionsCount}
+                            </span>
+                          )}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -2661,6 +2702,8 @@ export function AdminDashboard() {
       {tab === 'contests' && <ContestsPanel />}
 
       {tab === 'online-classes' && <OnlineClassesPanel />}
+
+      {tab === 'discussions' && <DiscussionsPanel />}
 
       {isSuperAdmin && tab === 'exam-settings' && <ExamSettingsPanel />}
 

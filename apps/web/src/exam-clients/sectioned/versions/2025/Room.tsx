@@ -1,7 +1,13 @@
 'use client';
-import { useState, useRef } from 'react';
+import { useState, useRef, useMemo } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import Link from 'next/link';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '@/lib/api';
+import {
+  PracticeQuestionDoubt,
+  type PracticeQuestionThread,
+} from '@/components/practice-question-doubt';
 import { Content } from '@/exam-clients/sectioned/Content';
 import { stripLeadingPrefix } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 
@@ -50,9 +56,25 @@ export function HsaQdaExamRenderer({
   const [confirmedSection, setConfirmedSection] = useState<number | null>(null);
   const [fontSize, setFontSize] = useState(14);
   const finishButton = useRef<HTMLButtonElement>(null);
+  const queryClient = useQueryClient();
   const a = s.attempt;
   const phase = a?.phase;
   const questions = a?.paper.questions ?? [];
+  const isPracticeMode = a?.mode === 'PRACTICE';
+  const practiceDoubtsQuery = useQuery({
+    queryKey: ['practice-attempt-doubts', attemptId],
+    queryFn: () =>
+      api<{ items: PracticeQuestionThread[] }>(`/discussions/attempt/${attemptId}`),
+    enabled: Boolean(a && isPracticeMode),
+    staleTime: 30_000,
+  });
+  const doubtByQuestionId = useMemo(() => {
+    const map = new Map<string, PracticeQuestionThread>();
+    for (const item of practiceDoubtsQuery.data?.items ?? []) {
+      if (item.questionId) map.set(item.questionId, item);
+    }
+    return map;
+  }, [practiceDoubtsQuery.data?.items]);
   const title = a?.paper.sections.find((section) => section.id === phase?.section)?.title;
   const blank = questions.filter((q) => !String(s.answers[q.id]?.value ?? '').trim());
 
@@ -126,6 +148,19 @@ export function HsaQdaExamRenderer({
       >
         {s.answers[q.id]?.flagged ? 'Bỏ đánh dấu' : 'Đánh dấu xem lại'}
       </button>
+      {isPracticeMode && a && (
+        <PracticeQuestionDoubt
+          attemptId={a.id}
+          questionId={q.id}
+          questionNumber={q.number}
+          existingThread={doubtByQuestionId.get(q.id) ?? null}
+          onSent={() => {
+            void queryClient.invalidateQueries({
+              queryKey: ['practice-attempt-doubts', attemptId],
+            });
+          }}
+        />
+      )}
     </article>
   );
   return (

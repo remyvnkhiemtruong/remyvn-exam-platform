@@ -1571,6 +1571,53 @@ html {
   font-size: 13.5px;
   color: var(--muted);
 }
+.portal-shell .vsat-essay-feedback-list {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  display: grid;
+  gap: 10px;
+}
+.portal-shell .vsat-essay-feedback-title {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.portal-shell .vsat-essay-feedback-item {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+}
+.portal-shell .vsat-essay-feedback-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--text);
+}
+.portal-shell .vsat-essay-feedback-head strong {
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+.portal-shell .vsat-essay-feedback-comment {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.portal-shell .vsat-essay-feedback-empty {
+  font-size: 13px;
+  color: var(--muted);
+  font-style: italic;
+}
 .portal-shell .vsat-result-exit-row {
   max-width: 520px;
   margin: 0 auto 36px;
@@ -1933,4 +1980,198 @@ html {
   font-size: 0.875rem;
   width: min(260px, 100%);
   max-width: 100%;
+}
+
+.portal-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.9rem;
+  font-family: inherit;
+}
+
+.portal-input:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* Teacher <-> Student Discussions Split Inbox */
+.discussion-split {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.discussion-list {
+  display: grid;
+  gap: 8px;
+  max-height: 720px;
+  overflow-y: auto;
+}
+
+.discussion-list-item {
+  width: 100%;
+  text-align: left;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  display: grid;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.discussion-list-item:hover {
+  border-color: var(--primary);
+  background: var(--surface-muted);
+}
+
+.discussion-list-item.active {
+  border-color: var(--primary);
+  background: var(--soft-blue);
+}
+
+.discussion-list-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.discussion-list-title {
+  font-size: 0.94rem;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.discussion-list-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.discussion-list-preview {
+  font-size: 0.82rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.discussion-detail {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px 20px;
+  display: grid;
+  gap: 16px;
+}
+
+.discussion-detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.discussion-question-box {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 6px;
+}
+
+.discussion-question-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--primary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.discussion-question-excerpt {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.discussion-messages {
+  display: grid;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.discussion-bubble {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 6px;
+}
+
+.discussion-bubble.student {
+  background: var(--surface-muted);
+}
+
+.discussion-bubble.teacher {
+  background: var(--soft-blue);
+  border-color: rgba(37, 99, 235, 0.28);
+}
+
+.discussion-bubble-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.discussion-bubble-head strong {
+  color: var(--text);
+}
+
+.discussion-bubble-body {
+  font-size: 0.93rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
+.discussion-reply-form {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 900px) {
+  .discussion-split {
+    grid-template-columns: 1fr;
+  }
+  .discussion-list {
+    max-height: 320px;
+  }
 }

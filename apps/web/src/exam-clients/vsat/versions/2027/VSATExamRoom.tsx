@@ -1,9 +1,12 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '@/lib/api';
 import { useExamStore } from '@/stores/exam-store';
 import { Dialog } from '@/components/ui/dialog';
+import type { PracticeQuestionThread } from '@/components/practice-question-doubt';
 import { useExamSession } from './hooks/use-exam-session';
 import { VSATHeader } from './components/header';
 import { VSATFooter } from './components/footer';
@@ -24,10 +27,28 @@ export function VSATExamRoom({
   const session = useExamSession(attemptId, examCode),
     attempt = useExamStore((s) => s.attempt),
     answers = useExamStore((s) => s.answers),
-    router = useRouter();
+    router = useRouter(),
+    queryClient = useQueryClient();
   const [confirm, setConfirm] = useState(false),
     [leaving, setLeaving] = useState(false),
     [leaveError, setLeaveError] = useState('');
+
+  const isPracticeMode = attempt?.mode === 'PRACTICE';
+  const practiceDoubtsQuery = useQuery({
+    queryKey: ['practice-attempt-doubts', attemptId],
+    queryFn: () =>
+      api<{ items: PracticeQuestionThread[] }>(`/discussions/attempt/${attemptId}`),
+    enabled: Boolean(session.ready && attempt && isPracticeMode),
+    staleTime: 30_000,
+  });
+
+  const doubtByQuestionId = useMemo(() => {
+    const map = new Map<string, PracticeQuestionThread>();
+    for (const item of practiceDoubtsQuery.data?.items ?? []) {
+      if (item.questionId) map.set(item.questionId, item);
+    }
+    return map;
+  }, [practiceDoubtsQuery.data?.items]);
 
   const slug = examCode.toLowerCase();
   const isStaff = Boolean(
@@ -157,7 +178,17 @@ export function VSATExamRoom({
                 return (
                   <div key={q.id}>
                     {passage && <VSATReadingPassage passage={passage} />}
-                    <VSATQuestionCard question={q} submitting={session.submitting} />
+                    <VSATQuestionCard
+                      question={q}
+                      submitting={session.submitting}
+                      practiceAttemptId={isPracticeMode ? attempt.id : undefined}
+                      existingDoubt={isPracticeMode ? (doubtByQuestionId.get(q.id) ?? null) : null}
+                      onDoubtSent={() => {
+                        void queryClient.invalidateQueries({
+                          queryKey: ['practice-attempt-doubts', attemptId],
+                        });
+                      }}
+                    />
                   </div>
                 );
               })}

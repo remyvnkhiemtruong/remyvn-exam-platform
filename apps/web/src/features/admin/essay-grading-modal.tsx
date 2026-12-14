@@ -27,6 +27,7 @@ type GradingDetail = {
     maxPoints: number;
     studentAnswer: string;
     currentPoints: number | null;
+    currentComment?: string;
   }>;
 };
 
@@ -41,6 +42,7 @@ export function EssayGradingModal({
 }) {
   const queryClient = useQueryClient();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [comments, setComments] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -53,10 +55,13 @@ export function EssayGradingModal({
   useEffect(() => {
     if (!detailQuery.data) return;
     const init: Record<string, string> = {};
+    const initComments: Record<string, string> = {};
     for (const q of detailQuery.data.essayQuestions) {
       init[q.questionId] = q.currentPoints !== null ? String(q.currentPoints) : '';
+      initComments[q.questionId] = q.currentComment ?? '';
     }
     setDrafts(init);
+    setComments(initComments);
     setError('');
   }, [detailQuery.data]);
 
@@ -75,6 +80,7 @@ export function EssayGradingModal({
     e.preventDefault();
     if (!detailQuery.data) return;
     const scores: Record<string, number> = {};
+    const trimmedComments: Record<string, string> = {};
     for (const q of detailQuery.data.essayQuestions) {
       const raw = (drafts[q.questionId] ?? '').trim();
       if (raw === '') {
@@ -87,6 +93,7 @@ export function EssayGradingModal({
         return;
       }
       scores[q.questionId] = num;
+      trimmedComments[q.questionId] = (comments[q.questionId] ?? '').trim();
     }
 
     setBusy(true);
@@ -94,7 +101,7 @@ export function EssayGradingModal({
     try {
       await api(`/admin/attempts/${attemptId}/grade`, {
         method: 'PATCH',
-        body: JSON.stringify({ scores }),
+        body: JSON.stringify({ scores, comments: trimmedComments }),
       });
       await queryClient.invalidateQueries({ queryKey: ['admin-attempt-grade', attemptId] });
       onGraded();
@@ -237,6 +244,28 @@ export function EssayGradingModal({
                     <span className="admin-sub">(Học sinh bỏ trống bài làm)</span>
                   )}
                 </div>
+                <label
+                  style={{
+                    display: 'grid',
+                    gap: '6px',
+                    marginTop: '12px',
+                    fontSize: '0.85rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  Nhận xét bài tự luận (hiển thị cho học sinh):
+                  <textarea
+                    className="admin-input"
+                    rows={3}
+                    maxLength={4000}
+                    style={{ resize: 'vertical', fontWeight: 400, lineHeight: 1.5 }}
+                    placeholder="Nhập nhận xét chi tiết về bố cục, lập luận, diễn đạt hoặc góp ý cải thiện..."
+                    value={comments[q.questionId] ?? ''}
+                    onChange={(e) =>
+                      setComments((prev) => ({ ...prev, [q.questionId]: e.target.value }))
+                    }
+                  />
+                </label>
               </div>
             ))}
 

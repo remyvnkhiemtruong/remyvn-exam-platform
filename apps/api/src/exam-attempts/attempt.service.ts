@@ -856,16 +856,38 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     const p = progress(scoredPaper, current.answers);
     const scoredQuestions = rawGrade.questions.filter((q) => q.maxPoints > 0 || q.points === null);
 
-    // Redact per-question correctness/points while review is locked (prevents answer-key oracle)
+    // Build explicit essay feedback payload (always visible to the student once graded by teacher,
+    // without leaking per-question objective answer keys while review is locked)
+    const essayQuestionIds = new Set(
+      scoredPaper.questions.filter((q) => q.kind === 'ESSAY').map((q) => q.id),
+    );
+    const essayFeedback = scoredPaper.questions
+      .filter((q) => q.kind === 'ESSAY')
+      .map((q) => {
+        const gq = rawGrade.questions.find((item) => item.questionId === q.id);
+        return {
+          questionId: q.id,
+          number: q.number,
+          maxPoints: q.maxPoints,
+          points: gq?.points ?? null,
+          comment: gq?.comment?.trim() ?? '',
+        };
+      });
+
+    // Redact per-question objective correctness/points while review is locked (prevents answer-key oracle)
     const grade: Grade = canReview
       ? rawGrade
       : {
           ...rawGrade,
-          questions: rawGrade.questions.map((q) => ({
-            ...q,
-            points: q.points === null ? null : 0,
-            correct: null,
-          })),
+          questions: rawGrade.questions.map((q) =>
+            essayQuestionIds.has(q.questionId)
+              ? { ...q, correct: null }
+              : {
+                  ...q,
+                  points: q.points === null ? null : 0,
+                  correct: null,
+                },
+          ),
         };
 
     return {
@@ -878,6 +900,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         Math.floor((a.submittedAt!.getTime() - a.startedAt.getTime()) / 1000),
       ),
       grade,
+      ...(essayFeedback.length > 0 ? { essayFeedback } : {}),
       completed: p.completed,
       correct: canReview ? scoredQuestions.filter((q) => q.correct === true).length : 0,
       wrong: canReview ? scoredQuestions.filter((q) => q.correct === false && q.answered).length : 0,

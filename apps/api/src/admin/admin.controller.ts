@@ -538,9 +538,18 @@ export class AdminController {
         scores: z
           .record(z.string().min(1).max(100), z.number().finite().min(0).max(150))
           .refine((s) => Object.keys(s).length > 0, 'Cần nhập điểm cho ít nhất một câu tự luận.'),
+        comments: z
+          .record(z.string().min(1).max(100), z.string().trim().max(4000))
+          .optional(),
       })
       .strict()
       .parse(body);
-    return this.admin.gradeAttemptManual(req.user.id, req.user.roles, id, input.scores);
+    return this.admin.gradeAttemptManual(
+      req.user.id,
+      req.user.roles,
+      id,
+      input.scores,
+      input.comments ?? {},
+    );
   }
 }

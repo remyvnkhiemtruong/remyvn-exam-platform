@@ -32,6 +32,9 @@ model User {
   classMemberships OnlineClassMember[]
   teachingClasses OnlineClassTeacher[]
   attendances OnlineClassAttendance[]
+  studentThreads DiscussionThread[] @relation("StudentThreads")
+  teacherThreads DiscussionThread[] @relation("TeacherThreads")
+  discussionMessages DiscussionMessage[]
   @@index([grade,className,examAccess])
   @@index([googleMeetUserId])
 }
@@ -83,6 +86,7 @@ model Exam {
   updatedAt DateTime @updatedAt
   versions ExamVersion[]
   accessGrants ExamAccessGrant[]
+  discussions DiscussionThread[]
   @@index([published,typeCode,subjectSlug,year])
   @@index([updatedAt])
 }
@@ -126,6 +130,7 @@ model ExamAttempt {
   hardDeadline DateTime?
   revisions AnswerRevision[]
   submission Submission?
+  discussions DiscussionThread[]
   @@unique([userId,startKey])
   @@index([status,deadline])
   @@index([userId,startedAt])
@@ -219,6 +224,7 @@ model OnlineClass {
   contests Contest[]
   members OnlineClassMember[]
   teachers OnlineClassTeacher[]
+  discussions DiscussionThread[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt])
@@ -332,4 +338,45 @@ model Contest {
   @@index([published,startsAt,endsAt])
   @@index([examId,published,startsAt,endsAt])
   @@index([onlineClassId])
+}
+
+model DiscussionThread {
+  id String @id @default(uuid())
+  studentId String
+  student User @relation("StudentThreads",fields:[studentId],references:[id],onDelete:Cascade)
+  teacherId String?
+  teacher User? @relation("TeacherThreads",fields:[teacherId],references:[id],onDelete:SetNull)
+  onlineClassId String?
+  onlineClass OnlineClass? @relation(fields:[onlineClassId],references:[id],onDelete:SetNull)
+  examId String?
+  exam Exam? @relation(fields:[examId],references:[id],onDelete:SetNull)
+  attemptId String?
+  attempt ExamAttempt? @relation(fields:[attemptId],references:[id],onDelete:SetNull)
+  questionId String?
+  questionNumber Int?
+  questionExcerpt String @default("")
+  title String
+  status String @default("OPEN")
+  lastMessageAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  messages DiscussionMessage[]
+  @@index([studentId,lastMessageAt])
+  @@index([teacherId,status,lastMessageAt])
+  @@index([status,lastMessageAt])
+  @@index([attemptId,questionId])
+  @@index([onlineClassId,lastMessageAt])
+}
+
+model DiscussionMessage {
+  id String @id @default(uuid())
+  threadId String
+  thread DiscussionThread @relation(fields:[threadId],references:[id],onDelete:Cascade)
+  authorId String
+  author User @relation(fields:[authorId],references:[id],onDelete:Cascade)
+  authorRole String @default("STUDENT")
+  content String
+  createdAt DateTime @default(now())
+  @@index([threadId,createdAt])
+  @@index([authorId,createdAt])
 }

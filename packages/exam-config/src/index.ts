@@ -316,6 +316,12 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   ADMIN_GOOGLE_DISCONNECTED: 'Ngắt kết nối Google',
   ADMIN_GOOGLE_MEET_SYNCED: 'Tạo/đồng bộ Google Meet & mời email',
   ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED: 'Đồng bộ bản ghi Drive & phân quyền email',
+  ADMIN_GOOGLE_MEET_ATTENDANCE_SYNCED: 'Đồng bộ điểm danh Google Meet',
+  ADMIN_ATTENDANCE_UPDATED_MANUAL: 'Cập nhật điểm danh thủ công',
+  ADMIN_ATTENDANCE_PARTICIPANT_LINKED: 'Ghép tài khoản Google Meet với học sinh',
+  AUTO_SESSION_ENDED_AFTER_TEACHER_LEFT: 'Tự kết thúc buổi học khi giáo viên rời Meet',
+  STUDENT_DISCUSSION_CREATED: 'Học sinh gửi câu hỏi trao đổi',
+  ADMIN_DISCUSSION_REPLIED: 'Giáo viên trả lời thắc mắc',
 };
 
 export {

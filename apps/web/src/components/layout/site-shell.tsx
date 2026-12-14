@@ -187,6 +187,13 @@ export function SiteShell({ children }: { children: ReactNode }) {
                   </Link>
                 )}
                 <Link
+                  href="/discussions"
+                  onClick={() => setMenu(false)}
+                  aria-current={pathname.startsWith('/discussions') ? 'page' : undefined}
+                >
+                  Trao đổi với giáo viên
+                </Link>
+                <Link
                   href="/student"
                   className="mobile-only-nav-link"
                   onClick={() => setMenu(false)}

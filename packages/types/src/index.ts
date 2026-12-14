@@ -166,6 +166,14 @@ export interface QuestionScore {
   maxPoints: number;
   correct: boolean | null;
   answered: boolean;
+  comment?: string;
+}
+export interface EssayFeedbackItem {
+  questionId: string;
+  number: number;
+  maxPoints: number;
+  points: number | null;
+  comment: string;
 }
 export interface Grade {
   autoPoints: number;
@@ -183,6 +191,7 @@ export interface Result {
   submittedAt: string;
   elapsedSeconds: number;
   grade: Grade;
+  essayFeedback?: EssayFeedbackItem[];
   completed: number;
   correct: number;
   wrong: number;
