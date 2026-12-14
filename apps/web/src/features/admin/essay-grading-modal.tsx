@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, FileText, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 
 type GradingDetail = {
   id: string;
@@ -38,6 +39,7 @@ export function EssayGradingModal({
   onClose: () => void;
   onGraded: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -57,6 +59,15 @@ export function EssayGradingModal({
     setDrafts(init);
     setError('');
   }, [detailQuery.data]);
+
+  useEffect(() => {
+    if (!attemptId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [attemptId, busy, onClose]);
 
   if (!attemptId) return null;
 
@@ -85,6 +96,7 @@ export function EssayGradingModal({
         method: 'PATCH',
         body: JSON.stringify({ scores }),
       });
+      await queryClient.invalidateQueries({ queryKey: ['admin-attempt-grade', attemptId] });
       onGraded();
       onClose();
     } catch (err) {
@@ -100,7 +112,9 @@ export function EssayGradingModal({
       aria-modal="true"
       aria-label="Chấm bài tự luận"
       className="portal-modal-overlay"
-      onClick={onClose}
+      onClick={() => {
+        if (!busy) onClose();
+      }}
     >
       <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
         <div
@@ -131,7 +145,13 @@ export function EssayGradingModal({
               </div>
             )}
           </div>
-          <button type="button" className="icon-button" aria-label="Đóng" onClick={onClose}>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Đóng"
+            disabled={busy}
+            onClick={onClose}
+          >
             <X size={20} />
           </button>
         </div>
@@ -159,7 +179,8 @@ export function EssayGradingModal({
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    gap: '12px',
+                    flexWrap: 'wrap',
+                    gap: '10px 12px',
                     marginBottom: '8px',
                   }}
                 >
@@ -180,7 +201,7 @@ export function EssayGradingModal({
                     <input
                       className="admin-input"
                       type="number"
-                      step="0.25"
+                      step="0.01"
                       min={0}
                       max={q.maxPoints}
                       required
@@ -193,9 +214,9 @@ export function EssayGradingModal({
                   </label>
                 </div>
                 {q.promptText && (
-                  <p style={{ fontSize: '0.875rem', color: 'var(--muted)', margin: '0 0 10px' }}>
-                    {q.promptText}
-                  </p>
+                  <div style={{ fontSize: '0.875rem', color: 'var(--muted)', margin: '0 0 10px' }}>
+                    <RichContent content={{ text: q.promptText }} />
+                  </div>
                 )}
                 <div
                   style={{

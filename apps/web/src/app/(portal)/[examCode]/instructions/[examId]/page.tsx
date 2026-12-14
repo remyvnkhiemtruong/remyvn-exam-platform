@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { publicApi } from '@/lib/api';
+import { serverApi } from '@/lib/server-api';
 import { Instructions } from '@/features/exam-catalog/instructions';
 import type { ExamDetail, Mode } from '@/lib/types';
 
@@ -15,8 +15,8 @@ export default async function ExamInstructionsPage({
   const { examCode, examId } = await params;
   const sp = await searchParams;
   const low = examCode.toLowerCase();
-  if (!['vsat', 'vact', 'hsca', 'thpt'].includes(low)) notFound();
-  const exam = await publicApi<ExamDetail>(`/exams/${encodeURIComponent(examId)}`).catch(
+  if (!['vsat', 'vact', 'hsca', 'thpt', 'hsa', 'qda'].includes(low)) notFound();
+  const exam = await serverApi<ExamDetail>(`/exams/${encodeURIComponent(examId)}`).catch(
     () => null,
   );
   if (!exam) notFound();

@@ -28,6 +28,10 @@
   width: 72px;
   flex-basis: 72px;
 }
+.admin-sidebar.collapsed .admin-sidebar-top {
+  justify-content: center;
+  padding: 14px 0;
+}
 
 .admin-sidebar-top {
   display: flex;
@@ -362,10 +366,10 @@
   margin-bottom: 14px;
 }
 
-.admin-field label {
+.admin-field > label:not(.button) {
   font-size: 0.8rem;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text);
 }
 
 .admin-disclosure {
@@ -705,7 +709,8 @@
     width: 272px;
     flex-basis: auto;
     transform: translateX(-100%);
-    transition: transform 200ms ease;
+    visibility: hidden;
+    transition: transform 200ms ease, visibility 200ms ease;
     z-index: 60;
     box-shadow: 0 12px 36px rgba(15, 23, 42, 0.25);
   }
@@ -715,6 +720,7 @@
   }
   .admin-sidebar.mobile-open {
     transform: translateX(0);
+    visibility: visible;
   }
   .admin-backdrop.mobile-open {
     display: block;
@@ -746,7 +752,7 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1120px) {
   .admin-blueprint-head {
     display: none;
   }
@@ -902,11 +908,18 @@
   height: 17px;
   flex-shrink: 0;
 }
-.admin-section .admin-input,
-.admin-section .admin-select,
-.admin-section .admin-textarea {
+.admin-section .admin-form-grid > label > :is(.admin-input, .admin-select, .admin-textarea),
+.admin-section .admin-field > :is(.admin-input, .admin-select, .admin-textarea) {
   width: 100%;
   box-sizing: border-box;
+}
+.admin-section .admin-actions-inline > :is(.admin-input, .admin-select) {
+  width: auto;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.admin-section .admin-stats-grid {
+  margin-bottom: 0;
 }
 @media (max-width: 768px) {
   .admin-section .admin-form-grid {

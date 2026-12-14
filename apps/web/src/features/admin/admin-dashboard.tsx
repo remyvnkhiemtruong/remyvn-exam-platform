@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -282,6 +283,7 @@ type AdminAttemptRow = {
 };
 
 export function AdminDashboard() {
+  const router = useRouter();
   const user = useUser();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -292,11 +294,25 @@ export function AdminDashboard() {
   }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileDrawerOpen]);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const isSuperAdmin = Boolean(user.data?.roles?.includes('ADMIN'));
   const isAdmin = isSuperAdmin || Boolean(user.data?.roles?.includes('TEACHER'));
+
+  useEffect(() => {
+    if (!user.isPending && !user.isError && user.data && !isAdmin) {
+      router.replace('/contests');
+    }
+  }, [user.isPending, user.isError, user.data, isAdmin, router]);
   const [accessUserIdsDraft, setAccessUserIdsDraft] = useState<string[]>([]);
   const [gradingAttemptId, setGradingAttemptId] = useState<string | null>(null);
 
@@ -420,24 +436,32 @@ export function AdminDashboard() {
   const importPreview = useMemo(() => {
     if (!importJson.trim()) return null;
     try {
-      const parsed = JSON.parse(importJson) as {
+      const parsed = JSON.parse(importJson) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { valid: false as const };
+      }
+      const obj = parsed as {
         title?: string;
         subjectSlug?: string;
         minutes?: number;
         questions?: { kind?: string }[];
         paper?: { questions?: { kind?: string }[] };
       };
-      const qs = parsed.questions ?? parsed.paper?.questions ?? [];
+      const qs = Array.isArray(obj.questions)
+        ? obj.questions
+        : Array.isArray(obj.paper?.questions)
+          ? obj.paper.questions
+          : [];
       const counts: Record<string, number> = {};
       for (const q of qs) {
-        const k = q.kind ?? 'UNKNOWN';
+        const k = q?.kind ?? 'UNKNOWN';
         counts[k] = (counts[k] ?? 0) + 1;
       }
       return {
         valid: true as const,
-        title: parsed.title ?? '(Chưa có tên đề)',
-        subjectSlug: parsed.subjectSlug ?? '(Chưa chọn môn)',
-        minutes: parsed.minutes ?? 90,
+        title: obj.title ?? '(Chưa có tên đề)',
+        subjectSlug: obj.subjectSlug ?? '(Chưa chọn môn)',
+        minutes: obj.minutes ?? 90,
         count: qs.length,
         counts,
       };
@@ -474,7 +498,13 @@ export function AdminDashboard() {
   const [genBlueprint, setGenBlueprint] = useState<
     Record<
       QuestionKind,
-      { count: number; difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED'; topic: string }
+      {
+        count: number;
+        difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED';
+        topic: string;
+        pointsPerQuestion?: number;
+        sectionTitle?: string;
+      }
     >
   >({
     TRUE_FALSE: { count: 5, difficulty: 'ALL', topic: '' },
@@ -485,10 +515,10 @@ export function AdminDashboard() {
   });
 
   const genAvailabilityQuery = useQuery({
-    queryKey: ['admin-gen-availability', genSubject],
+    queryKey: ['admin-gen-availability', genType, genSubject],
     queryFn: () =>
       api<{ availability: Record<string, number> }>(
-        `/admin/questions?subject=${encodeURIComponent(genSubject)}&pageSize=1`,
+        `/admin/questions?type=${encodeURIComponent(genType)}&subject=${encodeURIComponent(genSubject)}&pageSize=1`,
       ),
     enabled: isAdmin && tab === 'generator',
   });
@@ -506,9 +536,13 @@ export function AdminDashboard() {
   function refreshAll() {
     void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-exams'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-exams-options'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-attempts'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-questions'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-gen-availability'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-online-classes-filter'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-contest-scoreboard'] });
   }
 
   async function handleSyncFromExams() {
@@ -603,7 +637,14 @@ export function AdminDashboard() {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => setImportJson(String(reader.result ?? ''));
+    reader.onload = () => {
+      setImportJson(String(reader.result ?? ''));
+      e.target.value = '';
+    };
+    reader.onerror = () => {
+      showMsg('error', 'Không đọc được tệp JSON đã chọn.');
+      e.target.value = '';
+    };
     reader.readAsText(file, 'utf-8');
   }
 
@@ -612,7 +653,12 @@ export function AdminDashboard() {
     setNotice(null);
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(importJson) as Record<string, unknown>;
+      const raw = JSON.parse(importJson) as unknown;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        showMsg('error', 'Nội dung JSON phải là một đối tượng đề thi hợp lệ.');
+        return;
+      }
+      parsed = raw as Record<string, unknown>;
     } catch {
       showMsg('error', 'JSON không hợp lệ. Vui lòng kiểm tra cú pháp hoặc dùng mẫu JSON chuẩn.');
       return;
@@ -696,6 +742,11 @@ export function AdminDashboard() {
       setNewQPrompt('');
       setNewQImageUrl('');
       setNewQExplanation('');
+      setNewQTopic('');
+      setNewQOptions(['', '', '', '']);
+      setNewQStatements(['', '', '', '']);
+      setNewQMatchItems(['', '', '', '']);
+      setNewQShortAnswer('');
       refreshAll();
     } catch (err) {
       showMsg('error', err instanceof Error ? err.message : 'Không thể thêm câu hỏi.');
@@ -715,7 +766,7 @@ export function AdminDashboard() {
     }
     const items = Array.isArray(parsed) ? parsed : (parsed as { items?: unknown[] })?.items;
     if (!Array.isArray(items) || !items.length) {
-      showMsg('error', 'Cần nhập mảng JSON các câu hỏi hoặc object { "items": [...] }.');
+      showMsg('error', 'Cần nhập mảng JSON các câu hỏi hoặc đối tượng { "items": [...] }.');
       return;
     }
     setBusy(true);
@@ -767,6 +818,10 @@ export function AdminDashboard() {
       count: Number(genBlueprint[kind].count) || 0,
       difficulty: genBlueprint[kind].difficulty,
       ...(genBlueprint[kind].topic.trim() ? { topic: genBlueprint[kind].topic.trim() } : {}),
+      ...(genBlueprint[kind].pointsPerQuestion !== undefined
+        ? { pointsPerQuestion: genBlueprint[kind].pointsPerQuestion }
+        : {}),
+      ...(genBlueprint[kind].sectionTitle ? { sectionTitle: genBlueprint[kind].sectionTitle } : {}),
     })).filter((r) => r.count > 0);
 
     if (!blueprint.length) {
@@ -783,7 +838,7 @@ export function AdminDashboard() {
             title: genTitle.trim(),
             typeCode: genType,
             subjectSlug: genSubject,
-            year: 2026,
+            year: new Date().getFullYear(),
             difficulty: genDifficulty,
             minutes: Number(genMinutes) || 90,
             published: genPublished,
@@ -793,7 +848,7 @@ export function AdminDashboard() {
       );
       showMsg(
         'success',
-        `Đã sinh đề "${res.title}" (${res.questionCount} câu, ${res.maxPoints} điểm). Mở ngay tại /vsat/exams/${res.id}`,
+        `Đã sinh đề "${res.title}" (${res.questionCount} câu, ${res.maxPoints} điểm). Bạn có thể xem và quản lý trong mục Quản lý đề thi.`,
       );
       refreshAll();
     } catch (err) {
@@ -961,10 +1016,32 @@ export function AdminDashboard() {
     }
   }
 
+  const bankTotalPages = Math.max(1, Math.ceil((bankQuery.data?.total ?? 0) / 20));
+  const userTotalPages = Math.max(1, Math.ceil((usersQuery.data?.total ?? 0) / 25));
+
+  useEffect(() => {
+    if (bankQuery.data && bankPage > bankTotalPages) setBankPage(bankTotalPages);
+  }, [bankQuery.data, bankPage, bankTotalPages]);
+
+  useEffect(() => {
+    if (usersQuery.data && userPage > userTotalPages) setUserPage(userTotalPages);
+  }, [usersQuery.data, userPage, userTotalPages]);
+
   if (user.isPending) {
     return (
       <div className="container admin-shell">
         <p>Đang kiểm tra phiên đăng nhập...</p>
+      </div>
+    );
+  }
+
+  if (user.isError) {
+    return (
+      <div className="container admin-shell">
+        <Failure
+          message="Không thể kiểm tra tài khoản. Vui lòng kiểm tra kết nối mạng và thử lại."
+          onRetry={() => void user.refetch()}
+        />
       </div>
     );
   }
@@ -985,25 +1062,28 @@ export function AdminDashboard() {
   }
 
   if (!isAdmin) {
-    return (
-      <div className="container admin-shell">
-        <Failure message="Tài khoản hiện tại không có quyền quản trị (cần vai trò Quản trị viên hoặc Giáo viên)." />
-      </div>
-    );
+    return null;
   }
 
   const subjects = subjectsQuery.data ?? [];
   const genSubjects = genSubjectsQuery.data ?? subjects;
   const avail = genAvailabilityQuery.data?.availability ?? {};
+  const genPresetRules = new Map(
+    getSubjectMatrixPreset(genType, genSubject).rules.map((r) => [r.kind, r.pointsPerQuestion]),
+  );
   const totalGenQuestions = ALL_KINDS.reduce((sum, k) => sum + (Number(genBlueprint[k].count) || 0), 0);
-  const totalGenPoints = ALL_KINDS.reduce(
-    (sum, k) => sum + (Number(genBlueprint[k].count) || 0) * KIND_POINTS[k],
-    0,
+  const totalGenPoints = Number(
+    ALL_KINDS.reduce(
+      (sum, k) =>
+        sum +
+        (Number(genBlueprint[k].count) || 0) *
+          (genBlueprint[k].pointsPerQuestion ?? genPresetRules.get(k) ?? KIND_POINTS[k]),
+      0,
+    ).toFixed(2),
   );
   const hasShortage = ALL_KINDS.some(
     (k) => (Number(genBlueprint[k].count) || 0) > (avail[k] ?? 0),
   );
-  const bankTotalPages = Math.max(1, Math.ceil((bankQuery.data?.total ?? 0) / 20));
 
   const TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
     overview: {
@@ -1159,6 +1239,7 @@ export function AdminDashboard() {
         <button
           type="button"
           className="button button-secondary button-small"
+          aria-expanded={mobileDrawerOpen}
           onClick={() => setMobileDrawerOpen(true)}
         >
           <Menu size={16} /> Danh mục quản trị
@@ -1172,16 +1253,19 @@ export function AdminDashboard() {
             <h1>{TAB_TITLES[tab].title}</h1>
             <p className="admin-header-sub">{TAB_TITLES[tab].subtitle}</p>
           </div>
-          <div className="admin-actions-inline">
-            <button
-              type="button"
-              className="button button-secondary button-small"
-              disabled={busy}
-              onClick={() => void handleSyncFromExams()}
-            >
-              <RefreshCw size={15} /> Đồng bộ câu hỏi
-            </button>
-          </div>
+          {isSuperAdmin &&
+            (['overview', 'exams', 'bank', 'generator'] as AdminTab[]).includes(tab) && (
+              <div className="admin-actions-inline">
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  disabled={busy}
+                  onClick={() => void handleSyncFromExams()}
+                >
+                  <RefreshCw size={15} /> Đồng bộ câu hỏi
+                </button>
+              </div>
+            )}
         </header>
 
         {notice && (
@@ -1228,11 +1312,11 @@ export function AdminDashboard() {
                 </div>
                 <div className="admin-stat-card">
                   <div className="admin-stat-meta">
-                    <span className="admin-stat-label">Tài khoản học sinh</span>
+                    <span className="admin-stat-label">Tổng tài khoản</span>
                     <strong>{overviewQuery.data.stats.totalUsers.toLocaleString('vi-VN')}</strong>
                     <span className="admin-stat-sub">
-                      {overviewQuery.data.stats.allowedUsers.toLocaleString('vi-VN')} HS được cấp
-                      quyền đề
+                      {overviewQuery.data.stats.allowedUsers.toLocaleString('vi-VN')} học sinh được
+                      cấp quyền làm đề
                     </span>
                   </div>
                   <div className="admin-stat-icon admin-icon-indigo">
@@ -1259,30 +1343,42 @@ export function AdminDashboard() {
                   <button
                     type="button"
                     className="button button-primary button-small"
-                    onClick={() => setTab('contests')}
+                    onClick={() => {
+                      setNotice(null);
+                      setTab('contests');
+                    }}
                   >
-                    <Trophy size={15} /> Quản lý & Tạo kỳ thi
+                    <Trophy size={15} /> Quản lý &amp; Tạo kỳ thi
                   </button>
                   <button
                     type="button"
                     className="button button-secondary button-small"
-                    onClick={() => setTab('online-classes')}
+                    onClick={() => {
+                      setNotice(null);
+                      setTab('online-classes');
+                    }}
                   >
                     <GraduationCap size={15} /> Lớp học trực tuyến
                   </button>
                   <button
                     type="button"
                     className="button button-secondary button-small"
-                    onClick={() => setTab('import')}
+                    onClick={() => {
+                      setNotice(null);
+                      setTab('import');
+                    }}
                   >
                     <FileUp size={15} /> Nhập đề thi mới
                   </button>
                   <button
                     type="button"
                     className="button button-secondary button-small"
-                    onClick={() => setTab('users')}
+                    onClick={() => {
+                      setNotice(null);
+                      setTab('users');
+                    }}
                   >
-                    <Users size={15} /> Tài khoản & Phân quyền
+                    <Users size={15} /> Tài khoản &amp; Phân quyền
                   </button>
                 </div>
               </section>
@@ -1369,6 +1465,27 @@ export function AdminDashboard() {
                   </tr>
                 </thead>
                 <tbody>
+                  {examsQuery.isPending && (
+                    <tr>
+                      <td colSpan={6} className="admin-table-empty">
+                        Đang tải danh sách đề thi...
+                      </td>
+                    </tr>
+                  )}
+                  {examsQuery.error && (
+                    <tr>
+                      <td colSpan={6} className="admin-table-empty">
+                        Không tải được danh sách đề thi.{' '}
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => void examsQuery.refetch()}
+                        >
+                          Thử lại
+                        </button>
+                      </td>
+                    </tr>
+                  )}
                   {(examsQuery.data?.items ?? []).map((exam) => (
                     <tr key={exam.id}>
                       <td>
@@ -1381,7 +1498,7 @@ export function AdminDashboard() {
                         {formatExamCode(exam.typeCode)} / {exam.subjectName}
                       </td>
                       <td>
-                        {exam.questionCount} câu · {exam.minutes} phút · {exam.maxPoints}đ
+                        {exam.questionCount} câu · {exam.minutes} phút · {exam.maxPoints} điểm
                       </td>
                       <td>{exam.attemptCount}</td>
                       <td>
@@ -1458,6 +1575,15 @@ export function AdminDashboard() {
                       </td>
                     </tr>
                   ))}
+                  {!examsQuery.isPending &&
+                    !examsQuery.error &&
+                    !(examsQuery.data?.items ?? []).length && (
+                      <tr>
+                        <td colSpan={6} className="admin-table-empty">
+                          Chưa có đề thi phù hợp trong kho đề.
+                        </td>
+                      </tr>
+                    )}
                 </tbody>
               </table>
             </div>
@@ -1569,6 +1695,27 @@ export function AdminDashboard() {
                   </tr>
                 </thead>
                 <tbody>
+                  {attemptsQuery.isPending && (
+                    <tr>
+                      <td colSpan={7} className="admin-table-empty">
+                        Đang tải lượt làm bài...
+                      </td>
+                    </tr>
+                  )}
+                  {attemptsQuery.error && (
+                    <tr>
+                      <td colSpan={7} className="admin-table-empty">
+                        Không tải được danh sách lượt làm bài.{' '}
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => void attemptsQuery.refetch()}
+                        >
+                          Thử lại
+                        </button>
+                      </td>
+                    </tr>
+                  )}
                   {(attemptsQuery.data?.items ?? []).map((a) => {
                     const shownScore =
                       a.totalPoints !== undefined && a.totalPoints !== null
@@ -1611,6 +1758,15 @@ export function AdminDashboard() {
                       </tr>
                     );
                   })}
+                  {!attemptsQuery.isPending &&
+                    !attemptsQuery.error &&
+                    !(attemptsQuery.data?.items ?? []).length && (
+                      <tr>
+                        <td colSpan={7} className="admin-table-empty">
+                          Chưa có lượt làm bài nào.
+                        </td>
+                      </tr>
+                    )}
                 </tbody>
               </table>
             </div>
@@ -1702,7 +1858,7 @@ export function AdminDashboard() {
           <details className="admin-disclosure">
             <summary>
               <span>+ Thêm câu hỏi mới vào Ngân hàng</span>
-              <span className="admin-tag">5 dạng V-SAT</span>
+              <span className="admin-tag">5 dạng câu hỏi</span>
             </summary>
             <div className="admin-disclosure-body">
               <form onSubmit={(e) => void handleCreateQuestion(e)}>
@@ -1751,7 +1907,11 @@ export function AdminDashboard() {
                     <select
                       className="admin-select"
                       value={newQKind}
-                      onChange={(e) => setNewQKind(e.target.value as QuestionKind)}
+                      onChange={(e) => {
+                        const nextKind = e.target.value as QuestionKind;
+                        setNewQKind(nextKind);
+                        setNewQPoints(KIND_POINTS[nextKind]);
+                      }}
                     >
                       {ALL_KINDS.map((k) => (
                         <option key={k} value={k}>
@@ -1822,12 +1982,22 @@ export function AdminDashboard() {
                       <FileUp size={14} /> Tải ảnh minh họa (PNG/JPG/WEBP)
                       <input
                         type="file"
+                        disabled={busy}
                         accept="image/png,image/jpeg,image/webp,image/gif"
                         style={{ display: 'none' }}
                         onChange={(e) => {
                           const file = e.target.files?.[0];
                           if (!file) return;
+                          if (file.size > 5 * 1024 * 1024) {
+                            showMsg('error', 'Ảnh minh họa vượt quá giới hạn 5 MB.');
+                            e.target.value = '';
+                            return;
+                          }
                           const reader = new FileReader();
+                          reader.onerror = () => {
+                            showMsg('error', 'Không đọc được tệp hình ảnh đã chọn.');
+                            e.target.value = '';
+                          };
                           reader.onload = async () => {
                             try {
                               setBusy(true);
@@ -2115,19 +2285,39 @@ export function AdminDashboard() {
                   </tr>
                 </thead>
                 <tbody>
+                  {bankQuery.isPending && (
+                    <tr>
+                      <td colSpan={6} className="admin-table-empty">
+                        Đang tải ngân hàng câu hỏi...
+                      </td>
+                    </tr>
+                  )}
+                  {bankQuery.error && (
+                    <tr>
+                      <td colSpan={6} className="admin-table-empty">
+                        Không tải được danh sách câu hỏi.{' '}
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => void bankQuery.refetch()}
+                        >
+                          Thử lại
+                        </button>
+                      </td>
+                    </tr>
+                  )}
                   {(bankQuery.data?.items ?? []).map((item) => (
                     <tr key={item.id}>
                       <td>
-                        <div style={{ maxWidth: '420px', lineHeight: 1.55 }}>
-                          <RichContent
-                            content={{
-                              ...item.prompt,
-                              text:
-                                item.prompt.text.length > 220
-                                  ? `${item.prompt.text.slice(0, 220)}...`
-                                  : item.prompt.text,
-                            }}
-                          />
+                        <div
+                          style={{
+                            maxWidth: '420px',
+                            maxHeight: '140px',
+                            overflow: 'hidden',
+                            lineHeight: 1.55,
+                          }}
+                        >
+                          <RichContent content={item.prompt} />
                         </div>
                         {item.topic && <span className="admin-subtext">Chủ đề: {item.topic}</span>}
                       </td>
@@ -2175,6 +2365,15 @@ export function AdminDashboard() {
                       </td>
                     </tr>
                   ))}
+                  {!bankQuery.isPending &&
+                    !bankQuery.error &&
+                    !(bankQuery.data?.items ?? []).length && (
+                      <tr>
+                        <td colSpan={6} className="admin-table-empty">
+                          Chưa có câu hỏi phù hợp trong ngân hàng.
+                        </td>
+                      </tr>
+                    )}
                 </tbody>
               </table>
             </div>
@@ -2274,7 +2473,13 @@ export function AdminDashboard() {
                     setGenMinutes(preset.minutes);
                     const nextBp: Record<
                       QuestionKind,
-                      { count: number; difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED'; topic: string }
+                      {
+                        count: number;
+                        difficulty: 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED';
+                        topic: string;
+                        pointsPerQuestion?: number;
+                        sectionTitle?: string;
+                      }
                     > = {
                       TRUE_FALSE: { count: 0, difficulty: 'ALL', topic: '' },
                       SINGLE_CHOICE: { count: 0, difficulty: 'ALL', topic: '' },
@@ -2283,7 +2488,13 @@ export function AdminDashboard() {
                       ESSAY: { count: 0, difficulty: 'ALL', topic: '' },
                     };
                     for (const r of preset.rules) {
-                      nextBp[r.kind] = { count: r.count, difficulty: 'ALL', topic: '' };
+                      nextBp[r.kind] = {
+                        count: r.count,
+                        difficulty: 'ALL',
+                        topic: '',
+                        pointsPerQuestion: r.pointsPerQuestion,
+                        sectionTitle: r.sectionTitle,
+                      };
                     }
                     setGenBlueprint(nextBp);
                     showMsg('success', `Đã áp dụng: ${preset.standardNote}`);
@@ -2397,7 +2608,7 @@ export function AdminDashboard() {
                     <input
                       aria-label={`Chủ đề dạng ${KIND_LABELS[kind]}`}
                       className="admin-input"
-                      placeholder="Chủ đề (tuỳ chọn)"
+                      placeholder="Chủ đề (tùy chọn)"
                       value={rule.topic}
                       onChange={(e) =>
                         setGenBlueprint({
@@ -2451,7 +2662,7 @@ export function AdminDashboard() {
 
       {tab === 'online-classes' && <OnlineClassesPanel />}
 
-      {tab === 'exam-settings' && <ExamSettingsPanel />}
+      {isSuperAdmin && tab === 'exam-settings' && <ExamSettingsPanel />}
 
       {tab === 'users' && (
         <>
@@ -2472,24 +2683,26 @@ export function AdminDashboard() {
                       {g.allowed} / {g.total} học sinh được làm đề
                     </span>
                   </div>
-                  <div className="admin-actions-inline">
-                    <button
-                      type="button"
-                      className="button button-primary button-small"
-                      disabled={busy}
-                      onClick={() => void handleBulkAccess({ examAccess: true, grade: g.grade })}
-                    >
-                      Mở quyền Khối {g.grade}
-                    </button>
-                    <button
-                      type="button"
-                      className="button button-secondary button-small"
-                      disabled={busy || g.allowed === 0}
-                      onClick={() => void handleBulkAccess({ examAccess: false, grade: g.grade })}
-                    >
-                      Thu hồi Khối {g.grade}
-                    </button>
-                  </div>
+                  {isSuperAdmin && (
+                    <div className="admin-actions-inline">
+                      <button
+                        type="button"
+                        className="button button-primary button-small"
+                        disabled={busy}
+                        onClick={() => void handleBulkAccess({ examAccess: true, grade: g.grade })}
+                      >
+                        Mở quyền Khối {g.grade}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        disabled={busy || g.allowed === 0}
+                        onClick={() => void handleBulkAccess({ examAccess: false, grade: g.grade })}
+                      >
+                        Thu hồi Khối {g.grade}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -2498,7 +2711,9 @@ export function AdminDashboard() {
           <details className="admin-disclosure">
             <summary>
               <span>+ Tạo tài khoản mới thủ công</span>
-              <span className="admin-tag">Học sinh / Giáo viên / Quản trị viên</span>
+              <span className="admin-tag">
+                {isSuperAdmin ? 'Học sinh / Giáo viên / Quản trị viên' : 'Tài khoản học sinh'}
+              </span>
             </summary>
             <div className="admin-disclosure-body">
               <form onSubmit={(e) => void handleCreateUser(e)}>
@@ -2586,6 +2801,23 @@ export function AdminDashboard() {
               </select>
               <select
                 className="admin-select"
+                value={userClass}
+                onChange={(e) => {
+                  setUserClass(e.target.value);
+                  setUserPage(1);
+                }}
+              >
+                <option value="">Tất cả lớp</option>
+                {(usersQuery.data?.summary.classes ?? [])
+                  .filter((c) => !userGrade || String(c.grade ?? '') === userGrade)
+                  .map((c) => (
+                    <option key={c.className} value={c.className}>
+                      Lớp {c.className} ({c.total})
+                    </option>
+                  ))}
+              </select>
+              <select
+                className="admin-select"
                 value={userOnlineClassId}
                 onChange={(e) => {
                   setUserOnlineClassId(e.target.value);
@@ -2624,6 +2856,27 @@ export function AdminDashboard() {
                   </tr>
                 </thead>
                 <tbody>
+                  {usersQuery.isPending && (
+                    <tr>
+                      <td colSpan={5} className="admin-table-empty">
+                        Đang tải danh sách tài khoản...
+                      </td>
+                    </tr>
+                  )}
+                  {usersQuery.error && (
+                    <tr>
+                      <td colSpan={5} className="admin-table-empty">
+                        Không tải được danh sách tài khoản.{' '}
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => void usersQuery.refetch()}
+                        >
+                          Thử lại
+                        </button>
+                      </td>
+                    </tr>
+                  )}
                   {(usersQuery.data?.items ?? []).map((u) => {
                     const isStaff = u.roles.includes('ADMIN') || u.roles.includes('TEACHER');
                     return (
@@ -2715,7 +2968,7 @@ export function AdminDashboard() {
                                 <button
                                   type="button"
                                   className="button button-secondary button-small"
-                                  disabled={busy}
+                                  disabled={busy || u.id === user.data?.id}
                                   onClick={() => {
                                     setResetUserId(resetUserId === u.id ? null : u.id);
                                     setResetPasswordVal('');
@@ -2727,28 +2980,54 @@ export function AdminDashboard() {
                             )}
                           </div>
                           {resetUserId === u.id && (
-                            <div className="admin-reset-row">
+                            <form
+                              className="admin-reset-row"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleResetPassword(u);
+                              }}
+                            >
                               <input
                                 type="password"
                                 className="admin-input"
+                                minLength={8}
+                                required
                                 placeholder="Mật khẩu mới (≥8 ký tự)"
                                 value={resetPasswordVal}
                                 onChange={(e) => setResetPasswordVal(e.target.value)}
                               />
                               <button
-                                type="button"
+                                type="submit"
                                 className="button button-primary button-small"
                                 disabled={busy}
-                                onClick={() => void handleResetPassword(u)}
                               >
                                 Lưu
                               </button>
-                            </div>
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                onClick={() => {
+                                  setResetUserId(null);
+                                  setResetPasswordVal('');
+                                }}
+                              >
+                                Hủy
+                              </button>
+                            </form>
                           )}
                         </td>
                       </tr>
                     );
                   })}
+                  {!usersQuery.isPending &&
+                    !usersQuery.error &&
+                    !(usersQuery.data?.items ?? []).length && (
+                      <tr>
+                        <td colSpan={5} className="admin-table-empty">
+                          Không có tài khoản phù hợp bộ lọc.
+                        </td>
+                      </tr>
+                    )}
                 </tbody>
               </table>
             </div>

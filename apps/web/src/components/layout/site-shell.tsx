@@ -1,89 +1,143 @@
 'use client';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
-import { BookOpen, Menu, Moon, Sun, X, LogOut, ChevronDown } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { BookOpen, Menu, Moon, Sun, X, LogOut } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
-import { api } from '@/lib/api';
+import { ApiError, api, setCsrfToken } from '@/lib/api';
 import { site } from '@/lib/site';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
-const navigation = [['/contests', 'Kỳ thi']];
+
 export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
     user = useUser(),
     client = useQueryClient();
-  const activeExamsQuery = useQuery({
-    queryKey: ['active-exam-types'],
-    queryFn: () => api<Array<{ code: string; slug: string; name: string }>>('/exam-types'),
-    staleTime: 30000,
-  });
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+
   const isStaff = Boolean(
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
   );
+  const mustChangePassword = Boolean(user.data?.mustChangePassword);
+
   const onlineAccessQuery = useQuery({
     queryKey: ['nav-online-access', user.data?.id],
     queryFn: () => api<{ permitted: boolean; items: unknown[] }>('/online-classes'),
-    enabled: Boolean(user.data) && !isStaff,
+    enabled: Boolean(user.data) && !isStaff && !mustChangePassword,
     staleTime: 60000,
   });
   const showOnlineTab = Boolean(onlineAccessQuery.data?.permitted);
-  const activeExamMenu =
-    activeExamsQuery.data?.map((e) => [e.slug, e.name] as const) ??
-    ([
-      ['vsat', 'V-SAT'],
-      ['thpt', 'THPT'],
-    ] as const);
+
   const [menu, setMenu] = useState(false),
     [dark, setDark] = useState(false),
-    [examsOpen, setExamsOpen] = useState(false),
+    [loggingOut, setLoggingOut] = useState(false),
     [error, setError] = useState('');
+
   useEffect(() => {
     const value = localStorage.getItem('theme') === 'dark';
     setDark(value);
     document.documentElement.dataset.theme = value ? 'dark' : 'light';
   }, []);
+
+  // Close mobile menu on route change
   useEffect(() => {
-    const close = (event: PointerEvent) => {
-      if (!(event.target as Element).closest('.exam-menu')) setExamsOpen(false);
+    setMenu(false);
+  }, [pathname]);
+
+  // Close mobile menu on outside click or Escape key
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
+        setMenu(false);
+      }
     };
-    document.addEventListener('pointerdown', close);
-    return () => document.removeEventListener('pointerdown', close);
-  }, []);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenu(false);
+        menuButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menu]);
+
+  // Auto-redirect stale/expired session cookies to /login preserving ?next=
+  useEffect(() => {
+    if (pathname === '/login') return;
+    if (!user.isPending && !user.isError && user.data === null) {
+      const next = `${pathname}${window.location.search}`;
+      const target =
+        next && next !== '/' && next !== '/login'
+          ? `/login?next=${encodeURIComponent(next)}`
+          : '/login';
+      window.location.replace(target);
+    }
+  }, [pathname, user.isPending, user.isError, user.data]);
+
   function toggleTheme() {
     const value = !dark;
     setDark(value);
     localStorage.setItem('theme', value ? 'dark' : 'light');
     document.documentElement.dataset.theme = value ? 'dark' : 'light';
   }
+
   async function logout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setError('');
     try {
       await api('/auth/logout', { method: 'POST', body: '{}' });
-      client.setQueryData(['me'], null);
-      location.assign('/login');
+      setCsrfToken('');
+      client.clear();
+      location.replace('/login');
     } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        setCsrfToken('');
+        client.clear();
+        location.replace('/login');
+        return;
+      }
       setError(e instanceof Error ? e.message : 'Không thể đăng xuất.');
+      setLoggingOut(false);
     }
   }
+
   if (pathname === '/login' || pathname.includes('/results/')) {
     return (
       <div className="portal-shell">
         <main id="main" tabIndex={-1}>
-          {children}
+          {mustChangePassword ? null : children}
         </main>
+        {user.data && <FirstLoginPasswordModal user={user.data} />}
       </div>
     );
   }
+
+  const loginHref =
+    pathname && pathname !== '/' && pathname !== '/login'
+      ? `/login?next=${encodeURIComponent(pathname)}`
+      : '/login';
+
   return (
     <div className="portal-shell">
       <a className="skip-link" href="#main">
         Đến nội dung chính
       </a>
-      <header className="site-header">
+      <header className="site-header" ref={headerRef}>
         <div className="container header-inner">
-          <Link href={isStaff ? '/admin' : '/contests'} className="brand">
+          <Link
+            href={user.data ? (isStaff ? '/admin' : '/contests') : '/'}
+            className="brand"
+            onClick={() => setMenu(false)}
+          >
             <span className="brand-icon">
-              <BookOpen size={23} />
+              <BookOpen size={23} aria-hidden="true" />
             </span>
             <span>
               {site.name}
@@ -91,26 +145,22 @@ export function SiteShell({ children }: { children: ReactNode }) {
             </span>
           </Link>
           <button
+            ref={menuButtonRef}
+            type="button"
             className="icon-button mobile-menu"
             aria-label={menu ? 'Đóng danh mục' : 'Mở danh mục'}
             aria-expanded={menu}
             aria-controls="portal-navigation"
-            onClick={() => setMenu(!menu)}
+            onClick={() => setMenu((v) => !v)}
           >
-            {menu ? <X /> : <Menu />}
+            {menu ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
           </button>
           <nav
             id="portal-navigation"
             aria-label="Điều hướng chính"
             className={menu ? 'site-nav open' : 'site-nav'}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                setMenu(false);
-                setExamsOpen(false);
-              }
-            }}
           >
-            {user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER') ? (
+            {user.isPending ? null : isStaff ? (
               <Link
                 href="/admin"
                 onClick={() => setMenu(false)}
@@ -118,48 +168,16 @@ export function SiteShell({ children }: { children: ReactNode }) {
               >
                 Quản trị
               </Link>
-            ) : (
+            ) : user.data ? (
               <>
-                {navigation.map(([href, label]) =>
-                  href === '/#exam-types' ? (
-                    <details
-                      className="exam-menu"
-                      key={href}
-                      open={examsOpen}
-                      onToggle={(event) => setExamsOpen(event.currentTarget.open)}
-                    >
-                      <summary>
-                        Kỳ thi <ChevronDown size={14} />
-                      </summary>
-                      <div className="exam-menu-panel">
-                        {activeExamMenu.map(([slug, name]) => (
-                          <Link
-                            key={slug}
-                            href={`/${slug}`}
-                            aria-current={pathname.startsWith(`/${slug}`) ? 'page' : undefined}
-                            onClick={() => {
-                              setMenu(false);
-                              setExamsOpen(false);
-                            }}
-                          >
-                            <span>{name}</span>
-                            <small>Vào thi</small>
-                          </Link>
-                        ))}
-                      </div>
-                    </details>
-                  ) : (
-                    <Link
-                      key={href}
-                      href={href!}
-                      onClick={() => setMenu(false)}
-                      aria-current={pathname === href ? 'page' : undefined}
-                    >
-                      {label}
-                    </Link>
-                  ),
-                )}
-                {user.data && showOnlineTab && (
+                <Link
+                  href="/contests"
+                  onClick={() => setMenu(false)}
+                  aria-current={pathname.startsWith('/contests') ? 'page' : undefined}
+                >
+                  Kỳ thi
+                </Link>
+                {showOnlineTab && (
                   <Link
                     href="/online-class"
                     onClick={() => setMenu(false)}
@@ -168,36 +186,51 @@ export function SiteShell({ children }: { children: ReactNode }) {
                     Lớp học trực tuyến
                   </Link>
                 )}
+                <Link
+                  href="/student"
+                  className="mobile-only-nav-link"
+                  onClick={() => setMenu(false)}
+                  aria-current={pathname.startsWith('/student') ? 'page' : undefined}
+                >
+                  Hồ sơ cá nhân
+                </Link>
               </>
-            )}
+            ) : null}
           </nav>
           <div className="header-actions">
             <button
+              type="button"
               className="icon-button"
               onClick={toggleTheme}
               aria-label={dark ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}
             >
-              {dark ? <Sun size={19} /> : <Moon size={19} />}
+              {dark ? <Sun size={19} aria-hidden="true" /> : <Moon size={19} aria-hidden="true" />}
             </button>
-            {user.data ? (
+            {user.isPending ? null : user.data ? (
               <>
                 {isStaff ? (
                   <span className="account-name">{user.data.fullName}</span>
                 ) : (
-                  <Link className="account-name" href="/student">
+                  <Link
+                    className="account-name"
+                    href="/student"
+                    aria-current={pathname.startsWith('/student') ? 'page' : undefined}
+                  >
                     {user.data.fullName}
                   </Link>
                 )}
                 <button
+                  type="button"
                   className="icon-button"
                   aria-label="Đăng xuất"
+                  disabled={loggingOut}
                   onClick={() => void logout()}
                 >
-                  <LogOut size={18} />
+                  <LogOut size={18} aria-hidden="true" />
                 </button>
               </>
             ) : (
-              <Link className="button button-secondary button-small" href="/login">
+              <Link className="button button-secondary button-small" href={loginHref}>
                 Đăng nhập
               </Link>
             )}
@@ -210,7 +243,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
         )}
       </header>
       <main id="main" tabIndex={-1}>
-        {children}
+        {mustChangePassword ? null : children}
       </main>
       {user.data && <FirstLoginPasswordModal user={user.data} />}
     </div>

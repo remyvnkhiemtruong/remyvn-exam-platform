@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
   Calendar,
@@ -38,6 +39,8 @@ type StudentClassContest = {
   endsAt: string;
   timeLimitMinutes: number | null;
   isPrivate: boolean;
+  requiresAccessCode?: boolean;
+  scoreboardAvailable?: boolean;
   status: 'UPCOMING' | 'RUNNING' | 'ENDED';
 };
 
@@ -62,41 +65,81 @@ type OnlineClassResponse = {
   items: StudentOnlineClass[];
 };
 
+function isSafeHttpUrl(url?: string | null): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 function parseEmbedVideo(url: string): {
   embedUrl: string;
   openUrl: string;
-  provider: 'drive' | 'youtube' | 'external';
+  provider: 'drive' | 'youtube' | 'external' | 'invalid';
 } {
-  const driveMatch =
-    /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{15,})/.exec(url) ??
-    /drive\.google\.com\/open\?id=([a-zA-Z0-9_-]{15,})/.exec(url);
-  if (driveMatch) {
-    const id = driveMatch[1]!;
-    return {
-      embedUrl: `https://drive.google.com/file/d/${id}/preview`,
-      openUrl: `https://drive.google.com/file/d/${id}/view`,
-      provider: 'drive',
-    };
+  if (!isSafeHttpUrl(url)) {
+    return { embedUrl: '', openUrl: '', provider: 'invalid' };
   }
-  const ytMatch =
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube-nocookie\.com\/embed\/)([a-zA-Z0-9_-]{11})/.exec(
-      url,
-    );
-  if (ytMatch) {
-    const id = ytMatch[1]!;
-    return {
-      embedUrl: `https://www.youtube-nocookie.com/embed/${id}`,
-      openUrl: `https://www.youtube.com/watch?v=${id}`,
-      provider: 'youtube',
-    };
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+
+    if (host.includes('drive.google.com') || host.includes('docs.google.com')) {
+      const pathMatch = /\/file\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]{15,})/.exec(parsed.pathname);
+      const id = pathMatch?.[1] ?? parsed.searchParams.get('id');
+      if (id && /^[a-zA-Z0-9_-]{15,}$/.test(id)) {
+        return {
+          embedUrl: `https://drive.google.com/file/d/${id}/preview`,
+          openUrl: `https://drive.google.com/file/d/${id}/view`,
+          provider: 'drive',
+        };
+      }
+    }
+
+    if (host.includes('youtube.com') || host.includes('youtu.be') || host.includes('youtube-nocookie.com')) {
+      let id = parsed.searchParams.get('v');
+      if (!id && host.includes('youtu.be')) {
+        id = parsed.pathname.replace(/^\/+/, '').split('/')[0] ?? null;
+      }
+      if (!id) {
+        const segMatch = /\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]{11})/.exec(parsed.pathname);
+        id = segMatch?.[1] ?? null;
+      }
+      if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) {
+        return {
+          embedUrl: `https://www.youtube-nocookie.com/embed/${id}`,
+          openUrl: `https://www.youtube.com/watch?v=${id}`,
+          provider: 'youtube',
+        };
+      }
+    }
+  } catch {
+    return { embedUrl: '', openUrl: '', provider: 'invalid' };
   }
   return { embedUrl: url, openUrl: url, provider: 'external' };
 }
 
+function formatSessionEnd(startsAt: string, endsAt: string): string {
+  const s = new Date(startsAt);
+  const e = new Date(endsAt);
+  const sameDay =
+    s.getFullYear() === e.getFullYear() &&
+    s.getMonth() === e.getMonth() &&
+    s.getDate() === e.getDate();
+  return sameDay
+    ? e.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+    : e.toLocaleString('vi-VN');
+}
+
 export default function OnlineClassPage() {
   const user = useUser();
+  const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'schedule' | 'contests'>('schedule');
+  const [videoLoaded, setVideoLoaded] = useState(false);
   const [replayVideo, setReplayVideo] = useState<{
     title: string;
     subtitle: string;
@@ -105,21 +148,36 @@ export default function OnlineClassPage() {
     provider: 'drive' | 'youtube';
   } | null>(null);
 
+  const isStaff = Boolean(
+    user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
+  );
+  useEffect(() => {
+    if (isStaff) router.replace('/admin');
+  }, [isStaff, router]);
+
   useEffect(() => {
     if (!replayVideo) return;
+    setVideoLoaded(false);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setReplayVideo(null);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [replayVideo]);
 
   const classes = useQuery({
     queryKey: ['student-online-classes'],
     queryFn: () => api<OnlineClassResponse>('/online-classes'),
-    enabled: !!user.data,
+    enabled: !!user.data && !isStaff && !user.data.mustChangePassword,
     refetchInterval: 30000,
   });
+
+  if (isStaff) return null;
 
   const items = classes.data?.items ?? [];
   const selectedClass = items.find((c) => c.id === selectedId) ?? items[0] ?? null;
@@ -150,6 +208,11 @@ export default function OnlineClassPage() {
           <div className="skeleton-row" />
           <div className="skeleton-row" />
         </div>
+      ) : user.isError ? (
+        <Failure
+          message="Không thể kiểm tra tài khoản. Vui lòng kiểm tra kết nối mạng và thử lại."
+          onRetry={() => void user.refetch()}
+        />
       ) : !user.data ? (
         <Empty
           icon={<Lock size={32} aria-hidden="true" />}
@@ -175,6 +238,11 @@ export default function OnlineClassPage() {
           description={
             classes.data?.reason ??
             'Tài khoản chưa được cấp quyền tham gia lớp học trực tuyến.'
+          }
+          action={
+            <Link className="button button-primary" href="/contests">
+              Xem lịch kỳ thi
+            </Link>
           }
         />
       ) : !items.length ? (
@@ -264,10 +332,16 @@ export default function OnlineClassPage() {
                   </span>
                   <h2 style={{ margin: '4px 0 0', fontSize: '1.25rem' }}>{selectedClass.title}</h2>
                 </div>
-                <div role="tablist" style={{ display: 'flex', gap: '8px' }}>
+                <div
+                  role="tablist"
+                  aria-label="Nội dung lớp học"
+                  style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}
+                >
                   <button
                     type="button"
                     role="tab"
+                    id="tab-class-schedule"
+                    aria-controls="panel-class-schedule"
                     aria-selected={activeTab === 'schedule'}
                     className={`button button-small ${activeTab === 'schedule' ? 'button-primary' : 'button-secondary'}`}
                     onClick={() => setActiveTab('schedule')}
@@ -277,6 +351,8 @@ export default function OnlineClassPage() {
                   <button
                     type="button"
                     role="tab"
+                    id="tab-class-contests"
+                    aria-controls="panel-class-contests"
                     aria-selected={activeTab === 'contests'}
                     className={`button button-small ${activeTab === 'contests' ? 'button-primary' : 'button-secondary'}`}
                     onClick={() => setActiveTab('contests')}
@@ -303,6 +379,9 @@ export default function OnlineClassPage() {
                         <tr key={item.id}>
                           <td>
                             <strong>{item.title}</strong>
+                            {item.description && (
+                              <div className="portal-table-sub">{item.description}</div>
+                            )}
                           </td>
                           <td>
                             <div>
@@ -310,11 +389,7 @@ export default function OnlineClassPage() {
                               {new Date(item.startsAt).toLocaleString('vi-VN')}
                             </div>
                             <div className="portal-table-sub">
-                              đến{' '}
-                              {new Date(item.endsAt).toLocaleTimeString('vi-VN', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
+                              đến {formatSessionEnd(item.startsAt, item.endsAt)}
                             </div>
                           </td>
                           <td>
@@ -336,9 +411,9 @@ export default function OnlineClassPage() {
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             {item.status === 'LIVE' ? (
-                              item.meetUrl ? (
+                              isSafeHttpUrl(item.meetUrl) ? (
                                 <a
-                                  href={item.meetUrl}
+                                  href={item.meetUrl!}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="button button-primary button-small"
@@ -354,6 +429,11 @@ export default function OnlineClassPage() {
                             ) : item.youtubeUrl ? (
                               (() => {
                                 const parsed = parseEmbedVideo(item.youtubeUrl);
+                                if (parsed.provider === 'invalid') {
+                                  return (
+                                    <span className="portal-table-sub">Liên kết video không hợp lệ</span>
+                                  );
+                                }
                                 if (parsed.provider === 'external') {
                                   return (
                                     <a
@@ -443,19 +523,25 @@ export default function OnlineClassPage() {
                             </span>
                           </td>
                           <td style={{ textAlign: 'right' }}>
-                            {ct.status === 'RUNNING' && ct.examId ? (
-                              <Link
-                                href={`/exams/${ct.examId}`}
-                                className="button button-primary button-small"
-                              >
-                                <Trophy size={14} aria-hidden="true" /> Vào thi
-                              </Link>
+                            {ct.status === 'RUNNING' ? (
+                              ct.examId ? (
+                                <Link
+                                  href={`/exams/${ct.examId}`}
+                                  className="button button-primary button-small"
+                                >
+                                  <Trophy size={14} aria-hidden="true" /> Vào thi
+                                </Link>
+                              ) : (
+                                <span className="portal-table-sub">Chưa gắn đề</span>
+                              )
                             ) : ct.status === 'UPCOMING' ? (
                               <span className="portal-table-sub">Chờ đến giờ mở</span>
-                            ) : (
+                            ) : ct.scoreboardAvailable ? (
                               <Link href="/contests" className="button button-secondary button-small">
                                 <Trophy size={14} aria-hidden="true" /> Xem bảng xếp hạng
                               </Link>
+                            ) : (
+                              <span className="portal-table-sub">Đã kết thúc</span>
                             )}
                           </td>
                         </tr>
@@ -477,23 +563,24 @@ export default function OnlineClassPage() {
           style={{
             position: 'fixed',
             inset: 0,
-            zIndex: 1000,
+            zIndex: 120,
             background: 'rgba(15, 23, 42, 0.72)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '20px',
+            padding: '16px',
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             style={{
-              width: 'min(960px, 100%)',
+              width: 'min(960px, calc((100dvh - 180px) * 16 / 9), 100%)',
+              maxHeight: 'calc(100dvh - 32px)',
+              overflowY: 'auto',
               background: 'var(--surface)',
               color: 'var(--text)',
               borderRadius: '14px',
               border: '1px solid var(--border)',
-              overflow: 'hidden',
               boxShadow: '0 24px 60px rgba(0, 0, 0, 0.35)',
             }}
           >
@@ -502,23 +589,24 @@ export default function OnlineClassPage() {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                gap: '12px',
+                flexWrap: 'wrap',
+                gap: '10px 12px',
                 padding: '14px 18px',
                 borderBottom: '1px solid var(--border)',
               }}
             >
-              <div>
+              <div style={{ minWidth: 0, flex: '1 1 200px' }}>
                 <strong style={{ fontSize: '1.02rem' }}>{replayVideo.title}</strong>
                 <div className="portal-table-sub">{replayVideo.subtitle}</div>
               </div>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                 <a
                   href={replayVideo.openUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="button button-secondary button-small"
                 >
-                  <ExternalLink size={14} aria-hidden="true" /> Mở tab mới
+                  <ExternalLink size={14} aria-hidden="true" /> Mở ở cửa sổ mới
                 </a>
                 <button
                   type="button"
@@ -531,10 +619,27 @@ export default function OnlineClassPage() {
               </div>
             </div>
             <div style={{ position: 'relative', width: '100%', paddingTop: '56.25%', background: '#000' }}>
+              {!videoLoaded && (
+                <div
+                  role="status"
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'grid',
+                    placeItems: 'center',
+                    color: '#e2e8f0',
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  Đang tải trình phát video...
+                </div>
+              )}
               <iframe
                 src={replayVideo.embedUrl}
                 title={replayVideo.title}
-                allow="autoplay; fullscreen; encrypted-media"
+                onLoad={() => setVideoLoaded(true)}
+                referrerPolicy="strict-origin-when-cross-origin"
+                allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                 allowFullScreen
                 style={{
                   position: 'absolute',
@@ -550,8 +655,9 @@ export default function OnlineClassPage() {
                 className="portal-table-sub"
                 style={{ padding: '10px 18px', borderTop: '1px solid var(--border)' }}
               >
-                Video được bảo vệ quyền xem riêng cho lớp. Nếu khung phát yêu cầu đăng nhập, hãy đăng
-                nhập đúng địa chỉ email đã đăng ký với giáo viên.
+                Video được bảo vệ quyền xem riêng cho lớp. Nếu khung phát yêu cầu đăng nhập hoặc báo
+                chưa có quyền, hãy bấm <strong>Mở ở cửa sổ mới</strong> và đăng nhập đúng email đã
+                đăng ký với giáo viên.
               </div>
             )}
           </div>

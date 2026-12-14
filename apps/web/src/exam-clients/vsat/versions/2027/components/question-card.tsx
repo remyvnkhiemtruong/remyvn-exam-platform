@@ -3,7 +3,9 @@ import { memo } from 'react';
 import { Lightbulb } from 'lucide-react';
 import { useExamStore } from '@/stores/exam-store';
 import type { Question } from '@/lib/types';
-import { RichContent } from '../renderers/rich-content';
+import { RichContent, stripLeadingPrefix } from '../renderers/rich-content';
+
+const PROMPT_PREFIX_RE = /^\s*(?:(?:câu|bài)\s*(?:hỏi\s*)?\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)/i;
 import {
   VSATTrueFalseTable,
   VSATSingleChoice,
@@ -58,7 +60,7 @@ export const VSATQuestionCard = memo(function VSATQuestionCard({
       </div>
       <div className="question-body">
         <div className="question-prompt">
-          <RichContent content={q.prompt} />
+          <RichContent content={stripLeadingPrefix(q.prompt, PROMPT_PREFIX_RE)} />
         </div>
         <Renderer
           question={q}

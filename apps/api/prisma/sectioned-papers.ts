@@ -1,17 +1,11 @@
 import type { AnswerKey, Paper, Question, ScoringRule } from '../../../packages/types/src/index.ts';
+import { sectionedScoring } from '../../../packages/exam-config/src/index.ts';
 import { sectionedConfig, branchChoices } from '../../../packages/exam-config/src/sectioned.ts';
 import { content } from './fixtures.ts';
 import { banks } from './additional-papers.ts';
 import { Prisma } from '@prisma/client';
 
-export const sectionScoring: ScoringRule = {
-  id: 'sectioned-raw-one-point-v1',
-  singleChoice: 1,
-  shortAnswer: 1,
-  matchingItem: 0,
-  trueFalse: [0],
-  essay: 0,
-};
+export const sectionScoring: ScoringRule = sectionedScoring;
 export function buildSectionedPaper(code: 'HSA' | 'QDA') {
   const key: AnswerKey = {};
   const questions: Question[] = [];

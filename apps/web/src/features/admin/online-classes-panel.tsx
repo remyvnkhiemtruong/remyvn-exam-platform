@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Video,
@@ -137,9 +137,23 @@ function toLocalInput(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function formatSessionEndTime(startsAt: string, endsAt: string): string {
+  const s = new Date(startsAt);
+  const e = new Date(endsAt);
+  const sameDay =
+    s.getFullYear() === e.getFullYear() &&
+    s.getMonth() === e.getMonth() &&
+    s.getDate() === e.getDate();
+  return sameDay
+    ? e.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+    : e.toLocaleString('vi-VN');
+}
+
 export function OnlineClassesPanel() {
   const user = useUser();
+  const isSuperAdmin = Boolean(user.data?.roles?.includes('ADMIN'));
   const queryClient = useQueryClient();
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
@@ -212,12 +226,12 @@ export function OnlineClassesPanel() {
     } else if (status === 'no_refresh_token') {
       setNotice({
         kind: 'error',
-        text: 'Google không trả về refresh token. Vui lòng thử kết nối lại và cấp đủ quyền Calendar + Drive.',
+        text: 'Google chưa cấp mã làm mới phiên đăng nhập. Vui lòng kết nối lại và cấp đủ quyền Lịch Google và Google Drive.',
       });
     } else {
       setNotice({
         kind: 'error',
-        text: 'Kết nối tài khoản Google thất bại. Vui lòng kiểm tra cấu hình OAuth trên máy chủ.',
+        text: 'Kết nối tài khoản Google thất bại. Vui lòng kiểm tra cấu hình kết nối Google trên máy chủ.',
       });
     }
     sp.delete('google');
@@ -259,7 +273,28 @@ export function OnlineClassesPanel() {
   });
 
   const selectedClass =
-    allItems.find((c) => c.id === selectedClassId) ?? filteredItems[0] ?? allItems[0] ?? null;
+    filteredItems.find((c) => c.id === selectedClassId) ?? filteredItems[0] ?? null;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setEditingSessionId(null);
+    setSessionTitle('');
+    setSessionStartsAt('');
+    setSessionEndsAt('');
+    setSessionMeetUrl('');
+    setSessionDesc('');
+    setYoutubeEditId(null);
+    setYoutubeDraft('');
+    setDriveSyncId(null);
+    setDriveLinkDraft('');
+    setMemberSearch('');
+    setAssignContestId('');
+  }, [selectedClass?.id]);
 
   const membersQuery = useQuery({
     queryKey: ['admin-online-class-members', selectedClass?.id],
@@ -280,7 +315,13 @@ export function OnlineClassesPanel() {
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['admin-online-classes'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-online-classes-options'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-online-classes-filter'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-contests-for-class'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-contests'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-attempts'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-attempt-grade'] });
     if (selectedClass?.id) {
       void queryClient.invalidateQueries({
         queryKey: ['admin-online-class-members', selectedClass.id],
@@ -375,14 +416,31 @@ export function OnlineClassesPanel() {
     setBusy(true);
     setNotice(null);
     try {
-      const grades = allowedGrades
+      const gradeTokens = allowedGrades
         .split(',')
-        .map((s) => Number(s.trim()))
-        .filter((n) => n >= 10 && n <= 12);
-      const classes = allowedClasses
-        .split(',')
-        .map((s) => s.trim().toUpperCase())
+        .map((s) => s.trim())
         .filter(Boolean);
+      const invalidGrade = gradeTokens.find((tok) => {
+        const n = Number(tok);
+        return !Number.isInteger(n) || n < 10 || n > 12;
+      });
+      if (accessMode === 'RESTRICTED' && invalidGrade) {
+        setNotice({
+          kind: 'error',
+          text: `Khối lớp "${invalidGrade}" không hợp lệ. Chỉ nhập số nguyên 10, 11 hoặc 12.`,
+        });
+        setBusy(false);
+        return;
+      }
+      const grades =
+        accessMode === 'RESTRICTED' ? Array.from(new Set(gradeTokens.map((t) => Number(t)))) : [];
+      const classes =
+        accessMode === 'RESTRICTED'
+          ? allowedClasses
+              .split(',')
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean)
+          : [];
 
       const availableTeachers = teachersQuery.data?.items ?? [];
       const selectedTeacherNames = availableTeachers
@@ -394,7 +452,7 @@ export function OnlineClassesPanel() {
         title: title.trim(),
         subjectName: subjectName.trim(),
         teacherName: (teacherName.trim() || selectedTeacherNames || 'Giáo viên phụ trách').trim(),
-        teacherIds: selectedTeacherIds,
+        ...(isSuperAdmin || !editingId ? { teacherIds: selectedTeacherIds } : {}),
         description: description.trim(),
         startsAt: new Date(startsAt).toISOString(),
         endsAt: new Date(endsAt).toISOString(),
@@ -444,12 +502,18 @@ export function OnlineClassesPanel() {
     setBusy(true);
     setNotice(null);
     try {
+      const existingSession = editingSessionId
+        ? cls.sessions.find((s) => s.id === editingSessionId)
+        : undefined;
       const body = {
         title: sessionTitle.trim(),
         description: sessionDesc.trim(),
         startsAt: new Date(sessionStartsAt).toISOString(),
         endsAt: new Date(sessionEndsAt).toISOString(),
-        meetUrl: (sessionMeetUrl.trim() || cls.meetUrl).trim(),
+        meetUrl: (sessionMeetUrl.trim() || existingSession?.meetUrl || cls.meetUrl).trim(),
+        ...(!editingSessionId
+          ? { autoMeetEnabled: Boolean(autoCreateGoogleMeet && !sessionMeetUrl.trim()) }
+          : {}),
       };
       if (editingSessionId) {
         await api(`/admin/online-classes/${cls.id}/sessions/${editingSessionId}`, {
@@ -486,7 +550,7 @@ export function OnlineClassesPanel() {
           } catch (gErr) {
             setNotice({
               kind: 'error',
-              text: `Đã thêm buổi học "${body.title}", nhưng tạo Google Meet tự động thất bại: ${gErr instanceof Error ? gErr.message : 'Lỗi Google API.'} Bạn có thể bấm "Tạo Meet + Mời email" để thử lại.`,
+              text: `Đã thêm buổi học "${body.title}", nhưng tạo Google Meet tự động thất bại: ${gErr instanceof Error ? gErr.message : 'Lỗi kết nối Google.'} Bạn có thể bấm "Tạo Meet + Mời email" để thử lại.`,
             });
           }
         } else {
@@ -507,16 +571,17 @@ export function OnlineClassesPanel() {
 
   async function handleAddMember(e: FormEvent, cls: AdminOnlineClass) {
     e.preventDefault();
-    if (!memberInput.trim()) return;
+    const rawVal = memberMode === 'grade' ? memberInput || '12' : memberInput.trim();
+    if (!rawVal) return;
     setBusy(true);
     setNotice(null);
     try {
       const payload =
         memberMode === 'username'
-          ? { username: memberInput.trim() }
+          ? { username: rawVal }
           : memberMode === 'className'
-            ? { className: memberInput.trim() }
-            : { grade: Number(memberInput.trim()) };
+            ? { className: rawVal }
+            : { grade: Number(rawVal) };
       const res = await api<{ addedCount: number; matchedCount: number }>(
         `/admin/online-classes/${cls.id}/members`,
         {
@@ -560,10 +625,14 @@ export function OnlineClassesPanel() {
   }
 
   async function handleSaveSessionYoutube(clsId: string, session: AdminClassSession) {
+    const url = youtubeDraft.trim() || null;
+    if (url && !/^https:\/\//i.test(url)) {
+      setNotice({ kind: 'error', text: 'Liên kết video phải bắt đầu bằng https://' });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
-      const url = youtubeDraft.trim() || null;
       await api(`/admin/online-classes/${clsId}/sessions/${session.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ youtubeUrl: url }),
@@ -594,6 +663,8 @@ export function OnlineClassesPanel() {
     try {
       await api(`/admin/online-classes/${clsId}/sessions/${session.id}`, { method: 'DELETE' });
       if (editingSessionId === session.id) resetSessionForm();
+      if (youtubeEditId === session.id) setYoutubeEditId(null);
+      if (driveSyncId === session.id) setDriveSyncId(null);
       setNotice({ kind: 'success', text: `Đã xóa buổi học "${session.title}".` });
       refresh();
     } catch (err) {
@@ -697,7 +768,8 @@ export function OnlineClassesPanel() {
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 2000);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedId(null), 2000);
     } catch {
       setNotice({ kind: 'error', text: 'Không sao chép được liên kết phòng học.' });
     }
@@ -861,7 +933,7 @@ export function OnlineClassesPanel() {
       </div>
 
       {/* Tích hợp Google Meet & Google Drive (Zero-RAM) */}
-      <section className="admin-card" style={{ padding: '16px 20px' }}>
+      <section className="admin-card">
         <div
           style={{
             display: 'flex',
@@ -877,67 +949,83 @@ export function OnlineClassesPanel() {
                 <Video size={16} aria-hidden="true" style={{ verticalAlign: '-2px' }} /> Tích hợp
                 Google Meet &amp; Google Drive
               </strong>
-              {googleQuery.data?.connected ? (
+              {googleQuery.isPending ? (
+                <span className="admin-tag admin-tag-muted">Đang kiểm tra trạng thái...</span>
+              ) : googleQuery.error ? (
+                <span className="admin-tag admin-tag-danger">Không kiểm tra được trạng thái Google</span>
+              ) : googleQuery.data?.connected ? (
                 <span className="admin-tag admin-tag-success">
                   Đã kết nối: {googleQuery.data.email}
                 </span>
               ) : googleQuery.data?.configured ? (
                 <span className="admin-tag admin-tag-muted">Chưa kết nối tài khoản Google</span>
               ) : (
-                <span className="admin-tag admin-tag-muted">Chưa cấu hình OAuth trên máy chủ</span>
+                <span className="admin-tag admin-tag-muted">
+                  Chưa cấu hình kết nối Google trên máy chủ
+                </span>
               )}
             </div>
             <div className="admin-sub">
-              {googleQuery.data?.connected
-                ? 'Tự động hóa đang bật: Tự tạo Google Meet + mời email trước giờ học 30 phút · Tự quét & nhúng video Drive sau khi kết thúc 2 tiếng.'
-                : googleQuery.data?.configured
-                  ? 'Kết nối 1 lần tài khoản Gmail của bạn để bật tự tạo Meet trước 30 phút và tự quét + nhúng video Drive sau 2 tiếng.'
-                  : `Cần thêm GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET trên máy chủ. Redirect URI: ${googleQuery.data?.redirectUri ?? 'https://thi.tmkhiem.id.vn/api/v1/admin/google/callback'}`}
+              {googleQuery.isPending
+                ? 'Đang kiểm tra kết nối Google Meet và Google Drive...'
+                : googleQuery.data?.connected
+                  ? 'Tự động hóa đang bật: Tự tạo Google Meet + mời email trước giờ học 30 phút · Tự quét & nhúng video Drive sau khi kết thúc 2 giờ.'
+                  : googleQuery.data?.configured
+                    ? isSuperAdmin
+                      ? 'Kết nối 1 lần tài khoản Gmail hệ thống để bật tự tạo Meet trước 30 phút và tự quét + nhúng video Drive sau 2 giờ.'
+                      : 'Liên hệ quản trị viên để kết nối tài khoản Google hệ thống cho tính năng tự tạo Meet và đồng bộ video.'
+                    : isSuperAdmin
+                      ? `Cần cấu hình mã ứng dụng Google trên máy chủ. Địa chỉ chuyển hướng: ${googleQuery.data?.redirectUri ?? (typeof window !== 'undefined' ? `${window.location.origin}/api/v1/admin/google/callback` : '/api/v1/admin/google/callback')}`
+                      : 'Tính năng tự động kết nối Google chưa được quản trị viên kích hoạt.'}
             </div>
           </div>
-          <div className="admin-actions-inline">
-            {googleQuery.data?.connected ? (
-              <button
-                type="button"
-                className="button button-secondary button-small"
-                disabled={busy}
-                onClick={() => void handleDisconnectGoogle()}
-              >
-                <Unlink size={14} aria-hidden="true" /> Ngắt kết nối
-              </button>
-            ) : googleQuery.data?.configured ? (
-              <button
-                type="button"
-                className="button button-primary button-small"
-                disabled={busy}
-                onClick={() => void handleConnectGoogle()}
-              >
-                <Link2 size={14} aria-hidden="true" /> Kết nối tài khoản Google
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="button button-secondary button-small"
-                onClick={() =>
-                  void handleCopyUrl(
-                    'google-redirect-uri',
-                    googleQuery.data?.redirectUri ??
-                      'https://thi.tmkhiem.id.vn/api/v1/admin/google/callback',
-                  )
-                }
-              >
-                {copiedId === 'google-redirect-uri' ? (
-                  <>
-                    <Check size={14} aria-hidden="true" /> Đã sao chép URI
-                  </>
-                ) : (
-                  <>
-                    <Copy size={14} aria-hidden="true" /> Sao chép Redirect URI
-                  </>
-                )}
-              </button>
-            )}
-          </div>
+          {isSuperAdmin && !googleQuery.isPending && !googleQuery.error && (
+            <div className="admin-actions-inline">
+              {googleQuery.data?.connected ? (
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  disabled={busy}
+                  onClick={() => void handleDisconnectGoogle()}
+                >
+                  <Unlink size={14} aria-hidden="true" /> Ngắt kết nối
+                </button>
+              ) : googleQuery.data?.configured ? (
+                <button
+                  type="button"
+                  className="button button-primary button-small"
+                  disabled={busy}
+                  onClick={() => void handleConnectGoogle()}
+                >
+                  <Link2 size={14} aria-hidden="true" /> Kết nối tài khoản Google
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() =>
+                    void handleCopyUrl(
+                      'google-redirect-uri',
+                      googleQuery.data?.redirectUri ??
+                        (typeof window !== 'undefined'
+                          ? `${window.location.origin}/api/v1/admin/google/callback`
+                          : '/api/v1/admin/google/callback'),
+                    )
+                  }
+                >
+                  {copiedId === 'google-redirect-uri' ? (
+                    <>
+                      <Check size={14} aria-hidden="true" /> Đã sao chép địa chỉ
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={14} aria-hidden="true" /> Sao chép địa chỉ chuyển hướng
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -991,66 +1079,76 @@ export function OnlineClassesPanel() {
                 onChange={(e) => setSubjectName(e.target.value)}
               />
             </label>
-            <div className="admin-form-full">
-              <div style={{ fontWeight: 600, fontSize: '0.84rem', marginBottom: '6px' }}>
-                Phân công giáo viên giảng dạy (chọn 1 hoặc nhiều)
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: '8px',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--bg-subtle, var(--surface-alt))',
-                }}
-              >
-                {(teachersQuery.data?.items ?? []).map((t) => {
-                  const checked = selectedTeacherIds.includes(t.id);
-                  return (
-                    <label
-                      key={t.id}
-                      style={{
-                        display: 'inline-flex',
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '5px 10px',
-                        borderRadius: '6px',
-                        border: `1px solid ${checked ? 'var(--primary)' : 'var(--border)'}`,
-                        background: checked ? 'var(--soft-blue)' : 'var(--surface)',
-                        cursor: 'pointer',
-                        fontSize: '0.84rem',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          const next = e.target.checked
-                            ? [...selectedTeacherIds, t.id]
-                            : selectedTeacherIds.filter((id) => id !== t.id);
-                          setSelectedTeacherIds(next);
-                          const names = (teachersQuery.data?.items ?? [])
-                            .filter((item) => next.includes(item.id))
-                            .map((item) => item.fullName)
-                            .join(', ');
-                          setTeacherName(names);
+            {(isSuperAdmin || !editingId) && (
+              <div className="admin-form-full">
+                <div style={{ fontWeight: 600, fontSize: '0.84rem', marginBottom: '6px' }}>
+                  Phân công giáo viên giảng dạy (chọn 1 hoặc nhiều)
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border)',
+                    background: 'var(--surface-muted)',
+                  }}
+                >
+                  {(teachersQuery.data?.items ?? []).map((t) => {
+                    const checked = selectedTeacherIds.includes(t.id);
+                    const lockedSelf = !isSuperAdmin && t.id === user.data?.id;
+                    return (
+                      <label
+                        key={t.id}
+                        style={{
+                          display: 'inline-flex',
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '5px 10px',
+                          borderRadius: '6px',
+                          border: `1px solid ${checked ? 'var(--primary)' : 'var(--border)'}`,
+                          background: checked ? 'var(--soft-blue)' : 'var(--surface)',
+                          cursor: lockedSelf ? 'default' : 'pointer',
+                          fontSize: '0.84rem',
                         }}
-                      />
-                      <span>
-                        <strong>{t.fullName}</strong>{' '}
-                        <span className="admin-sub">({t.username})</span>
-                      </span>
-                    </label>
-                  );
-                })}
-                {!(teachersQuery.data?.items ?? []).length && (
-                  <span className="admin-sub">Chưa có tài khoản giáo viên nào.</span>
-                )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={lockedSelf}
+                          onChange={(e) => {
+                            const prevAutoNames = (teachersQuery.data?.items ?? [])
+                              .filter((item) => selectedTeacherIds.includes(item.id))
+                              .map((item) => item.fullName)
+                              .join(', ');
+                            const next = e.target.checked
+                              ? [...selectedTeacherIds, t.id]
+                              : selectedTeacherIds.filter((id) => id !== t.id);
+                            setSelectedTeacherIds(next);
+                            if (!teacherName.trim() || teacherName.trim() === prevAutoNames) {
+                              const names = (teachersQuery.data?.items ?? [])
+                                .filter((item) => next.includes(item.id))
+                                .map((item) => item.fullName)
+                                .join(', ');
+                              setTeacherName(names);
+                            }
+                          }}
+                        />
+                        <span>
+                          <strong>{t.fullName}</strong>{' '}
+                          <span className="admin-sub">({t.username})</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {!(teachersQuery.data?.items ?? []).length && (
+                    <span className="admin-sub">Chưa có tài khoản giáo viên nào.</span>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
             <label>
               Tên giáo viên hiển thị
               <input
@@ -1328,7 +1426,13 @@ export function OnlineClassesPanel() {
               {!listQuery.isPending && !listQuery.error && !filteredItems.length && (
                 <tr>
                   <td colSpan={4} className="admin-table-empty">
-                    Chưa có lớp học nào. Bấm <strong>Tạo lớp học mới</strong> để bắt đầu.
+                    {allItems.length > 0 ? (
+                      'Không tìm thấy lớp học phù hợp bộ lọc.'
+                    ) : (
+                      <>
+                        Chưa có lớp học nào. Bấm <strong>Tạo lớp học mới</strong> để bắt đầu.
+                      </>
+                    )}
                   </td>
                 </tr>
               )}
@@ -1458,25 +1562,14 @@ export function OnlineClassesPanel() {
                   />
                 </label>
                 {!editingSessionId && googleQuery.data?.connected && (
-                  <label
-                    className="admin-form-full"
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: '8px',
-                      cursor: 'pointer',
-                    }}
-                  >
+                  <label className="admin-form-full admin-check">
                     <input
                       type="checkbox"
                       checked={autoCreateGoogleMeet}
                       onChange={(e) => setAutoCreateGoogleMeet(e.target.checked)}
                     />
-                    <span>
-                      Tự động tạo phòng Google Meet mới và gửi lời mời đến toàn bộ email học sinh
-                      trong lớp (khi để trống ô liên kết phòng học)
-                    </span>
+                    Tự động tạo phòng Google Meet mới và gửi lời mời đến toàn bộ email học sinh
+                    trong lớp (khi để trống ô liên kết phòng học)
                   </label>
                 )}
                 <div className="admin-form-full admin-actions-inline">
@@ -1517,19 +1610,25 @@ export function OnlineClassesPanel() {
                           <strong>{s.title}</strong>
                           {s.description && <div className="admin-sub">{s.description}</div>}
                           {youtubeEditId === s.id && (
-                            <div className="admin-actions-inline" style={{ marginTop: '8px' }}>
+                            <form
+                              className="admin-actions-inline"
+                              style={{ marginTop: '8px' }}
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSaveSessionYoutube(selectedClass.id, s);
+                              }}
+                            >
                               <input
                                 className="admin-input"
                                 type="url"
                                 value={youtubeDraft}
                                 onChange={(e) => setYoutubeDraft(e.target.value)}
-                                placeholder="https://www.youtube.com/watch?v=... hoặc link Google Drive"
+                                placeholder="https://www.youtube.com/watch?v=... hoặc liên kết Google Drive"
                               />
                               <button
-                                type="button"
+                                type="submit"
                                 className="button button-primary button-small"
                                 disabled={busy}
-                                onClick={() => void handleSaveSessionYoutube(selectedClass.id, s)}
                               >
                                 Lưu
                               </button>
@@ -1540,7 +1639,7 @@ export function OnlineClassesPanel() {
                               >
                                 Hủy
                               </button>
-                            </div>
+                            </form>
                           )}
                           {driveSyncId === s.id && (
                             <div
@@ -1549,7 +1648,7 @@ export function OnlineClassesPanel() {
                                 marginTop: '8px',
                                 padding: '8px 10px',
                                 borderRadius: '8px',
-                                background: 'var(--bg-subtle, var(--surface-alt))',
+                                background: 'var(--surface-muted)',
                                 border: '1px solid var(--border)',
                               }}
                             >
@@ -1567,7 +1666,7 @@ export function OnlineClassesPanel() {
                                 style={{ maxWidth: '280px' }}
                                 value={driveLinkDraft}
                                 onChange={(e) => setDriveLinkDraft(e.target.value)}
-                                placeholder="Hoặc dán link / ID Google Drive..."
+                                placeholder="Hoặc dán liên kết hoặc mã tệp Google Drive..."
                               />
                               <button
                                 type="button"
@@ -1577,7 +1676,7 @@ export function OnlineClassesPanel() {
                                   void handleGoogleDriveSync(selectedClass.id, s, driveLinkDraft)
                                 }
                               >
-                                Đồng bộ theo link
+                                Đồng bộ theo liên kết
                               </button>
                               <button
                                 type="button"
@@ -1595,11 +1694,7 @@ export function OnlineClassesPanel() {
                         <td>
                           <div>{new Date(s.startsAt).toLocaleString('vi-VN')}</div>
                           <div className="admin-sub">
-                            đến{' '}
-                            {new Date(s.endsAt).toLocaleTimeString('vi-VN', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
+                            đến {formatSessionEndTime(s.startsAt, s.endsAt)}
                           </div>
                         </td>
                         <td>
@@ -1700,7 +1795,7 @@ export function OnlineClassesPanel() {
                               }}
                             >
                               <Youtube size={14} aria-hidden="true" />{' '}
-                              {s.youtubeUrl ? 'Sửa link video' : 'Dán link video'}
+                              {s.youtubeUrl ? 'Sửa liên kết video' : 'Dán liên kết video'}
                             </button>
                             <button
                               type="button"
@@ -1841,9 +1936,9 @@ export function OnlineClassesPanel() {
                         </td>
                         <td>
                           <span
-                            className={`admin-tag ${m.examAccess ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                            className={`admin-tag ${m.examAccess ? 'admin-tag-success' : 'admin-tag-info'}`}
                           >
-                            {m.examAccess ? 'Được làm đề' : 'Chưa cấp quyền'}
+                            {m.examAccess ? 'Toàn hệ thống' : 'Theo lớp này'}
                           </span>
                         </td>
                         <td>

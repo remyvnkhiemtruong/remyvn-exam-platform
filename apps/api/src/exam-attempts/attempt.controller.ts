@@ -37,10 +37,18 @@ export class AttemptController {
         mode: z.enum(['PRACTICE', 'SIMULATION']),
         idempotencyKey: key,
         accessCode: z.string().trim().max(60).optional(),
+        contestId: z.string().uuid().optional(),
       })
       .strict()
       .parse(body);
-    return this.attempts.start(id, req.user.id, input.mode, input.idempotencyKey, input.accessCode);
+    return this.attempts.start(
+      id,
+      req.user.id,
+      input.mode,
+      input.idempotencyKey,
+      input.accessCode,
+      input.contestId,
+    );
   }
   @Get('attempts/:id') get(@Param('id') id: string, @Req() req: AuthRequest) {
     return this.attempts.get(id, req.user.id);

@@ -1,4 +1,7 @@
-import { SectionedEntry } from '@/features/sectioned/Entry';
-export default function Page() {
-  return <SectionedEntry code="HSA" />;
+import { redirectToRoleHome } from '@/lib/server-api';
+
+export const dynamic = 'force-dynamic';
+
+export default async function Page() {
+  await redirectToRoleHome();
 }

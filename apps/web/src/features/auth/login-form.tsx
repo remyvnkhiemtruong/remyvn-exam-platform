@@ -1,26 +1,67 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { LockKeyhole, Eye, EyeOff } from 'lucide-react';
 import { api, setCsrfToken } from '@/lib/api';
+import { useUser } from '@/components/providers';
 import { Button } from '@/components/ui/button';
+import { site } from '@/lib/site';
 import type { User } from '@/lib/types';
+
 const schema = z.object({
   username: z.string().trim().min(1, 'Nhập tên đăng nhập.'),
   password: z.string().min(1, 'Nhập mật khẩu.'),
 });
+
+function sanitizeNext(rawNext: string | null, isStaff: boolean): string {
+  const fallback = isStaff ? '/admin' : '/contests';
+  if (!rawNext) return fallback;
+  if (!rawNext.startsWith('/') || rawNext.startsWith('//') || rawNext.includes('\\')) {
+    return fallback;
+  }
+  const pathOnly = rawNext.split('?')[0]?.split('#')[0] ?? '';
+  if (!pathOnly || pathOnly === '/' || pathOnly === '/login' || pathOnly === '/login/') {
+    return fallback;
+  }
+  const examRouteRe =
+    /^\/(?:exams\/[^/]+|vsat\/exams\/[^/]+|(?:vsat|thpt|vact|hsca|hsa|qda)\/(?:instructions|exam-room|results)\/[^/]+)$/;
+  if (isStaff) {
+    if (pathOnly === '/admin' || examRouteRe.test(pathOnly)) return rawNext;
+    return fallback;
+  }
+  if (
+    pathOnly === '/contests' ||
+    pathOnly === '/online-class' ||
+    pathOnly === '/student' ||
+    examRouteRe.test(pathOnly)
+  ) {
+    return rawNext;
+  }
+  return fallback;
+}
+
 export function LoginForm() {
-  const client = useQueryClient(),
-    [error, setError] = useState('');
+  const client = useQueryClient();
+  const user = useUser();
+  const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  useEffect(() => {
+    if (!user.data) return;
+    const isStaff = user.data.roles.includes('ADMIN') || user.data.roles.includes('TEACHER');
+    const next = new URLSearchParams(window.location.search).get('next');
+    window.location.replace(sanitizeNext(next, isStaff));
+  }, [user.data]);
+
   const {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
   } = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema) });
+
   async function submit(input: z.infer<typeof schema>) {
     setError('');
     try {
@@ -32,24 +73,19 @@ export function LoginForm() {
       client.setQueryData(['me'], result.user);
       const isStaff =
         result.user.roles.includes('ADMIN') || result.user.roles.includes('TEACHER');
-      const next = new URLSearchParams(location.search).get('next');
-      if (isStaff) {
-        location.assign('/admin');
-      } else {
-        location.assign(
-          next?.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/contests',
-        );
-      }
+      const next = new URLSearchParams(window.location.search).get('next');
+      window.location.replace(sanitizeNext(next, isStaff));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Đăng nhập chưa thành công.');
     }
   }
+
   return (
     <form className="login-panel" onSubmit={handleSubmit(submit)}>
       <span className="login-icon">
         <LockKeyhole size={27} aria-hidden="true" />
       </span>
-      <h1>Hệ thống Thi trực tuyến</h1>
+      <h1>{site.name}</h1>
       <p className="login-description">Đăng nhập để tham gia kỳ thi và lớp học trực tuyến.</p>
       <label>
         Tên đăng nhập
@@ -86,7 +122,11 @@ export function LoginForm() {
             aria-pressed={showPassword}
             onClick={() => setShowPassword(!showPassword)}
           >
-            {showPassword ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}
+            {showPassword ? (
+              <EyeOff size={19} aria-hidden="true" />
+            ) : (
+              <Eye size={19} aria-hidden="true" />
+            )}
           </button>
         </span>
         {errors.password && (

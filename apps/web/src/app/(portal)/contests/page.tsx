@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Calendar, Clock3, KeyRound, Lock, Search, Trophy, X } from 'lucide-react';
 import { useUser } from '@/components/providers';
@@ -49,14 +50,36 @@ function formatDuration(sec: number): string {
 
 export default function ContestsPage() {
   const user = useUser();
+  const router = useRouter();
   const [search, setSearch] = useState('');
   const [hidePrivate, setHidePrivate] = useState(false);
   const [scoreboardContest, setScoreboardContest] = useState<PublicContest | null>(null);
 
+  const isStaff = Boolean(
+    user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
+  );
+  useEffect(() => {
+    if (isStaff) router.replace('/admin');
+  }, [isStaff, router]);
+
+  useEffect(() => {
+    if (!scoreboardContest) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setScoreboardContest(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [scoreboardContest]);
+
   const contests = useQuery({
     queryKey: ['public-contests'],
     queryFn: () => api<{ items: PublicContest[] }>('/contests'),
-    enabled: !!user.data,
+    enabled: !!user.data && !isStaff && !user.data.mustChangePassword,
     refetchInterval: 30000,
   });
 
@@ -78,6 +101,9 @@ export default function ContestsPage() {
   const running = allItems.filter((c) => c.status === 'RUNNING');
   const upcoming = allItems.filter((c) => c.status === 'UPCOMING');
   const ended = allItems.filter((c) => c.status === 'ENDED');
+  const hasFilter = Boolean(search.trim() || hidePrivate);
+
+  if (isStaff) return null;
 
   return (
     <div className="container section">
@@ -116,6 +142,7 @@ export default function ContestsPage() {
               />
               <input
                 className="portal-search-input"
+                aria-label="Tìm tên hoặc mã kỳ thi"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Tìm tên hoặc mã kỳ thi..."
@@ -130,6 +157,11 @@ export default function ContestsPage() {
           <div className="skeleton-row" />
           <div className="skeleton-row" />
         </div>
+      ) : user.isError ? (
+        <Failure
+          message="Không thể kiểm tra tài khoản. Vui lòng kiểm tra kết nối mạng và thử lại."
+          onRetry={() => void user.refetch()}
+        />
       ) : !user.data ? (
         <Empty
           icon={<Lock size={32} aria-hidden="true" />}
@@ -151,8 +183,34 @@ export default function ContestsPage() {
       ) : !contests.data?.items.length ? (
         <Empty
           icon={<Calendar size={32} aria-hidden="true" />}
-          title="Chưa có kỳ thi nào"
-          description="Kỳ thi sẽ hiển thị tại đây khi có lịch mới."
+          title={
+            (user.data.accessScope ? user.data.accessScope === 'NONE' : user.data.examAccess === false)
+              ? 'Tài khoản chưa được cấp quyền tham gia kỳ thi'
+              : 'Chưa có kỳ thi nào'
+          }
+          description={
+            (user.data.accessScope ? user.data.accessScope === 'NONE' : user.data.examAccess === false)
+              ? 'Liên hệ giáo viên hoặc quản trị viên để được cấp quyền làm đề.'
+              : 'Kỳ thi sẽ hiển thị tại đây khi có lịch mới.'
+          }
+        />
+      ) : hasFilter && !allItems.length ? (
+        <Empty
+          icon={<Search size={32} aria-hidden="true" />}
+          title="Không tìm thấy kỳ thi phù hợp"
+          description="Thử từ khóa khác hoặc xóa bộ lọc đang chọn."
+          action={
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => {
+                setSearch('');
+                setHidePrivate(false);
+              }}
+            >
+              Xóa bộ lọc
+            </button>
+          }
         />
       ) : (
         <div style={{ display: 'grid', gap: '32px' }}>
@@ -178,6 +236,7 @@ export default function ContestsPage() {
                         <td>
                           <strong>{c.title}</strong>
                           <div className="portal-table-sub">Mã: {c.code}</div>
+                          {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td>
                           <div>
@@ -243,6 +302,7 @@ export default function ContestsPage() {
                         <td>
                           <strong>{c.title}</strong>
                           <div className="portal-table-sub">Mã: {c.code}</div>
+                          {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td>
                           <div>
@@ -260,6 +320,9 @@ export default function ContestsPage() {
                               <span className="status-badge">
                                 <KeyRound size={12} aria-hidden="true" /> Cần mã
                               </span>
+                            )}
+                            {!c.isPrivate && !c.requiresAccessCode && (
+                              <span className="portal-table-sub">Mở</span>
                             )}
                           </div>
                         </td>
@@ -298,6 +361,7 @@ export default function ContestsPage() {
                         <td>
                           <strong>{c.title}</strong>
                           <div className="portal-table-sub">Mã: {c.code}</div>
+                          {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td>
                           <div>{new Date(c.startsAt).toLocaleString('vi-VN')}</div>
@@ -330,6 +394,9 @@ export default function ContestsPage() {
                                 <Trophy size={14} aria-hidden="true" /> Bảng xếp hạng
                               </button>
                             )}
+                            {!c.scoreboardAvailable && !(c.virtualAvailable && c.examId) && (
+                              <span className="portal-table-sub">—</span>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -356,6 +423,7 @@ export default function ContestsPage() {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
+                gap: '12px',
                 marginBottom: '16px',
               }}
             >

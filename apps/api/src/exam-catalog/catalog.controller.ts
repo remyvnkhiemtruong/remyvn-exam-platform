@@ -3,6 +3,7 @@ import { ApiTags, ApiQuery } from '@nestjs/swagger';
 import { z } from 'zod';
 import { AuthService, type AuthRequest } from '../auth/auth.service.ts';
 import { CatalogService } from './catalog.service.ts';
+
 @ApiTags('Catalog')
 @Controller()
 export class CatalogController {
@@ -10,18 +11,41 @@ export class CatalogController {
     @Inject(CatalogService) private catalog: CatalogService,
     @Inject(AuthService) private auth: AuthService,
   ) {}
-  @Get('exam-types') types() {
+
+  private async resolveOptionalActor(req: AuthRequest): Promise<{
+    actorId?: string;
+    isStaff: boolean;
+  }> {
+    try {
+      await this.auth.authenticate(req);
+      const isStaff = Boolean(
+        req.user?.roles.includes('ADMIN') || req.user?.roles.includes('TEACHER'),
+      );
+      return { actorId: req.user?.id, isStaff };
+    } catch {
+      return { actorId: undefined, isStaff: false };
+    }
+  }
+
+  @Get('exam-types')
+  types() {
     return this.catalog.types();
   }
-  @Get('exam-types/:code') type(@Param('code') code: string) {
+
+  @Get('exam-types/:code')
+  type(@Param('code') code: string) {
     return this.catalog.type(code);
   }
-  @Get('exam-types/:code/subjects') subjects(@Param('code') code: string) {
+
+  @Get('exam-types/:code/subjects')
+  subjects(@Param('code') code: string) {
     return this.catalog.subjects(code);
   }
+
   @Get('exams')
   @ApiQuery({ name: 'page', required: false, type: Number })
-  list(@Query() query: unknown) {
+  async list(@Query() query: unknown, @Req() req: AuthRequest) {
+    const { actorId, isStaff } = await this.resolveOptionalActor(req);
     return this.catalog.list(
       z
         .object({
@@ -37,17 +61,14 @@ export class CatalogController {
         })
         .strict()
         .parse(query),
+      isStaff,
+      actorId,
     );
   }
+
   @Get('exams/:id')
   async detail(@Param('id') id: string, @Req() req: AuthRequest) {
-    let isStaff = false;
-    try {
-      await this.auth.authenticate(req);
-      isStaff = Boolean(req.user?.roles.includes('ADMIN') || req.user?.roles.includes('TEACHER'));
-    } catch {
-      isStaff = false;
-    }
-    return this.catalog.detail(id, isStaff);
+    const { actorId, isStaff } = await this.resolveOptionalActor(req);
+    return this.catalog.detail(id, isStaff, actorId);
   }
 }

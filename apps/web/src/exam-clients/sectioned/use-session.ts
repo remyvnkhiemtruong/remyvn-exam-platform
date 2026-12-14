@@ -284,7 +284,7 @@ export function useSectionSession(attemptId: string, code: 'HSA' | 'QDA') {
       setSync('Mất kết nối · giữ trang mở');
     };
     const preventClose = (e: BeforeUnloadEvent) => {
-      if (Object.keys(dirty.current).length) {
+      if (live.current?.status === 'IN_PROGRESS' && !stopped.current) {
         e.preventDefault();
         e.returnValue = '';
       }

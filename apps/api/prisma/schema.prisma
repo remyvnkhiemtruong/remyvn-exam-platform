@@ -91,7 +91,7 @@ model ExamVersion {
   structureVersion String
   uiVersion String
   minutes Int
-  maxPoints Int
+  maxPoints Float
   source String
   description String
   paper Json
@@ -118,11 +118,17 @@ model ExamAttempt {
   answers Json @default("{}")
   grade Json?
   phase Json?
+  contestId String?
+  isPreview Boolean @default(false)
+  hardDeadline DateTime?
   revisions AnswerRevision[]
   submission Submission?
   @@unique([userId,startKey])
   @@index([status,deadline])
   @@index([userId,startedAt])
+  @@index([versionId,mode,status,startedAt])
+  @@index([startedAt])
+  @@index([contestId])
 }
 model AnswerRevision {
   id String @id @default(uuid())
@@ -151,6 +157,7 @@ model AuditLog {
   createdAt DateTime @default(now())
   @@index([userId,createdAt])
   @@index([resourceId])
+  @@index([createdAt])
 }
 model QuestionBankItem {
   id String @id @default(uuid())
@@ -159,7 +166,7 @@ model QuestionBankItem {
   subjectSlug String
   subject Subject @relation(fields:[subjectSlug],references:[slug])
   kind String
-  difficulty String @default("MEDIUM")
+  difficulty String @default("STANDARD")
   topic String @default("")
   tags String[] @default([])
   prompt Json
@@ -247,10 +254,16 @@ model OnlineClassSession {
   meetUrl String
   youtubeUrl String?
   googleEventId String?
-  googleDriveFileId String?
+  googleDriveFileId String? @unique
+  autoMeetEnabled Boolean @default(false)
+  googleSyncAttempts Int @default(0)
+  googleSyncNextAt DateTime?
+  googleSyncError String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([classId,startsAt])
+  @@index([startsAt,endsAt])
+  @@index([endsAt])
 }
 
 model GoogleIntegration {
@@ -271,6 +284,7 @@ model Contest {
   examId String?
   onlineClassId String?
   onlineClass OnlineClass? @relation(fields:[onlineClassId],references:[id],onDelete:SetNull)
+  createdById String?
   startsAt DateTime
   endsAt DateTime
   timeLimitMinutes Int?
@@ -284,5 +298,6 @@ model Contest {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt,endsAt])
+  @@index([examId,published,startsAt,endsAt])
   @@index([onlineClassId])
 }

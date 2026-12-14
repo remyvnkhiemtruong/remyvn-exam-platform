@@ -38,6 +38,8 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-exam}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-exam}?schema=public&connection_limit=10
       REDIS_URL: redis://redis:6379
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      EXAM_UPLOAD_DIR: /var/lib/exam-uploads
+    volumes: ['uploads:/var/lib/exam-uploads']
     ports: ['127.0.0.1:4000:4000']
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -97,3 +99,4 @@ services:
 volumes:
   database:
   redis:
+  uploads:

@@ -140,7 +140,11 @@ export default function Student() {
           {user.data.roles.includes('STUDENT') &&
             !user.data.roles.includes('ADMIN') &&
             !user.data.roles.includes('TEACHER') &&
-            user.data.examAccess === false && (
+            (user.data.accessScope
+              ? user.data.accessScope === 'NONE'
+              : user.data.examAccess === false &&
+                !onlineClasses.data?.items.length &&
+                !attempts.data?.items.length) && (
               <div role="status" className="notice-warning">
                 <ShieldAlert size={20} />
                 <div>

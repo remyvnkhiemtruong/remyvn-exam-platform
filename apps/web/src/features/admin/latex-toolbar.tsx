@@ -12,9 +12,11 @@ const LATEX_SNIPPETS: Array<{ label: string; snippet: string; title: string }> =
   { label: 'lim', snippet: '$\\lim_{x \\to 0}$', title: 'Giới hạn' },
   { label: 'a⃗', snippet: '$\\vec{a}$', title: 'Vectơ' },
   { label: '→', snippet: '$\\xrightarrow{t^\\circ}$', title: 'Phản ứng hóa học' },
-  { label: '≤ ≥', snippet: '$\\le$', title: 'Bất đẳng thức' },
-  { label: 'π / α', snippet: '$\\pi$', title: 'Ký hiệu Hy Lạp' },
-  { label: 'Khối $$', snippet: '\n$$\n\n$$\n', title: 'Công thức căn giữa (display)' },
+  { label: '≤', snippet: '$\\le$', title: 'Nhỏ hơn hoặc bằng' },
+  { label: '≥', snippet: '$\\ge$', title: 'Lớn hơn hoặc bằng' },
+  { label: 'π', snippet: '$\\pi$', title: 'Số pi' },
+  { label: 'α', snippet: '$\\alpha$', title: 'Ký hiệu alpha' },
+  { label: 'Khối $$', snippet: '\n$$\n\n$$\n', title: 'Công thức khối căn giữa' },
 ];
 
 export function LatexToolbar({

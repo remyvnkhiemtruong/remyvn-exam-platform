@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Inject,
   Param,
@@ -12,7 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AdminGuard } from '../admin/admin.guard.ts';
 import type { AuthRequest } from '../auth/auth.service.ts';
@@ -33,14 +34,18 @@ export class GoogleController {
   @ApiCookieAuth('exam_session')
   @UseGuards(AdminGuard)
   @Get('admin/google/auth-url')
-  authUrl(@Req() req: AuthRequest) {
-    return this.google.buildAuthUrl(req.user.id);
+  authUrl(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền kết nối tài khoản Google hệ thống.');
+    }
+    return this.google.buildAuthUrl(req.user.id, res);
   }
 
   @Get('admin/google/callback')
   async callback(
     @Query('code') code: string | undefined,
     @Query('state') state: string | undefined,
+    @Req() req: Request,
     @Res() res: Response,
   ) {
     const webOrigin = (process.env.WEB_ORIGIN || 'https://thi.tmkhiem.id.vn').split(',')[0]!.trim();
@@ -48,7 +53,7 @@ export class GoogleController {
       return res.redirect(`${webOrigin}/admin?google=cancelled`);
     }
     try {
-      const { redirectTo } = await this.google.handleCallback(code, state);
+      const { redirectTo } = await this.google.handleCallback(code, state, req, res);
       return res.redirect(redirectTo);
     } catch {
       return res.redirect(`${webOrigin}/admin?google=error`);
@@ -59,6 +64,9 @@ export class GoogleController {
   @UseGuards(AdminGuard)
   @Delete('admin/google/disconnect')
   disconnect(@Req() req: AuthRequest) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền ngắt kết nối tài khoản Google hệ thống.');
+    }
     return this.google.disconnect(req.user.id);
   }
 
@@ -90,6 +98,7 @@ export class GoogleController {
       .parse(body ?? {});
     return this.google.syncDriveRecordingForSession(
       req.user.id,
+      req.user.roles,
       classId,
       sessionId,
       input.driveLinkOrId,

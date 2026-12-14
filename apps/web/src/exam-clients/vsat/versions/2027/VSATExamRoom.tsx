@@ -13,6 +13,7 @@ import { formatExamCode } from '../../../../../../../packages/exam-config/src/in
 import { progress } from '../../../../../../../packages/exam-core/src/index.ts';
 import './styles/tokens.css';
 import './styles/vsat.css';
+
 export function VSATExamRoom({
   attemptId,
   examCode = 'VSAT',
@@ -25,7 +26,15 @@ export function VSATExamRoom({
     answers = useExamStore((s) => s.answers),
     router = useRouter();
   const [confirm, setConfirm] = useState(false),
-    [leaving, setLeaving] = useState(false);
+    [leaving, setLeaving] = useState(false),
+    [leaveError, setLeaveError] = useState('');
+
+  const slug = examCode.toLowerCase();
+  const isStaff = Boolean(
+    attempt?.candidate.roles?.includes('ADMIN') || attempt?.candidate.roles?.includes('TEACHER'),
+  );
+  const backHref = isStaff ? '/admin' : '/student';
+
   useEffect(() => {
     if (!session.ready || !attempt) return;
     const observer = new IntersectionObserver(
@@ -41,11 +50,9 @@ export function VSATExamRoom({
       { rootMargin: '-85px 0px -55% 0px', threshold: 0 },
     );
     document.querySelectorAll('[data-question]').forEach((el) => observer.observe(el));
+    const currentQ = useExamStore.getState().current || attempt.currentQuestion;
     const timer = setTimeout(
-      () =>
-        document
-          .getElementById(`question-${attempt.currentQuestion}`)
-          ?.scrollIntoView({ block: 'start' }),
+      () => document.getElementById(`question-${currentQ}`)?.scrollIntoView({ block: 'start' }),
       80,
     );
     return () => {
@@ -53,54 +60,107 @@ export function VSATExamRoom({
       clearTimeout(timer);
     };
   }, [session.ready, attempt]);
+
+  // Guard browser Back button so students don't accidentally exit mid-exam
+  useEffect(() => {
+    if (!session.ready || !attempt) return;
+    window.history.pushState({ examRoomGuard: true }, '');
+    const onPopState = () => {
+      const st = useExamStore.getState();
+      if (st.attempt?.status === 'IN_PROGRESS' && !st.locked) {
+        window.history.pushState({ examRoomGuard: true }, '');
+        setLeaveError('');
+        setLeaving(true);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [session.ready, attempt]);
+
   if (!session.ready || !attempt)
     return (
       <div className="room-loading">
         <h1>Phòng thi {formatExamCode(examCode)}</h1>
-        <p role={session.error ? 'alert' : 'status'}>{session.error || 'Đang tải bài...'}</p>
-        <Link href="/login">Đăng nhập</Link>
-        <Link href={`/${examCode.toLowerCase()}`}>Về {formatExamCode(examCode)}</Link>
+        <p role={session.error ? 'alert' : 'status'}>{session.error || 'Đang tải bài thi...'}</p>
+        {session.error && (
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '14px' }}>
+            <button
+              type="button"
+              className="button button-primary button-small"
+              onClick={() => window.location.reload()}
+            >
+              Thử lại
+            </button>
+            <Link
+              className="button button-secondary button-small"
+              href={`/login?next=${encodeURIComponent(`/${slug}/exam-room/${attemptId}`)}`}
+            >
+              Đăng nhập
+            </Link>
+            <Link className="button button-secondary button-small" href="/contests">
+              Quay lại kỳ thi
+            </Link>
+          </div>
+        )}
       </div>
     );
+
   const stats = progress(attempt.paper, answers);
+
   return (
     <div className="vsat-room">
       <VSATHeader
         attempt={attempt}
         seconds={session.seconds}
-        onBack={() => setLeaving(true)}
+        onBack={() => {
+          setLeaveError('');
+          setLeaving(true);
+        }}
         onSubmit={() => setConfirm(true)}
         disabled={session.submitting || session.seconds === 0}
       />
       {session.error && (
-        <div className="room-error" role="alert">
-          {session.error}
+        <div
+          className="room-error"
+          role="alert"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}
+        >
+          <span>{session.error}</span>
+          {session.seconds === 0 && !session.submitting && (
+            <button
+              type="button"
+              className="button button-danger button-small"
+              onClick={() => void session.submit(true)}
+            >
+              Thử nộp bài lại
+            </button>
+          )}
         </div>
       )}
       <main className="vsat-content" aria-label="Nội dung đề thi">
         {attempt.paper.sections.map((section) => {
           const groupIds = new Set<string>();
+          const sectionQuestions = attempt.paper.questions.filter((q) => q.section === section.id);
+          const isEssaySection = sectionQuestions.some((q) => q.kind === 'ESSAY');
           return (
             <section key={section.id}>
-              <div className={`section-banner ${section.id === 4 ? 'essay-banner' : ''}`}>
+              <div className={`section-banner ${isEssaySection ? 'essay-banner' : ''}`}>
                 <h2>{section.title}</h2>
                 <p>{section.instruction}</p>
               </div>
-              {attempt.paper.questions
-                .filter((q) => q.section === section.id)
-                .map((q) => {
-                  const passage =
-                    q.groupId && !groupIds.has(q.groupId)
-                      ? attempt.paper.passages.find((p) => p.id === q.groupId)
-                      : undefined;
-                  if (q.groupId) groupIds.add(q.groupId);
-                  return (
-                    <div key={q.id}>
-                      {passage && <VSATReadingPassage passage={passage} />}
-                      <VSATQuestionCard question={q} submitting={session.submitting} />
-                    </div>
-                  );
-                })}
+              {sectionQuestions.map((q) => {
+                const passage =
+                  q.groupId && !groupIds.has(q.groupId)
+                    ? attempt.paper.passages.find((p) => p.id === q.groupId)
+                    : undefined;
+                if (q.groupId) groupIds.add(q.groupId);
+                return (
+                  <div key={q.id}>
+                    {passage && <VSATReadingPassage passage={passage} />}
+                    <VSATQuestionCard question={q} submitting={session.submitting} />
+                  </div>
+                );
+              })}
             </section>
           );
         })}
@@ -140,6 +200,7 @@ export function VSATExamRoom({
         )}
         <div className="dialog-actions">
           <button
+            type="button"
             className="button button-secondary"
             disabled={session.submitting}
             onClick={() => setConfirm(false)}
@@ -147,9 +208,10 @@ export function VSATExamRoom({
             Tiếp tục làm bài
           </button>
           <button
+            type="button"
             className="button button-danger"
             disabled={session.submitting}
-            onClick={() => void session.submit()}
+            onClick={() => void session.submit(session.seconds === 0)}
           >
             {session.submitting ? 'Đang xác nhận...' : 'Xác nhận nộp bài'}
           </button>
@@ -157,22 +219,47 @@ export function VSATExamRoom({
       </Dialog>
       <Dialog
         open={leaving}
-        onOpenChange={setLeaving}
+        onOpenChange={(open) => {
+          setLeaving(open);
+          if (!open) setLeaveError('');
+        }}
         title="Rời phòng thi?"
-        description="Đồng hồ vẫn tiếp tục chạy. Bạn có thể mở lại lượt thi từ trang tài khoản; đáp án chưa đồng bộ có thể không được nhận sau thời hạn."
+        description="Đồng hồ vẫn tiếp tục chạy. Bạn có thể mở lại lượt thi sau; đáp án chưa đồng bộ có thể không được ghi nhận sau thời hạn."
         room
       >
+        {leaveError && (
+          <p role="alert" className="field-error" style={{ marginBottom: '12px' }}>
+            {leaveError}
+          </p>
+        )}
         <div className="dialog-actions">
-          <button className="button button-secondary" onClick={() => setLeaving(false)}>
+          <button type="button" className="button button-secondary" onClick={() => setLeaving(false)}>
             Tiếp tục làm bài
           </button>
+          {leaveError && (
+            <button
+              type="button"
+              className="button button-danger"
+              onClick={() => router.push(backHref)}
+            >
+              Rời phòng không đồng bộ
+            </button>
+          )}
           <button
+            type="button"
             className="button button-primary"
             onClick={() => {
+              setLeaveError('');
               void session
                 .flush()
-                .then(() => router.push('/student'))
-                .catch(() => setLeaving(false));
+                .then(() => router.push(backHref))
+                .catch((err) =>
+                  setLeaveError(
+                    err instanceof Error
+                      ? err.message
+                      : 'Chưa lưu được lên máy chủ. Kiểm tra kết nối mạng và thử lại.',
+                  ),
+                );
             }}
           >
             Lưu và quay lại

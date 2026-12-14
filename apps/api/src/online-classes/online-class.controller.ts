@@ -17,6 +17,8 @@ import type { AuthRequest } from '../auth/auth.service.ts';
 import { AdminGuard } from '../admin/admin.guard.ts';
 import { OnlineClassService } from './online-class.service.ts';
 
+const isoDateTime = z.iso.datetime({ offset: true });
+
 const httpsUrl = z
   .string()
   .trim()
@@ -34,11 +36,11 @@ const baseOnlineClassSchema = z
   .object({
     title: z.string().trim().min(3).max(200),
     subjectName: z.string().trim().min(2).max(100),
-    teacherName: z.string().trim().max(200).default(''),
+    teacherName: z.string().trim().max(200),
     teacherIds: z.array(z.string().uuid()).max(20).optional(),
     description: z.string().trim().max(2000).optional(),
-    startsAt: z.string().datetime(),
-    endsAt: z.string().datetime(),
+    startsAt: isoDateTime,
+    endsAt: isoDateTime,
     meetUrl: httpsUrl,
     youtubeUrl: httpsUrl.nullable().optional(),
     accessMode: z.enum(['OPEN_TO_ALLOWED', 'RESTRICTED']),
@@ -49,6 +51,7 @@ const baseOnlineClassSchema = z
   .strict();
 
 const createSchema = baseOnlineClassSchema.extend({
+  teacherName: z.string().trim().max(200).default(''),
   accessMode: z.enum(['OPEN_TO_ALLOWED', 'RESTRICTED']).default('OPEN_TO_ALLOWED'),
   allowedGrades: z.array(z.number().int().min(10).max(12)).max(3).default([]),
   allowedClasses: z.array(z.string().trim().min(1).max(20)).max(100).default([]),
@@ -61,10 +64,11 @@ const sessionSchema = z
   .object({
     title: z.string().trim().min(3).max(200),
     description: z.string().trim().max(2000).optional(),
-    startsAt: z.string().datetime(),
-    endsAt: z.string().datetime(),
+    startsAt: isoDateTime,
+    endsAt: isoDateTime,
     meetUrl: httpsUrl,
     youtubeUrl: httpsUrl.nullable().optional(),
+    autoMeetEnabled: z.boolean().optional(),
   })
   .strict();
 
@@ -82,7 +86,13 @@ const addMembersSchema = z
     className: z.string().trim().min(1).max(30).optional(),
     grade: z.number().int().min(10).max(12).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (v) =>
+      [Boolean(v.username), Boolean(v.className), v.grade !== undefined].filter(Boolean).length ===
+      1,
+    'Chỉ chọn đúng một phương thức thêm học sinh (tên đăng nhập, lớp hoặc khối).',
+  );
 
 @ApiTags('OnlineClasses')
 @ApiCookieAuth('exam_session')

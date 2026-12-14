@@ -3,20 +3,26 @@ import {
   Body,
   Controller,
   Get,
+  Inject,
   NotFoundException,
   Param,
   Post,
+  Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { Throttle } from '@nestjs/throttler';
 import { AdminGuard } from '../admin/admin.guard.ts';
+import { AuthGuard } from '../auth/auth.guard.ts';
+import type { AuthRequest } from '../auth/auth.service.ts';
+import { DbService } from '../common/db.service.ts';
 
 function detectImageType(buf: Buffer): 'png' | 'jpg' | 'gif' | 'webp' | null {
   if (
@@ -73,11 +79,13 @@ const SAFE_FILENAME = /^[0-9a-f-]{36}\.(png|jpg|jpeg|webp|gif)$/;
 @ApiTags('Uploads')
 @Controller()
 export class UploadController {
+  constructor(@Inject(DbService) private db: DbService) {}
+
   @ApiCookieAuth('exam_session')
   @UseGuards(AdminGuard)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   @Post('admin/uploads/image')
-  async uploadImage(@Body() body: unknown) {
+  async uploadImage(@Req() req: AuthRequest, @Body() body: unknown) {
     const input = z
       .object({
         dataUrl: z.string().min(20).max(8_000_000),
@@ -112,6 +120,17 @@ export class UploadController {
     const filename = `${randomUUID()}.${ext}`;
     await writeFile(join(UPLOAD_DIR, filename), buffer);
 
+    await this.db.auditLog
+      .create({
+        data: {
+          userId: req.user.id,
+          event: 'ADMIN_IMAGE_UPLOADED',
+          resourceId: filename,
+          metadata: { size: buffer.length, mime },
+        },
+      })
+      .catch(() => {});
+
     return {
       url: `/api/v1/uploads/${filename}`,
       filename,
@@ -120,20 +139,32 @@ export class UploadController {
     };
   }
 
+  @ApiCookieAuth('exam_session')
+  @UseGuards(AuthGuard)
   @Get('uploads/:filename')
   async serveImage(@Param('filename') filename: string, @Res() res: Response) {
     if (!SAFE_FILENAME.test(filename)) {
       throw new NotFoundException('Không tìm thấy tệp ảnh.');
     }
+    const filePath = join(UPLOAD_DIR, filename);
     const ext = filename.split('.').pop() ?? 'png';
     const mime = EXT_TO_MIME[ext] ?? 'application/octet-stream';
     try {
-      const data = await readFile(join(UPLOAD_DIR, filename));
+      const info = await stat(filePath);
+      if (!info.isFile()) {
+        throw new NotFoundException('Không tìm thấy tệp ảnh.');
+      }
       res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Length', String(info.size));
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      res.send(data);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      const stream = createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(404).end();
+        else res.end();
+      });
+      stream.pipe(res);
     } catch {
       throw new NotFoundException('Không tìm thấy tệp ảnh.');
     }

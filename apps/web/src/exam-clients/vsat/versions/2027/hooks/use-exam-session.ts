@@ -86,10 +86,23 @@ export function useExamSession(
           useExamStore.getState().acknowledge(changes);
           await persist();
         }
+        setError('');
         setSync(
           useExamStore.getState().dirty.size ? 'Còn thay đổi chưa đồng bộ' : 'Đã lưu trên máy chủ',
         );
       } catch (e) {
+        if (e instanceof ApiError && e.status === 409) {
+          try {
+            const latest = await api<Attempt>(`/attempts/${attemptId}`);
+            if (latest.status !== 'IN_PROGRESS') {
+              useExamStore.getState().lock();
+              router.replace(`/${slug}/results/${attemptId}`);
+              return;
+            }
+          } catch {
+            // Fall through to standard conflict lock
+          }
+        }
         if (e instanceof ApiError && (e.status === 409 || e.status === 401 || e.status === 403)) {
           stopped.current = true;
           useExamStore.getState().lock();
@@ -105,7 +118,7 @@ export function useExamSession(
     } finally {
       flight.current = null;
     }
-  }, [attemptId, persist]);
+  }, [attemptId, persist, router, slug]);
   useEffect(() => {
     let active = true;
     setReady(false);
@@ -167,7 +180,7 @@ export function useExamSession(
     return () => {
       active = false;
     };
-  }, [attemptId, router]);
+  }, [attemptId, examCode, router, slug]);
   useEffect(() => {
     if (!ready) return;
     let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -191,8 +204,10 @@ export function useExamSession(
     window.addEventListener('online', online);
     window.addEventListener('offline', offline);
     const unload = (e: BeforeUnloadEvent) => {
-      if (useExamStore.getState().dirty.size) {
+      const st = useExamStore.getState();
+      if (st.attempt?.status === 'IN_PROGRESS' && !st.locked && !submittingRef.current) {
         e.preventDefault();
+        e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', unload);
@@ -262,6 +277,18 @@ export function useExamSession(
         }
         router.replace(`/${slug}/results/${attemptId}`);
       } catch (e) {
+        if (e instanceof ApiError && e.status === 409) {
+          try {
+            const latest = await api<Attempt>(`/attempts/${attemptId}`);
+            if (latest.status !== 'IN_PROGRESS') {
+              useExamStore.getState().lock();
+              router.replace(`/${slug}/results/${attemptId}`);
+              return;
+            }
+          } catch {
+            // Fall through to display error
+          }
+        }
         setError(
           e instanceof Error ? e.message : 'Chưa nhận được xác nhận nộp bài. Vui lòng thử lại.',
         );
@@ -270,7 +297,7 @@ export function useExamSession(
         submittingRef.current = false;
       }
     },
-    [attemptId, flush, persist, router],
+    [attemptId, flush, persist, router, slug],
   );
   useEffect(() => {
     if (!ready) return;

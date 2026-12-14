@@ -1,14 +1,17 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { Request, Response } from 'express';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DbService } from '../common/db.service.ts';
 
 const GOOGLE_SCOPES = [
@@ -17,7 +20,15 @@ const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/drive',
   'https://www.googleapis.com/auth/meetings.space.created',
   'https://www.googleapis.com/auth/meetings.space.settings',
+  'https://www.googleapis.com/auth/meetings.space.readonly',
 ].join(' ');
+
+const OAUTH_STATE_COOKIE = 'google_oauth_nonce';
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_STATES = 200;
+const FETCH_TIMEOUT_MS = 15_000;
+const MAX_AUTO_MEET_ATTEMPTS = 6;
+const MAX_AUTO_DRIVE_ATTEMPTS = 8;
 
 function getGoogleConfig() {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
@@ -28,13 +39,9 @@ function getGoogleConfig() {
   const webOrigin = (process.env.WEB_ORIGIN || 'https://thi.tmkhiem.id.vn')
     .split(',')[0]!
     .trim();
-  const stateSecret =
-    process.env.GOOGLE_STATE_SECRET?.trim() ||
-    clientSecret ||
-    process.env.DATABASE_URL ||
-    'google-oauth-fallback-secret';
+  const stateSecret = process.env.GOOGLE_STATE_SECRET?.trim() || clientSecret;
   return {
-    configured: Boolean(clientId && clientSecret),
+    configured: Boolean(clientId && clientSecret && stateSecret),
     clientId,
     clientSecret,
     redirectUri,
@@ -43,15 +50,15 @@ function getGoogleConfig() {
   };
 }
 
-function signState(actorId: string, secret: string): string {
+function signState(actorId: string, nonce: string, secret: string): string {
   const payload = Buffer.from(
-    JSON.stringify({ actorId, exp: Date.now() + 10 * 60 * 1000 }),
+    JSON.stringify({ actorId, nonce, exp: Date.now() + OAUTH_STATE_TTL_MS }),
   ).toString('base64url');
   const sig = createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifyState(state: string, secret: string): { actorId: string } {
+function verifyState(state: string, secret: string): { actorId: string; nonce: string } {
   const parts = state.split('.');
   if (parts.length !== 2) throw new UnauthorizedException('Tham số xác thực Google không hợp lệ.');
   const [payload, sig] = parts as [string, string];
@@ -61,14 +68,27 @@ function verifyState(state: string, secret: string): { actorId: string } {
   if (a.length !== b.length || !timingSafeEqual(a, b)) {
     throw new UnauthorizedException('Chữ ký xác thực Google không hợp lệ.');
   }
-  const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-    actorId: string;
-    exp: number;
-  };
-  if (!parsed.actorId || parsed.exp < Date.now()) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  } catch {
+    throw new UnauthorizedException('Dữ liệu xác thực Google không hợp lệ.');
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    typeof (parsed as { actorId?: unknown }).actorId !== 'string' ||
+    typeof (parsed as { nonce?: unknown }).nonce !== 'string' ||
+    typeof (parsed as { exp?: unknown }).exp !== 'number' ||
+    !Number.isFinite((parsed as { exp: number }).exp)
+  ) {
+    throw new UnauthorizedException('Dữ liệu xác thực Google không hợp lệ.');
+  }
+  const { actorId, nonce, exp } = parsed as { actorId: string; nonce: string; exp: number };
+  if (!actorId || !nonce || exp < Date.now()) {
     throw new UnauthorizedException('Phiên kết nối Google đã hết hạn, vui lòng thử lại.');
   }
-  return { actorId: parsed.actorId };
+  return { actorId, nonce };
 }
 
 function extractDriveFileId(input?: string): string | null {
@@ -80,18 +100,56 @@ function extractDriveFileId(input?: string): string | null {
   return null;
 }
 
+function extractMeetCode(meetUrl: string): string | null {
+  const m = /meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i.exec(meetUrl);
+  return m ? m[1]!.toLowerCase() : null;
+}
+
+function backoffDelayMs(attemptNumber: number): number {
+  const minutes = Math.min(120, Math.round(2 * Math.pow(3, Math.max(0, attemptNumber - 1))));
+  return minutes * 60_000;
+}
+
+async function sleep(ms: number) {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+async function googleFetchJson<T>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<{ ok: boolean; status: number; data: T }> {
+  const res = await fetch(url, {
+    ...init,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let data: unknown = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: { message: text.slice(0, 200) } };
+    }
+  }
+  return { ok: res.ok, status: res.status, data: data as T };
+}
+
 @Injectable()
 export class GoogleService implements OnModuleInit, OnModuleDestroy {
   private autoTimer: ReturnType<typeof setInterval> | null = null;
   private autoRunning = false;
+  private refreshInFlight: Promise<string> | null = null;
+  private pendingStates = new Map<string, { actorId: string; exp: number }>();
+  private logger = new Logger(GoogleService.name);
 
   constructor(@Inject(DbService) private db: DbService) {}
 
   onModuleInit() {
     if (process.env.NODE_ENV === 'test') return;
     // Lightweight Zero-RAM automation ticker every 2 minutes:
-    // 1) Auto-create Google Meet 30 minutes before session start
-    // 2) Auto-scan Google Drive 2 hours after session end and embed replay video
+    // 1) Auto-create Google Meet 30 minutes before session start (for autoMeetEnabled sessions)
+    // 2) Auto-scan Google Meet REST v2 conference recordings 2 hours after session end
     this.autoTimer = setInterval(() => {
       void this.runAutoSyncCycle();
     }, 2 * 60_000);
@@ -114,50 +172,93 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
       if (!integration?.refreshToken) return;
 
+      // Verify token once up front so revoked refresh tokens short-circuit immediately
+      try {
+        await this.getValidAccessToken();
+      } catch (err) {
+        this.logger.warn(
+          `Google auto-sync skipped (invalid token): ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
+
       const now = Date.now();
+      const nowDate = new Date(now);
 
       // 1. Auto-create Google Meet + invite emails 30 minutes before session starts
       const thirtyMinAhead = new Date(now + 30 * 60_000);
       const upcomingSessions = await this.db.onlineClassSession.findMany({
         where: {
+          autoMeetEnabled: true,
           googleEventId: null,
           startsAt: { lte: thirtyMinAhead },
-          endsAt: { gt: new Date(now) },
+          endsAt: { gt: nowDate },
+          googleSyncAttempts: { lt: MAX_AUTO_MEET_ATTEMPTS },
+          OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
         },
         orderBy: { startsAt: 'asc' },
         take: 5,
-        select: { id: true, classId: true },
+        select: { id: true, classId: true, googleSyncAttempts: true },
       });
       for (const s of upcomingSessions) {
         try {
           await this.createOrSyncMeetForSession(null, s.classId, s.id);
-        } catch {
-          // Keep ticker resilient; will retry next cycle if transient
+        } catch (err) {
+          const nextAttempts = s.googleSyncAttempts + 1;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logger.warn(`Auto Meet sync failed for session ${s.id}: ${msg}`);
+          await this.db.onlineClassSession
+            .update({
+              where: { id: s.id },
+              data: {
+                googleSyncAttempts: nextAttempts,
+                googleSyncNextAt: new Date(Date.now() + backoffDelayMs(nextAttempts)),
+                googleSyncError: msg.slice(0, 400),
+              },
+            })
+            .catch(() => {});
         }
       }
 
-      // 2. Auto-scan Google Drive 2 hours after session ends (up to 48 hours window)
+      // 2. Auto-scan Google Meet recordings 2 hours after session ends (up to 48 hours window)
       const twoHoursAgo = new Date(now - 2 * 3600_000);
       const fortyEightHoursAgo = new Date(now - 48 * 3600_000);
       const endedSessions = await this.db.onlineClassSession.findMany({
         where: {
+          googleEventId: { not: null },
           googleDriveFileId: null,
           youtubeUrl: null,
           endsAt: { lte: twoHoursAgo, gte: fortyEightHoursAgo },
+          googleSyncAttempts: { lt: MAX_AUTO_DRIVE_ATTEMPTS },
+          OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
         },
-        orderBy: { endsAt: 'desc' },
+        orderBy: [{ googleSyncAttempts: 'asc' }, { endsAt: 'desc' }],
         take: 5,
-        select: { id: true, classId: true },
+        select: { id: true, classId: true, googleSyncAttempts: true },
       });
       for (const s of endedSessions) {
         try {
-          await this.syncDriveRecordingForSession(null, s.classId, s.id);
-        } catch {
-          // Recording may not be uploaded/ready yet; retry next cycle
+          await this.syncDriveRecordingForSession(null, ['ADMIN'], s.classId, s.id);
+        } catch (err) {
+          const nextAttempts = s.googleSyncAttempts + 1;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logger.debug(`Auto recording sync pending for session ${s.id}: ${msg}`);
+          await this.db.onlineClassSession
+            .update({
+              where: { id: s.id },
+              data: {
+                googleSyncAttempts: nextAttempts,
+                googleSyncNextAt: new Date(Date.now() + backoffDelayMs(nextAttempts)),
+                googleSyncError: msg.slice(0, 400),
+              },
+            })
+            .catch(() => {});
         }
       }
-    } catch {
-      // Never crash background ticker
+    } catch (err) {
+      this.logger.error(
+        `Google auto-sync cycle error: ${err instanceof Error ? err.message : String(err)}`,
+      );
     } finally {
       this.autoRunning = false;
     }
@@ -191,14 +292,33 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  buildAuthUrl(actorId: string) {
+  buildAuthUrl(actorId: string, res: Response) {
     const cfg = getGoogleConfig();
     if (!cfg.configured) {
       throw new BadRequestException(
         'Máy chủ chưa cấu hình GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET.',
       );
     }
-    const state = signState(actorId, cfg.stateSecret);
+    const now = Date.now();
+    for (const [k, v] of this.pendingStates) {
+      if (v.exp < now) this.pendingStates.delete(k);
+    }
+    if (this.pendingStates.size >= MAX_PENDING_STATES) {
+      const oldest = this.pendingStates.keys().next().value;
+      if (oldest) this.pendingStates.delete(oldest);
+    }
+
+    const nonce = randomBytes(24).toString('base64url');
+    this.pendingStates.set(nonce, { actorId, exp: now + OAUTH_STATE_TTL_MS });
+    res.cookie(OAUTH_STATE_COOKIE, nonce, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/api/v1/admin/google/callback',
+      maxAge: OAUTH_STATE_TTL_MS,
+    });
+
+    const state = signState(actorId, nonce, cfg.stateSecret);
     const params = new URLSearchParams({
       client_id: cfg.clientId,
       redirect_uri: cfg.redirectUri,
@@ -211,14 +331,57 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     return { url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` };
   }
 
-  async handleCallback(code: string, state: string): Promise<{ redirectTo: string }> {
+  async handleCallback(
+    code: string,
+    state: string,
+    req: Request,
+    res: Response,
+  ): Promise<{ redirectTo: string }> {
     const cfg = getGoogleConfig();
+    res.clearCookie(OAUTH_STATE_COOKIE, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/api/v1/admin/google/callback',
+    });
     if (!cfg.configured) {
       return { redirectTo: `${cfg.webOrigin}/admin?google=not_configured` };
     }
-    const { actorId } = verifyState(state, cfg.stateSecret);
 
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    const { actorId, nonce } = verifyState(state, cfg.stateSecret);
+    const cookieNonce =
+      typeof req.cookies?.[OAUTH_STATE_COOKIE] === 'string'
+        ? req.cookies[OAUTH_STATE_COOKIE]
+        : '';
+    const stored = this.pendingStates.get(nonce);
+    // Atomically consume single-use nonce before any external calls
+    this.pendingStates.delete(nonce);
+    if (
+      !stored ||
+      stored.actorId !== actorId ||
+      stored.exp < Date.now() ||
+      !cookieNonce ||
+      cookieNonce.length !== nonce.length ||
+      !timingSafeEqual(Buffer.from(cookieNonce), Buffer.from(nonce))
+    ) {
+      throw new UnauthorizedException('Phiên xác thực Google không hợp lệ hoặc đã được sử dụng.');
+    }
+
+    // Re-verify actor is still an active ADMIN
+    const actor = await this.db.user.findUnique({
+      where: { id: actorId },
+      select: { active: true, roles: true },
+    });
+    if (!actor?.active || !actor.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Tài khoản không còn quyền quản trị viên.');
+    }
+
+    const tokenRes = await googleFetchJson<{
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      error?: string;
+    }>('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -229,29 +392,29 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         grant_type: 'authorization_code',
       }),
     });
-    const tokenJson = (await tokenRes.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-      error?: string;
-    };
-    if (!tokenRes.ok || !tokenJson.access_token) {
+    if (!tokenRes.ok || !tokenRes.data.access_token) {
       return { redirectTo: `${cfg.webOrigin}/admin?google=error` };
     }
 
-    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
-    });
-    const userInfo = (await userInfoRes.json()) as { email?: string };
-    const email = userInfo.email || 'google-account';
+    const userInfoRes = await googleFetchJson<{ email?: string }>(
+      'https://www.googleapis.com/oauth2/v2/userinfo',
+      { headers: { Authorization: `Bearer ${tokenRes.data.access_token}` } },
+    );
+    const email = userInfoRes.ok ? userInfoRes.data.email?.trim().toLowerCase() : undefined;
+    if (!email) {
+      return { redirectTo: `${cfg.webOrigin}/admin?google=error` };
+    }
 
     const existing = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
-    const refreshToken = tokenJson.refresh_token || existing?.refreshToken;
+    // Never pair an old Google account's refreshToken with a different email!
+    const refreshToken =
+      tokenRes.data.refresh_token ||
+      (existing?.email.toLowerCase() === email ? existing.refreshToken : undefined);
     if (!refreshToken) {
       return { redirectTo: `${cfg.webOrigin}/admin?google=no_refresh_token` };
     }
 
-    const tokenExpiresAt = new Date(Date.now() + (tokenJson.expires_in ?? 3500) * 1000);
+    const tokenExpiresAt = new Date(Date.now() + (tokenRes.data.expires_in ?? 3500) * 1000);
     await this.db.$transaction(async (tx) => {
       await tx.googleIntegration.upsert({
         where: { id: 'default' },
@@ -259,14 +422,14 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           id: 'default',
           email,
           refreshToken,
-          accessToken: tokenJson.access_token!,
+          accessToken: tokenRes.data.access_token!,
           tokenExpiresAt,
           connectedById: actorId,
         },
         update: {
           email,
           refreshToken,
-          accessToken: tokenJson.access_token!,
+          accessToken: tokenRes.data.access_token!,
           tokenExpiresAt,
           connectedById: actorId,
         },
@@ -285,6 +448,19 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
   }
 
   async disconnect(actorId: string) {
+    const existing = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
+    if (existing?.refreshToken) {
+      // Best-effort revoke at Google before deleting locally
+      await googleFetchJson(
+        'https://oauth2.googleapis.com/revoke',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ token: existing.refreshToken }),
+        },
+        8_000,
+      ).catch(() => {});
+    }
     await this.db.$transaction(async (tx) => {
       await tx.googleIntegration.deleteMany({ where: { id: 'default' } });
       await tx.auditLog.create({
@@ -319,30 +495,42 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       return row.accessToken;
     }
 
-    const res = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: cfg.clientId,
-        client_secret: cfg.clientSecret,
-        refresh_token: row.refreshToken,
-        grant_type: 'refresh_token',
-      }),
+    if (this.refreshInFlight) return this.refreshInFlight;
+
+    this.refreshInFlight = (async () => {
+      const res = await googleFetchJson<{
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+      }>('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+          refresh_token: row.refreshToken,
+          grant_type: 'refresh_token',
+        }),
+      });
+      if (!res.ok || !res.data.access_token) {
+        throw new BadRequestException(
+          'Token Google đã hết hạn hoặc bị thu hồi. Vui lòng kết nối lại tài khoản Google.',
+        );
+      }
+      await this.db.googleIntegration.updateMany({
+        where: { id: 'default' },
+        data: {
+          accessToken: res.data.access_token,
+          ...(res.data.refresh_token ? { refreshToken: res.data.refresh_token } : {}),
+          tokenExpiresAt: new Date(Date.now() + (res.data.expires_in ?? 3500) * 1000),
+        },
+      });
+      return res.data.access_token;
+    })().finally(() => {
+      this.refreshInFlight = null;
     });
-    const data = (await res.json()) as { access_token?: string; expires_in?: number };
-    if (!res.ok || !data.access_token) {
-      throw new BadRequestException(
-        'Token Google đã hết hạn hoặc bị thu hồi. Vui lòng kết nối lại tài khoản Google.',
-      );
-    }
-    await this.db.googleIntegration.update({
-      where: { id: 'default' },
-      data: {
-        accessToken: data.access_token,
-        tokenExpiresAt: new Date(Date.now() + (data.expires_in ?? 3500) * 1000),
-      },
-    });
-    return data.access_token;
+
+    return this.refreshInFlight;
   }
 
   private async getClassMemberEmails(classId: string) {
@@ -381,7 +569,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
               ...(cls.allowedGrades.length > 0 ? [{ grade: { in: cls.allowedGrades } }] : []),
               ...(cls.allowedClasses.length > 0
                 ? cls.allowedClasses.map((c) => ({
-                    className: { equals: c, mode: 'insensitive' as const },
+                    className: { equals: c.trim(), mode: 'insensitive' as const },
                   }))
                 : []),
             ],
@@ -389,7 +577,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           select: { id: true, email: true, active: true },
         });
         for (const u of extra) userMap.set(u.id, { email: u.email, active: u.active });
-      } else if (cls.accessMode === 'OPEN_TO_ALLOWED' && members.length === 0) {
+      } else if (cls.accessMode === 'OPEN_TO_ALLOWED') {
         const extra = await this.db.user.findMany({
           where: { active: true, examAccess: true, roles: { has: 'STUDENT' } },
           select: { id: true, email: true, active: true },
@@ -399,14 +587,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }
 
     const activeUsers = Array.from(userMap.values()).filter((u) => u.active);
-    const emails = Array.from(
-      new Set(
-        activeUsers
-          .filter((u) => u.email && u.email.includes('@'))
-          .map((u) => u.email!.trim().toLowerCase()),
-      ),
-    );
-    const missingEmailCount = activeUsers.filter((u) => !u.email || !u.email.includes('@')).length;
+    const extractEmails = (raw?: string | null) =>
+      (raw ?? '')
+        .split(/[,;\s]+/)
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+    const emails = Array.from(new Set(activeUsers.flatMap((u) => extractEmails(u.email))));
+    const missingEmailCount = activeUsers.filter((u) => extractEmails(u.email).length === 0).length;
     return { emails, missingEmailCount, totalMembers: activeUsers.length };
   }
 
@@ -422,7 +609,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     const { emails, missingEmailCount } = await this.getClassMemberEmails(classId);
 
     const summary = `[${session.onlineClass.title}] ${session.title}`;
-    const eventBody = {
+    const baseEventBody = {
       summary,
       description:
         session.description ||
@@ -433,45 +620,81 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       guestsCanInviteOthers: false,
       guestsCanModify: false,
       guestsCanSeeOtherGuests: false,
-      ...(!session.googleEventId
-        ? {
+    };
+
+    type CalRes = {
+      id?: string;
+      hangoutLink?: string;
+      conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
+      error?: { message?: string };
+    };
+
+    let res: { ok: boolean; status: number; data: CalRes };
+    if (session.googleEventId) {
+      res = await googleFetchJson<CalRes>(
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(session.googleEventId)}?sendUpdates=all`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(baseEventBody),
+        },
+      );
+      // If event was deleted externally (404/410), recreate cleanly via POST
+      if (res.status === 404 || res.status === 410) {
+        res = await googleFetchJson<CalRes>(
+          `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              ...baseEventBody,
+              conferenceData: {
+                createRequest: {
+                  requestId: randomUUID(),
+                  conferenceSolutionKey: { type: 'hangoutsMeet' },
+                },
+              },
+            }),
+          },
+        );
+      }
+    } else {
+      res = await googleFetchJson<CalRes>(
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            ...baseEventBody,
             conferenceData: {
               createRequest: {
                 requestId: randomUUID(),
                 conferenceSolutionKey: { type: 'hangoutsMeet' },
               },
             },
-          }
-        : {}),
-    };
+          }),
+        },
+      );
+    }
 
-    const url = session.googleEventId
-      ? `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(session.googleEventId)}?sendUpdates=all`
-      : `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`;
-
-    const res = await fetch(url, {
-      method: session.googleEventId ? 'PATCH' : 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(eventBody),
-    });
-    const data = (await res.json()) as {
-      id?: string;
-      hangoutLink?: string;
-      conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
-      error?: { message?: string };
-    };
-    if (!res.ok || !data.id) {
+    if (!res.ok || !res.data.id) {
       throw new BadRequestException(
-        `Không tạo/đồng bộ được Google Meet: ${data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
+        `Không tạo/đồng bộ được Google Meet: ${res.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
       );
     }
 
     const meetUrl =
-      data.hangoutLink ||
-      data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
+      res.data.hangoutLink ||
+      res.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
       session.meetUrl;
 
     // Best-effort: try enabling auto-recording via Google Meet REST API v2
@@ -480,7 +703,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     await this.db.$transaction(async (tx) => {
       await tx.onlineClassSession.update({
         where: { id: sessionId },
-        data: { meetUrl, googleEventId: data.id! },
+        data: {
+          meetUrl,
+          googleEventId: res.data.id!,
+          googleSyncAttempts: 0,
+          googleSyncNextAt: null,
+          googleSyncError: null,
+        },
       });
       await tx.auditLog.create({
         data: {
@@ -489,7 +718,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           resourceId: sessionId,
           metadata: {
             classId,
-            googleEventId: data.id,
+            googleEventId: res.data.id,
             invitedCount: emails.length,
             autoRecordingEnabled,
             automated: actorId === null,
@@ -500,7 +729,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
     return {
       meetUrl,
-      googleEventId: data.id,
+      googleEventId: res.data.id,
       invitedCount: emails.length,
       missingEmailCount,
       autoRecordingEnabled,
@@ -509,19 +738,17 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
   private async tryEnableMeetAutoRecording(accessToken: string, meetUrl: string): Promise<boolean> {
     try {
-      const codeMatch = /meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i.exec(meetUrl);
-      if (!codeMatch) return false;
-      const meetingCode = codeMatch[1]!.toLowerCase();
-      const getRes = await fetch(
+      const meetingCode = extractMeetCode(meetUrl);
+      if (!meetingCode) return false;
+      const getRes = await googleFetchJson<{ name?: string }>(
         `https://meet.googleapis.com/v2/spaces/${encodeURIComponent(meetingCode)}`,
         { headers: { Authorization: `Bearer ${accessToken}` } },
       );
-      if (!getRes.ok) return false;
-      const space = (await getRes.json()) as { name?: string };
-      if (!space.name) return false;
-
-      const patchRes = await fetch(
-        `https://meet.googleapis.com/v2/${space.name}?updateMask=config.artifactConfig.recordingConfig.autoRecordingGeneration`,
+      if (!getRes.ok || !getRes.data.name || !/^spaces\/[a-zA-Z0-9_-]+$/.test(getRes.data.name)) {
+        return false;
+      }
+      const patchRes = await googleFetchJson(
+        `https://meet.googleapis.com/v2/${getRes.data.name}?updateMask=config.artifactConfig.recordingConfig.autoRecordingGeneration`,
         {
           method: 'PATCH',
           headers: {
@@ -545,84 +772,220 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async findMeetRecordingDriveFileId(
+    accessToken: string,
+    meetUrl: string,
+  ): Promise<string | null> {
+    const meetingCode = extractMeetCode(meetUrl);
+    if (!meetingCode) return null;
+    const filter = `space.meeting_code="${meetingCode}"`;
+    const recordsRes = await googleFetchJson<{
+      conferenceRecords?: Array<{ name?: string; startTime?: string }>;
+    }>(
+      `https://meet.googleapis.com/v2/conferenceRecords?filter=${encodeURIComponent(filter)}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!recordsRes.ok || !recordsRes.data.conferenceRecords?.length) {
+      return null;
+    }
+    const sortedRecords = [...recordsRes.data.conferenceRecords].sort((a, b) =>
+      (b.startTime ?? '').localeCompare(a.startTime ?? ''),
+    );
+    for (const rec of sortedRecords) {
+      if (!rec.name || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(rec.name)) continue;
+      const recRes = await googleFetchJson<{
+        recordings?: Array<{
+          state?: string;
+          driveDestination?: { file?: string };
+        }>;
+      }>(`https://meet.googleapis.com/v2/${rec.name}/recordings`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!recRes.ok || !recRes.data.recordings?.length) continue;
+      const ready = recRes.data.recordings.find(
+        (r) => r.state === 'FILE_GENERATED' && r.driveDestination?.file,
+      );
+      if (ready?.driveDestination?.file) {
+        return ready.driveDestination.file;
+      }
+    }
+    return null;
+  }
+
   async syncDriveRecordingForSession(
     actorId: string | null,
+    actorRoles: string[],
     classId: string,
     sessionId: string,
     manualDriveLinkOrId?: string,
   ) {
     await this.assertCanManageClass(actorId, classId);
+    const isAdmin = actorId === null || actorRoles.includes('ADMIN');
+    if (manualDriveLinkOrId?.trim() && !isAdmin) {
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền gắn trực tiếp link/ID tệp Google Drive thủ công.',
+      );
+    }
+
     const session = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
     });
     if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
 
     const accessToken = await this.getValidAccessToken();
+    const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
+    const ownerEmail = integration?.email?.toLowerCase() ?? '';
     const { emails, missingEmailCount } = await this.getClassMemberEmails(classId);
 
     let fileId = extractDriveFileId(manualDriveLinkOrId) || session.googleDriveFileId || null;
-    let fileName = '';
-
-    if (!fileId) {
-      // Search Google Drive for recent video recordings created near this session
-      const fromIso = new Date(session.startsAt.getTime() - 30 * 60_000).toISOString();
-      const toIso = new Date(session.endsAt.getTime() + 6 * 3600_000).toISOString();
-      const q = `mimeType contains 'video/' and trashed = false and createdTime >= '${fromIso}' and createdTime <= '${toIso}'`;
-      const searchRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=createdTime%20desc&pageSize=10&fields=files(id,name,createdTime)`,
-        { headers: { Authorization: `Bearer ${accessToken}` } },
-      );
-      const searchData = (await searchRes.json()) as {
-        files?: Array<{ id: string; name: string; createdTime: string }>;
-        error?: { message?: string };
-      };
-      if (!searchRes.ok) {
-        throw new BadRequestException(
-          `Không truy vấn được Google Drive: ${searchData.error?.message ?? 'Lỗi Drive API.'}`,
-        );
-      }
-      const match = searchData.files?.[0];
-      if (!match) {
-        throw new NotFoundException(
-          'Chưa tìm thấy video ghi hình mới nào trên Google Drive trong khung giờ buổi học này. Hãy chờ Google xử lý bản ghi vài phút hoặc dán trực tiếp link Google Drive của video.',
-        );
-      }
-      fileId = match.id;
-      fileName = match.name;
+    if (manualDriveLinkOrId?.trim() && !fileId) {
+      throw new BadRequestException('Link hoặc ID tệp Google Drive không hợp lệ.');
     }
 
-    // 1. Lock file against downloading/copying by viewers
-    await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ copyRequiresWriterPermission: true }),
-    });
+    if (!fileId) {
+      // Strictly resolve recording from THIS session's own Google Meet conferenceRecords (never blind Drive search)
+      fileId = await this.findMeetRecordingDriveFileId(accessToken, session.meetUrl);
+      if (!fileId) {
+        throw new NotFoundException(
+          'Chưa tìm thấy bản ghi hình tương ứng với phòng Google Meet của buổi học này. Hãy chờ Google hoàn tất xử lý video hoặc quản trị viên dán trực tiếp link Google Drive.',
+        );
+      }
+    }
 
-    // 2. Grant strictly viewer ('reader') access to every student email in the class
-    let grantedEmailsCount = 0;
-    for (const email of emails) {
-      const permRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?sendNotificationEmail=false`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
-        },
+    // Ensure the recording isn't already bound to a different session
+    const duplicate = await this.db.onlineClassSession.findFirst({
+      where: { googleDriveFileId: fileId, id: { not: sessionId } },
+      select: { id: true, title: true },
+    });
+    if (duplicate) {
+      throw new ConflictException(
+        `Tệp Google Drive này đã được gắn cho buổi học khác ("${duplicate.title}").`,
       );
-      if (permRes.ok) grantedEmailsCount++;
+    }
+
+    // Verify metadata: must be a non-trashed video file
+    const metaRes = await googleFetchJson<{
+      id?: string;
+      name?: string;
+      mimeType?: string;
+      trashed?: boolean;
+      error?: { message?: string };
+    }>(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,trashed&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!metaRes.ok || !metaRes.data.id || metaRes.data.trashed) {
+      throw new BadRequestException(
+        `Không tìm thấy hoặc không có quyền truy cập tệp Google Drive (${metaRes.data.error?.message ?? '404'}).`,
+      );
+    }
+    if (!metaRes.data.mimeType?.startsWith('video/')) {
+      throw new BadRequestException(
+        'Tệp Google Drive được chọn không phải định dạng video hợp lệ.',
+      );
+    }
+    const fileName = metaRes.data.name ?? '';
+
+    // 1. Lock file against downloading/copying by viewers BEFORE sharing — fail closed if lock fails!
+    const lockRes = await googleFetchJson<{ error?: { message?: string } }>(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ copyRequiresWriterPermission: true }),
+      },
+    );
+    if (!lockRes.ok) {
+      throw new BadRequestException(
+        `Không thể khóa quyền tải xuống/sao chép trên tệp Drive: ${lockRes.data.error?.message ?? 'Lỗi Drive API.'}`,
+      );
+    }
+
+    // 2. Reconcile Drive permissions: fetch existing, add missing readers, revoke removed/inactive emails
+    const existingPermsRes = await googleFetchJson<{
+      permissions?: Array<{ id?: string; emailAddress?: string; role?: string; type?: string }>;
+    }>(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?fields=permissions(id,emailAddress,role,type)&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    const existingPerms = existingPermsRes.ok ? (existingPermsRes.data.permissions ?? []) : [];
+    const desiredSet = new Set(emails.map((e) => e.toLowerCase()));
+    const existingByEmail = new Map<string, { id: string; role: string }>();
+    for (const p of existingPerms) {
+      if (p.id && p.emailAddress) {
+        existingByEmail.set(p.emailAddress.toLowerCase(), { id: p.id, role: p.role ?? '' });
+      }
+    }
+
+    // Revoke reader permissions for users no longer in the class (never touch owner or central admin email)
+    let revokedCount = 0;
+    for (const [email, perm] of existingByEmail) {
+      if (perm.role === 'owner' || email === ownerEmail) continue;
+      if (!desiredSet.has(email) && perm.role === 'reader') {
+        const delRes = await googleFetchJson(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(perm.id)}?supportsAllDrives=true`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${accessToken}` },
+          },
+        );
+        if (delRes.ok) revokedCount++;
+        await sleep(150);
+      }
+    }
+
+    // Grant viewer ('reader') access to every missing email with gentle pacing + 1 retry on 429
+    let grantedEmailsCount = 0;
+    const failedEmails: string[] = [];
+    for (const email of emails) {
+      if (email === ownerEmail || existingByEmail.has(email)) {
+        grantedEmailsCount++;
+        continue;
+      }
+      let ok = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const permRes = await googleFetchJson(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
+          },
+        );
+        if (permRes.ok) {
+          ok = true;
+          break;
+        }
+        if (permRes.status === 429 || permRes.status === 403) {
+          await sleep(800);
+        } else {
+          break;
+        }
+      }
+      if (ok) grantedEmailsCount++;
+      else failedEmails.push(email);
+      await sleep(200);
     }
 
     const previewUrl = `https://drive.google.com/file/d/${fileId}/preview`;
     await this.db.$transaction(async (tx) => {
       await tx.onlineClassSession.update({
         where: { id: sessionId },
-        data: { googleDriveFileId: fileId, youtubeUrl: previewUrl },
+        data: {
+          googleDriveFileId: fileId,
+          youtubeUrl: previewUrl,
+          googleSyncAttempts: 0,
+          googleSyncNextAt: null,
+          googleSyncError: failedEmails.length
+            ? `Chưa cấp quyền được cho ${failedEmails.length} email.`
+            : null,
+        },
       });
       await tx.auditLog.create({
         data: {
@@ -633,6 +996,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             classId,
             fileId,
             grantedEmailsCount,
+            revokedCount,
+            failedCount: failedEmails.length,
             automated: actorId === null,
           },
         },
@@ -644,6 +1009,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       fileName,
       previewUrl,
       grantedEmailsCount,
+      revokedCount,
+      failedCount: failedEmails.length,
       missingEmailCount,
     };
   }

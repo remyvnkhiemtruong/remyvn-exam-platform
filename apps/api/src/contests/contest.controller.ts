@@ -17,6 +17,8 @@ import type { AuthRequest } from '../auth/auth.service.ts';
 import { AdminGuard } from '../admin/admin.guard.ts';
 import { ContestService } from './contest.service.ts';
 
+const isoDateTime = z.iso.datetime({ offset: true });
+
 const baseContestSchema = z
   .object({
     code: z
@@ -27,8 +29,8 @@ const baseContestSchema = z
     description: z.string().trim().max(2000).optional(),
     examId: z.string().trim().max(100).nullable().optional(),
     onlineClassId: z.string().uuid().nullable().optional(),
-    startsAt: z.string().datetime(),
-    endsAt: z.string().datetime(),
+    startsAt: isoDateTime,
+    endsAt: isoDateTime,
     timeLimitMinutes: z.number().int().min(5).max(360).nullable().optional(),
     isPrivate: z.boolean(),
     accessCode: z.string().trim().max(60).nullable().optional(),
@@ -66,32 +68,32 @@ export class ContestController {
   @UseGuards(AuthGuard)
   @Get('contests/:id/scoreboard')
   scoreboard(@Param('id') id: string, @Req() req: AuthRequest) {
-    return this.contests.scoreboard(id, req.user.roles);
+    return this.contests.scoreboard(id, req.user.id, req.user.roles);
   }
 
   @UseGuards(AdminGuard)
   @Get('admin/contests')
-  listForAdmin() {
-    return this.contests.listForAdmin();
+  listForAdmin(@Req() req: AuthRequest) {
+    return this.contests.listForAdmin(req.user.id, req.user.roles);
   }
 
   @UseGuards(AdminGuard)
   @Post('admin/contests')
   create(@Req() req: AuthRequest, @Body() body: unknown) {
     const input = createContestSchema.parse(body);
-    return this.contests.create(req.user.id, input);
+    return this.contests.create(req.user.id, req.user.roles, input);
   }
 
   @UseGuards(AdminGuard)
   @Patch('admin/contests/:id')
   update(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
     const input = updateContestSchema.parse(body);
-    return this.contests.update(req.user.id, id, input);
+    return this.contests.update(req.user.id, req.user.roles, id, input);
   }
 
   @UseGuards(AdminGuard)
   @Delete('admin/contests/:id')
   remove(@Req() req: AuthRequest, @Param('id') id: string) {
-    return this.contests.remove(req.user.id, id);
+    return this.contests.remove(req.user.id, req.user.roles, id);
   }
 }

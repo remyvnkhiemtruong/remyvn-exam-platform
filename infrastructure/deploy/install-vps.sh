@@ -69,10 +69,22 @@ SELECT 'CREATE ROLE exam_app LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE
 ALTER ROLE exam_app PASSWORD '$APP_DB_PASSWORD';
 GRANT CONNECT ON DATABASE exam TO exam_app;
 GRANT USAGE ON SCHEMA public TO exam_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE exam_owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE ON TABLES TO exam_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE exam_owner IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO exam_app;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO exam_app;
-GRANT DELETE ON TABLE "Session" TO exam_app;
-GRANT DELETE ON TABLE "QuestionBankItem" TO exam_app;
-GRANT DELETE ON TABLE "ExamAccessGrant" TO exam_app;
+GRANT DELETE ON TABLE
+  "Session",
+  "QuestionBankItem",
+  "ExamAccessGrant",
+  "GoogleIntegration",
+  "OnlineClass",
+  "OnlineClassSession",
+  "OnlineClassMember",
+  "OnlineClassTeacher",
+  "Contest"
+TO exam_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO exam_app;
 SQL
 compose run --rm --no-deps provision

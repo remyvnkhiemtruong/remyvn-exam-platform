@@ -3,6 +3,11 @@ import { useState, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import Link from 'next/link';
 import { Content } from '@/exam-clients/sectioned/Content';
+import { stripLeadingPrefix } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
+
+const PROMPT_PREFIX_RE = /^\s*(?:(?:câu|bài)\s*(?:hỏi\s*)?\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)/i;
+const OPTION_PREFIX_RE =
+  /^\s*(?:[A-Ha-h][.):]|\([A-Ha-h]\)(?:[.:]|(?!\s+(?:(?:và|hoặc|or|and)(?:\s|$)|[+=*/\-<>]))))\s+(?=\S)/i;
 import {
   useSectionSession,
   useRemaining,
@@ -75,7 +80,7 @@ export function HsaQdaExamRenderer({
         <span>Câu {q.number}.</span>
       </h2>
       <div className="sectioned-prompt">
-        <Content value={q.prompt} />
+        <Content value={stripLeadingPrefix(q.prompt, PROMPT_PREFIX_RE)} />
       </div>
       {q.kind === 'SINGLE_CHOICE' ? (
         <fieldset disabled={s.blocked || !s.remaining()}>
@@ -89,7 +94,7 @@ export function HsaQdaExamRenderer({
                 onChange={() => s.answer(q.id, o.id)}
               />
               <b>({o.id})</b>
-              <Content value={o.content} />
+              <Content value={stripLeadingPrefix(o.content, OPTION_PREFIX_RE)} />
             </label>
           ))}
         </fieldset>
@@ -98,6 +103,7 @@ export function HsaQdaExamRenderer({
           Đáp án câu {q.number}
           <input
             className="sectioned-short"
+            inputMode={q.input?.kind === 'NUMBER' ? 'decimal' : 'text'}
             disabled={s.blocked || !s.remaining()}
             value={String(s.answers[q.id]?.value ?? '')}
             maxLength={q.input?.maxLength}
@@ -105,7 +111,9 @@ export function HsaQdaExamRenderer({
             spellCheck={false}
             onChange={(e) => s.answer(q.id, e.target.value)}
           />
-          <small>Nhập số hoặc phân số; không nhập đơn vị.</small>
+          {q.input?.kind === 'NUMBER' && (
+            <small>Nhập số hoặc phân số; không nhập đơn vị.</small>
+          )}
         </label>
       )}
       <button
@@ -159,8 +167,8 @@ export function HsaQdaExamRenderer({
                 key={q.id}
                 onClick={() => s.go(q.number)}
                 aria-current={s.current === q.number ? 'step' : undefined}
-                aria-label={`Câu ${q.number}, ${s.answers[q.id]?.value ? 'đã trả lời' : 'chưa trả lời'}${s.answers[q.id]?.flagged ? ', cần xem lại' : ''}`}
-                className={s.answers[q.id]?.value ? 'answered' : ''}
+                aria-label={`Câu ${q.number}, ${String(s.answers[q.id]?.value ?? '').trim() ? 'đã trả lời' : 'chưa trả lời'}${s.answers[q.id]?.flagged ? ', cần xem lại' : ''}`}
+                className={String(s.answers[q.id]?.value ?? '').trim() ? 'answered' : ''}
               >
                 {q.number}
                 {s.answers[q.id]?.flagged ? '*' : ''}
@@ -211,10 +219,23 @@ export function HsaQdaExamRenderer({
         ) : !s.fullscreen ? (
           <div className="sectioned-gate sr-center">
             <h1>Yêu cầu chế độ toàn màn hình</h1>
-            <p>Bạn phải vào chế độ toàn màn hình (fullscreen) mới làm được bài thi. Đồng hồ vẫn tiếp tục chạy.</p>
-            <button className="sectioned-blue" onClick={() => void s.enterFullscreen()}>
-              {s.unsupported ? 'Tiếp tục' : 'VÀO CHẾ ĐỘ FULLSCREEN'}
-            </button>
+            <p>Bạn cần vào chế độ toàn màn hình để làm bài thi. Đồng hồ vẫn tiếp tục chạy.</p>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="sectioned-blue"
+                onClick={() => void s.enterFullscreen()}
+              >
+                {s.unsupported ? 'Tiếp tục làm bài' : 'VÀO CHẾ ĐỘ TOÀN MÀN HÌNH'}
+              </button>
+              <button
+                type="button"
+                className="sectioned-window"
+                onClick={s.continueWindowed}
+              >
+                Tiếp tục trong cửa sổ
+              </button>
+            </div>
           </div>
         ) : phase?.stage === 'CHOICE' ? (
           <section className="sectioned-choice sr-choices">

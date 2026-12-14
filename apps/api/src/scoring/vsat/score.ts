@@ -12,7 +12,8 @@ import {
   sectionTotals,
 } from '../../../../../packages/exam-core/src/index.ts';
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const round4 = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;
 
 export function gradePaper(
   paper: Paper,
@@ -40,46 +41,63 @@ export function gradePaper(
       if (q.kind === 'TRUE_FALSE' && Array.isArray(value) && Array.isArray(solution.value)) {
         const expected = solution.value;
         const n = expected.filter((v, i) => value[i] !== null && value[i] === v).length;
-        const ruleFull = rule.trueFalse[expected.length] ?? 0;
-        const rawPts = rule.trueFalse[n] ?? 0;
-        points =
-          ruleFull > 0 && q.maxPoints > 0 && Math.abs(ruleFull - q.maxPoints) > 1e-6
-            ? round2((rawPts / ruleFull) * q.maxPoints)
-            : round2(Math.min(rawPts, q.maxPoints));
+        if (expected.length === 0 || q.maxPoints <= 0) {
+          points = 0;
+        } else if (expected.length < rule.trueFalse.length) {
+          const ruleFull = rule.trueFalse[expected.length] ?? 0;
+          const rawPts = rule.trueFalse[n] ?? 0;
+          points =
+            ruleFull > 0 && Math.abs(ruleFull - q.maxPoints) > 1e-6
+              ? round4((rawPts / ruleFull) * q.maxPoints)
+              : round4(Math.min(rawPts, q.maxPoints));
+        } else {
+          // Proportional fallback for TRUE_FALSE questions with more statements than the rule curve
+          points = round4((n / expected.length) * q.maxPoints);
+        }
       } else if (q.kind === 'MATCHING' && Array.isArray(value) && Array.isArray(solution.value)) {
         const expected = solution.value;
         const matched = expected.filter((v, i) => value[i] !== null && value[i] === v).length;
-        const rawPts = matched * rule.matchingItem;
-        const fullRulePts = expected.length * rule.matchingItem;
-        points =
-          fullRulePts > 0 && q.maxPoints > 0 && Math.abs(fullRulePts - q.maxPoints) > 1e-6
-            ? round2((matched / expected.length) * q.maxPoints)
-            : round2(Math.min(rawPts, q.maxPoints));
+        if (expected.length === 0 || q.maxPoints <= 0) {
+          points = 0;
+        } else {
+          const rawPts = matched * rule.matchingItem;
+          const fullRulePts = expected.length * rule.matchingItem;
+          points =
+            fullRulePts > 0 && Math.abs(fullRulePts - q.maxPoints) > 1e-6
+              ? round4((matched / expected.length) * q.maxPoints)
+              : round4(Math.min(rawPts, q.maxPoints));
+        }
       } else if (q.kind === 'SINGLE_CHOICE') {
-        const unit = q.maxPoints > 0 ? q.maxPoints : rule.singleChoice;
-        points = value === solution.value ? round2(unit) : 0;
+        const unit = typeof q.maxPoints === 'number' ? q.maxPoints : rule.singleChoice;
+        points = value === solution.value ? round4(unit) : 0;
       } else if (q.kind === 'SHORT_ANSWER' && typeof value === 'string') {
-        const accepted = solution.accepted?.length ? solution.accepted : [String(solution.value)];
+        const primary =
+          solution.value !== null && solution.value !== undefined && String(solution.value).trim() !== ''
+            ? [String(solution.value)]
+            : [];
+        const accepted = [...new Set([...primary, ...(solution.accepted ?? [])])];
+        const norm = solution.normalization ?? (q.input?.kind === 'NUMBER' ? 'NUMBER' : 'EXACT');
         const correct = accepted.some((expected) => {
-          if (solution.normalization === 'NUMBER') {
+          if (norm === 'NUMBER') {
             const actual = numericValue(value),
               want = numericValue(expected);
             return actual !== null && want !== null && Math.abs(actual - want) <= 1e-9;
           }
-          return solution.normalization === 'TEXT'
+          return norm === 'TEXT'
             ? normalizeText(value) === normalizeText(expected)
             : value.trim() === expected.trim();
         });
-        const unit = q.maxPoints > 0 ? q.maxPoints : rule.shortAnswer;
-        points = correct ? round2(unit) : 0;
+        const unit = typeof q.maxPoints === 'number' ? q.maxPoints : rule.shortAnswer;
+        points = correct ? round4(unit) : 0;
       }
     }
+    const maxPts = round4(q.maxPoints);
     return {
       questionId: q.id,
       section: q.section,
       points,
-      maxPoints: round2(q.maxPoints),
-      correct: points === null ? null : Math.abs(points - q.maxPoints) <= 1e-6,
+      maxPoints: maxPts,
+      correct: points === null ? null : maxPts > 0 && Math.abs(points - maxPts) <= 1e-6,
       answered,
     };
   });

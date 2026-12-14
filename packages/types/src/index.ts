@@ -131,6 +131,8 @@ export interface User {
   fullName: string;
   roles: string[];
   examAccess?: boolean;
+  accessScope?: 'FULL' | 'CLASS_ONLY' | 'NONE';
+  enrolledClassCount?: number;
   mustChangePassword?: boolean;
   grade?: number | null;
   className?: string | null;

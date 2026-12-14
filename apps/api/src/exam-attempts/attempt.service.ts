@@ -11,6 +11,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   Logger,
@@ -20,6 +22,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
+import { digest } from '../common/security.ts';
 import { CatalogService } from '../exam-catalog/catalog.service.ts';
 import { publicUser } from '../auth/auth.service.ts';
 import { gradePaper } from '../scoring/vsat/score.ts';
@@ -36,37 +39,50 @@ import type {
   Result,
   ScoringRule,
 } from '../../../../packages/types/src/index.ts';
+
 type Tx = Prisma.TransactionClient;
 type StoredAttempt = Prisma.ExamAttemptGetPayload<{
   include: { version: { include: { exam: true } }; user: true };
 }>;
+
 export interface AnswerPatch {
   baseRevision: number;
   changes: AnswerMap;
   currentQuestion?: number;
 }
+
 const json = (value: unknown) => value as Prisma.InputJsonValue;
+const ACCESS_CODE_WINDOW_MS = 15 * 60 * 1000;
+const ACCESS_CODE_MAX_FAILS = 6;
+const MAX_ACCESS_CODE_BUCKETS = 10_000;
+
 @Injectable()
 export class AttemptService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   private sweeping = false;
   private logger = new Logger(AttemptService.name);
+  private accessCodeFails = new Map<string, { count: number; lockedUntil: number; lastAt: number }>();
+
   constructor(
     @Inject(DbService) private db: DbService,
     @Inject(CatalogService) private catalog: CatalogService,
   ) {}
+
   onModuleInit() {
     this.timer = setInterval(() => {
       void this.sweep().catch((error) => this.logger.error(error));
     }, 5000);
     this.timer.unref();
   }
+
   onModuleDestroy() {
     clearInterval(this.timer);
   }
+
   private async lock(tx: Tx, id: string) {
     await tx.$queryRaw`SELECT "id" FROM "ExamAttempt" WHERE "id" = ${id} FOR UPDATE`;
   }
+
   private async owned(tx: Tx, id: string, userId?: string): Promise<StoredAttempt> {
     const a = await tx.examAttempt.findUnique({
       where: { id },
@@ -76,13 +92,18 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Không tìm thấy lượt thi.');
     return a;
   }
+
   private async synchronize(tx: Tx, a: StoredAttempt): Promise<StoredAttempt> {
     if (a.status !== 'IN_PROGRESS') return a;
+    const hardMs = a.hardDeadline?.getTime();
     const rules = (a.version.paper as unknown as Paper).sectioned;
-    if (!rules)
-      return a.deadline.getTime() <= Date.now()
+    if (!rules) {
+      const effectiveDeadline =
+        hardMs !== undefined ? Math.min(a.deadline.getTime(), hardMs) : a.deadline.getTime();
+      return effectiveDeadline <= Date.now()
         ? this.finish(tx, a, 'EXPIRED', `expiry:${a.id}`)
         : a;
+    }
     const before = a.phase as unknown as SectionPhase;
     if (!before) throw new ConflictException('Bài thi thiếu trạng thái phần.');
     const phase = advanceDue(
@@ -90,6 +111,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       before,
       Date.now(),
       () => rules.branches[randomInt(rules.branches.length)]!.id,
+      hardMs,
     );
     if (JSON.stringify(phase) !== JSON.stringify(before)) {
       a = await tx.examAttempt.update({
@@ -112,6 +134,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     }
     return phase.stage === 'DONE' ? this.finish(tx, a, 'EXPIRED', `expiry:${a.id}`) : a;
   }
+
   async advance(
     id: string,
     userId: string,
@@ -134,9 +157,10 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         current.stage !== stage
       )
         return { conflict: true };
+      const hardMs = a.hardDeadline?.getTime();
       let phase: SectionPhase;
       try {
-        phase = stepPhase(rules, current, Date.now(), branch);
+        phase = stepPhase(rules, current, Date.now(), branch, hardMs);
       } catch {
         throw new BadRequestException('Tổ hợp không hợp lệ.');
       }
@@ -159,10 +183,13 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     if (response.conflict) throw new ConflictException('Phần thi đã thay đổi. Tải lại bài.');
     return this.get(id, userId);
   }
+
   private async finish(tx: Tx, a: StoredAttempt, reason: 'SUBMITTED' | 'EXPIRED', key: string) {
     if (a.status !== 'IN_PROGRESS') return a;
     const now = new Date();
-    const submittedAt = reason === 'EXPIRED' ? a.deadline : now;
+    const rawSubmitted = reason === 'EXPIRED' ? a.deadline : now;
+    const submittedAt =
+      rawSubmitted.getTime() < a.startedAt.getTime() ? a.startedAt : rawSubmitted;
     const grade = gradePaper(
       a.phase
         ? selectedPaper(a.version.paper as unknown as Paper, a.phase as unknown as SectionPhase)
@@ -187,6 +214,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       include: { version: { include: { exam: true } }, user: true },
     });
   }
+
   private async sweep() {
     if (this.sweeping) return;
     this.sweeping = true;
@@ -194,22 +222,82 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       const expired = await this.db.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM "ExamAttempt"
         WHERE status = 'IN_PROGRESS' AND deadline <= NOW()
-        FOR UPDATE SKIP LOCKED
-        LIMIT 100
+        ORDER BY deadline ASC
+        LIMIT 50
       `;
-      for (const row of expired)
-        await this.db.$transaction(async (tx) => {
-          await this.lock(tx, row.id);
-          const a = await this.owned(tx, row.id);
-          if (a.status === 'IN_PROGRESS' && a.deadline.getTime() <= Date.now())
-            await this.synchronize(tx, a);
-        });
-      await this.db.session.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+      for (const row of expired) {
+        try {
+          await this.db.$transaction(async (tx) => {
+            await this.lock(tx, row.id);
+            const a = await this.owned(tx, row.id);
+            if (a.status === 'IN_PROGRESS' && a.deadline.getTime() <= Date.now()) {
+              await this.synchronize(tx, a);
+            }
+          });
+        } catch (err) {
+          this.logger.error(
+            `Sweep failed for attempt ${row.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      try {
+        await this.db.session.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+      } catch (err) {
+        this.logger.error(
+          `Session sweep failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     } finally {
       this.sweeping = false;
     }
   }
-  async start(examId: string, userId: string, mode: Mode, key: string, accessCode?: string) {
+
+  private checkAccessCodeRateLimit(bucket: string) {
+    const now = Date.now();
+    const rec = this.accessCodeFails.get(bucket);
+    if (!rec) return;
+    if (rec.lockedUntil > now) {
+      const mins = Math.max(1, Math.ceil((rec.lockedUntil - now) / 60000));
+      throw new HttpException(
+        `Bạn đã nhập sai mã truy cập quá nhiều lần. Vui lòng thử lại sau ${mins} phút.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (now - rec.lastAt > ACCESS_CODE_WINDOW_MS) {
+      this.accessCodeFails.delete(bucket);
+    }
+  }
+
+  private recordAccessCodeFailure(bucket: string) {
+    const now = Date.now();
+    if (this.accessCodeFails.size >= MAX_ACCESS_CODE_BUCKETS) {
+      for (const [k, v] of this.accessCodeFails) {
+        if (now - v.lastAt > ACCESS_CODE_WINDOW_MS && v.lockedUntil <= now) {
+          this.accessCodeFails.delete(k);
+        }
+      }
+      if (this.accessCodeFails.size >= MAX_ACCESS_CODE_BUCKETS) {
+        const firstKey = this.accessCodeFails.keys().next().value;
+        if (firstKey !== undefined) this.accessCodeFails.delete(firstKey);
+      }
+    }
+    const prev = this.accessCodeFails.get(bucket);
+    const next = prev && now - prev.lastAt <= ACCESS_CODE_WINDOW_MS ? prev.count + 1 : 1;
+    this.accessCodeFails.set(bucket, {
+      count: next,
+      lockedUntil: next >= ACCESS_CODE_MAX_FAILS ? now + ACCESS_CODE_WINDOW_MS : 0,
+      lastAt: now,
+    });
+  }
+
+  async start(
+    examId: string,
+    userId: string,
+    mode: Mode,
+    key: string,
+    accessCode?: string,
+    requestedContestId?: string,
+  ) {
     const actor = await this.db.user.findUnique({
       where: { id: userId },
       select: { id: true, active: true, roles: true, examAccess: true, grade: true, className: true },
@@ -218,19 +306,15 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       throw new ForbiddenException('Tài khoản không hợp lệ hoặc đã bị khóa.');
     }
     const isStaff = actor.roles.includes('ADMIN') || actor.roles.includes('TEACHER');
-    if (isStaff) {
-      throw new ForbiddenException(
-        'Tài khoản quản trị viên và giáo viên chỉ sử dụng cho trang Quản trị, không tham gia làm bài thi.',
-      );
-    }
     const nowDate = new Date();
-    const [runningContest, upcomingContest, virtualContest] = await Promise.all([
-      this.db.contest.findFirst({
+    const [runningContests, upcomingContest, virtualContests, examAccessInfo] = await Promise.all([
+      this.db.contest.findMany({
         where: {
           examId,
           published: true,
           startsAt: { lte: nowDate },
           endsAt: { gte: nowDate },
+          ...(requestedContestId ? { id: requestedContestId } : {}),
         },
         orderBy: { startsAt: 'desc' },
         include: {
@@ -246,16 +330,18 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
           examId,
           published: true,
           startsAt: { gt: nowDate },
+          ...(requestedContestId ? { id: requestedContestId } : {}),
         },
         orderBy: { startsAt: 'asc' },
         select: { id: true },
       }),
-      this.db.contest.findFirst({
+      this.db.contest.findMany({
         where: {
           examId,
           published: true,
           endsAt: { lt: nowDate },
           allowVirtualAfterEnd: true,
+          ...(requestedContestId ? { id: requestedContestId } : {}),
         },
         orderBy: { endsAt: 'desc' },
         include: {
@@ -266,30 +352,86 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
           },
         },
       }),
+      this.db.exam.findUnique({
+        where: { id: examId },
+        select: {
+          releaseAt: true,
+          accessCode: true,
+          accessMode: true,
+          accessGrants: { select: { userId: true, className: true, grade: true } },
+        },
+      }),
     ]);
-    if (upcomingContest && !runningContest) {
+
+    if (!isStaff && upcomingContest && runningContests.length === 0) {
       throw new ForbiddenException('Kỳ thi chưa đến giờ mở. Vui lòng quay lại khi đến giờ thi.');
     }
+
+    const isEligibleForContest = (c: (typeof runningContests)[number]): boolean => {
+      if (isStaff) return true;
+      if (c.onlineClass) {
+        if (!c.onlineClass.published) return false;
+        if (c.onlineClass.members.length > 0) return true;
+        if (!actor.examAccess) return false;
+        if (c.onlineClass.accessMode !== 'RESTRICTED') return true;
+        const gradeOk = actor.grade !== null && c.onlineClass.allowedGrades.includes(actor.grade);
+        const classOk =
+          Boolean(actor.className?.trim()) &&
+          c.onlineClass.allowedClasses.some(
+            (cl) => cl.trim().toUpperCase() === actor.className!.trim().toUpperCase(),
+          );
+        return gradeOk || classOk;
+      }
+      return actor.examAccess;
+    };
+
+    const pickContest = (list: typeof runningContests) => {
+      if (list.length === 0) return null;
+      if (isStaff) return list[0]!;
+      const memberMatch = list.find(
+        (c) => c.onlineClass?.published && c.onlineClass.members.length > 0,
+      );
+      if (memberMatch) return memberMatch;
+      const eligible = list.find(isEligibleForContest);
+      return eligible ?? list[0]!;
+    };
+
+    const runningContest = pickContest(runningContests);
+    const virtualContest = runningContest ? null : pickContest(virtualContests);
     const activeContest = runningContest ?? virtualContest;
     const isEnrolledClassMember = Boolean(
-      activeContest?.onlineClass?.published && activeContest.onlineClass.members.length,
+      activeContest?.onlineClass?.published && activeContest.onlineClass.members.length > 0,
+    );
+
+    const hasDirectGrant = Boolean(
+      examAccessInfo?.accessMode === 'RESTRICTED' &&
+        examAccessInfo.accessGrants.some(
+          (g) =>
+            (g.userId && g.userId === actor.id) ||
+            (g.className &&
+              actor.className &&
+              g.className.trim().toUpperCase() === actor.className.trim().toUpperCase()) ||
+            (g.grade !== null && actor.grade !== null && g.grade === actor.grade),
+        ),
     );
 
     if (!isStaff) {
-      if (!actor.examAccess && !isEnrolledClassMember) {
+      if (activeContest?.onlineClass && !activeContest.onlineClass.published) {
+        throw new ForbiddenException('Lớp học trực tuyến của kỳ thi này hiện đang ẩn.');
+      }
+      if (!actor.examAccess && !isEnrolledClassMember && !hasDirectGrant) {
         throw new ForbiddenException(
           'Tài khoản của bạn chưa được cấp quyền truy cập đề thi. Vui lòng liên hệ giáo viên hoặc quản trị viên để mở quyền.',
         );
       }
       if (activeContest?.onlineClass) {
         const cls = activeContest.onlineClass;
-        if (!cls.published) {
-          throw new ForbiddenException('Lớp học trực tuyến của kỳ thi này hiện đang ẩn.');
-        }
         const classGradeOk = actor.grade !== null && cls.allowedGrades.includes(actor.grade);
         const classNameOk =
-          Boolean(actor.className) &&
-          cls.allowedClasses.some((c) => c.toUpperCase() === actor.className!.toUpperCase());
+          Boolean(actor.className?.trim()) &&
+          cls.allowedClasses.some(
+            (c) => c.trim().toUpperCase() === actor.className!.trim().toUpperCase(),
+          );
         const classPermitted =
           isEnrolledClassMember ||
           (actor.examAccess && (cls.accessMode !== 'RESTRICTED' || classGradeOk || classNameOk));
@@ -299,89 +441,153 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
           );
         }
       }
-      const examAccessInfo = await this.db.exam.findUnique({
-        where: { id: examId },
-        select: {
-          accessMode: true,
-          accessGrants: { select: { userId: true, className: true, grade: true } },
-        },
-      });
-      if (examAccessInfo?.accessMode === 'RESTRICTED' && !isEnrolledClassMember) {
-        const permitted = examAccessInfo.accessGrants.some(
-          (g) =>
-            (g.userId && g.userId === actor.id) ||
-            (g.className && actor.className && g.className.toUpperCase() === actor.className.toUpperCase()) ||
-            (g.grade !== null && actor.grade !== null && g.grade === actor.grade),
+      if (examAccessInfo?.accessMode === 'RESTRICTED' && !isEnrolledClassMember && !hasDirectGrant) {
+        throw new ForbiddenException(
+          'Đề thi này chỉ mở cho danh sách khối, lớp hoặc học sinh được phân quyền.',
         );
-        if (!permitted) {
-          throw new ForbiddenException(
-            'Đề thi này chỉ mở cho danh sách khối, lớp hoặc học sinh được phân quyền.',
-          );
-        }
       }
     }
-    const examPolicy = await this.db.exam.findUnique({
-      where: { id: examId },
-      select: { releaseAt: true, accessCode: true },
-    });
-    const requiredCode = runningContest?.accessCode?.trim() || examPolicy?.accessCode?.trim();
-    if (requiredCode) {
-      const providedBuf = Buffer.from((accessCode ?? '').trim().toUpperCase());
-      const requiredBuf = Buffer.from(requiredCode.toUpperCase());
-      if (providedBuf.length !== requiredBuf.length || !timingSafeEqual(providedBuf, requiredBuf)) {
+
+    const requiredCode = activeContest?.accessCode?.trim() || examAccessInfo?.accessCode?.trim();
+    if (!isStaff && requiredCode) {
+      const bucket = `${userId}:${examId}`;
+      this.checkAccessCodeRateLimit(bucket);
+      const providedHash = Buffer.from(digest((accessCode ?? '').trim().toUpperCase()));
+      const requiredHash = Buffer.from(digest(requiredCode.toUpperCase()));
+      if (!timingSafeEqual(providedHash, requiredHash)) {
+        this.recordAccessCodeFailure(bucket);
+        await this.db.auditLog
+          .create({
+            data: {
+              userId,
+              event: 'ACCESS_CODE_FAILED',
+              resourceId: activeContest?.id ?? examId,
+            },
+          })
+          .catch(() => {});
         throw new ForbiddenException('Mã truy cập không chính xác hoặc chưa được nhập.');
       }
+      this.accessCodeFails.delete(bucket);
     }
+
     const examEnded =
-      (examPolicy?.releaseAt !== null &&
-        examPolicy?.releaseAt !== undefined &&
-        examPolicy.releaseAt.getTime() <= Date.now()) ||
+      (examAccessInfo?.releaseAt !== null &&
+        examAccessInfo?.releaseAt !== undefined &&
+        examAccessInfo.releaseAt.getTime() <= Date.now()) ||
       Boolean(!runningContest && virtualContest);
-    if (mode === 'PRACTICE' && (runningContest || !examEnded)) {
+    if (!isStaff && mode === 'PRACTICE' && (runningContest || !examEnded)) {
       throw new ForbiddenException(
         'Chế độ luyện tập hiện đang tắt và chỉ khả dụng sau khi kỳ thi kết thúc.',
       );
     }
-    const existing = await this.db.examAttempt.findUnique({
-      where: { userId_startKey: { userId, startKey: key } },
-      include: { version: { select: { examId: true } } },
-    });
-    if (existing) {
-      if (existing.version.examId !== examId || existing.mode !== mode)
-        throw new ConflictException('Mã bắt đầu đã dùng cho một bài thi khác.');
-      return { id: existing.id };
+
+    // Enforce single attempt per student during an active live contest (prevents retry-oracle cheating)
+    if (!isStaff && runningContest) {
+      const finishedInContest = await this.db.examAttempt.findFirst({
+        where: {
+          userId,
+          mode: 'SIMULATION',
+          status: { in: ['SUBMITTED', 'EXPIRED'] },
+          OR: [
+            { contestId: runningContest.id },
+            {
+              version: { examId },
+              startedAt: { gte: runningContest.startsAt, lte: runningContest.endsAt },
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      if (finishedInContest) {
+        throw new ForbiddenException(
+          'Bạn đã hoàn thành lượt thi cho kỳ thi này. Mỗi thí sinh chỉ được làm bài một lần trong thời gian thi chính thức.',
+        );
+      }
     }
-    const active = await this.db.examAttempt.findFirst({
-      where: {
-        userId,
-        mode,
-        status: 'IN_PROGRESS',
-        deadline: { gt: new Date() },
-        version: { examId },
-      },
-      orderBy: { startedAt: 'desc' },
-      select: { id: true },
-    });
-    if (active) return { id: active.id };
-    const detail = await this.catalog.detail(examId);
+
+    const detail = await this.catalog.detail(examId, isStaff, userId);
     const version = await this.db.examVersion.findUniqueOrThrow({
       where: { id: detail.versionId },
     });
     const rules = (version.paper as unknown as Paper).sectioned;
+
     try {
       return await this.db.$transaction(async (tx) => {
+        // Lock user row to serialize concurrent start() requests and prevent duplicate IN_PROGRESS attempts
+        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+
+        const existingByKey = await tx.examAttempt.findUnique({
+          where: { userId_startKey: { userId, startKey: key } },
+          include: { version: { select: { examId: true } } },
+        });
+        if (existingByKey) {
+          if (existingByKey.version.examId !== examId || existingByKey.mode !== mode) {
+            throw new ConflictException('Mã bắt đầu đã dùng cho một bài thi khác.');
+          }
+          return { id: existingByKey.id };
+        }
+
+        const inProgressList = await tx.examAttempt.findMany({
+          where: {
+            userId,
+            mode,
+            status: 'IN_PROGRESS',
+            version: { examId },
+          },
+          orderBy: { startedAt: 'desc' },
+          include: { version: { include: { exam: true } }, user: true },
+        });
+        for (const prev of inProgressList) {
+          const synced = await this.synchronize(tx, prev);
+          if (synced.status === 'IN_PROGRESS') {
+            return { id: synced.id };
+          }
+        }
+
+        // Re-check single-attempt contest rule after finalizing any stale IN_PROGRESS attempt
+        if (!isStaff && runningContest) {
+          const doneNow = await tx.examAttempt.findFirst({
+            where: {
+              userId,
+              mode: 'SIMULATION',
+              status: { in: ['SUBMITTED', 'EXPIRED'] },
+              OR: [
+                { contestId: runningContest.id },
+                {
+                  version: { examId },
+                  startedAt: { gte: runningContest.startsAt, lte: runningContest.endsAt },
+                },
+              ],
+            },
+            select: { id: true },
+          });
+          if (doneNow) {
+            throw new ForbiddenException(
+              'Bạn đã hoàn thành lượt thi cho kỳ thi này. Mỗi thí sinh chỉ được làm bài một lần trong thời gian thi chính thức.',
+            );
+          }
+        }
+
         const startedAt = new Date();
-        const rawPhase = rules ? initialPhase(rules, startedAt.getTime()) : undefined;
+        if (!isStaff && runningContest && runningContest.endsAt.getTime() <= startedAt.getTime()) {
+          throw new ForbiddenException('Kỳ thi đã kết thúc.');
+        }
+
+        const hardDeadlineMs =
+          !isStaff && runningContest ? runningContest.endsAt.getTime() : undefined;
+        const rawPhase = rules
+          ? initialPhase(rules, startedAt.getTime(), hardDeadlineMs)
+          : undefined;
         const durationMinutes = activeContest?.timeLimitMinutes ?? detail.minutes;
         const rawDeadlineMs = rawPhase
           ? new Date(rawPhase.deadline).getTime()
           : startedAt.getTime() + durationMinutes * 60000;
-        const effectiveDeadlineMs = runningContest
-          ? Math.min(rawDeadlineMs, runningContest.endsAt.getTime())
-          : rawDeadlineMs;
+        const effectiveDeadlineMs =
+          hardDeadlineMs !== undefined ? Math.min(rawDeadlineMs, hardDeadlineMs) : rawDeadlineMs;
         const phase = rawPhase
           ? { ...rawPhase, deadline: new Date(effectiveDeadlineMs).toISOString() }
           : undefined;
+
         const a = await tx.examAttempt.create({
           data: {
             userId,
@@ -390,6 +596,9 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
             mode,
             startedAt,
             deadline: new Date(effectiveDeadlineMs),
+            contestId: activeContest?.id ?? null,
+            isPreview: isStaff,
+            hardDeadline: hardDeadlineMs !== undefined ? new Date(hardDeadlineMs) : null,
             ...(phase ? { phase: json(phase) } : {}),
           },
         });
@@ -398,7 +607,12 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
             userId,
             event: 'ATTEMPT_STARTED',
             resourceId: a.id,
-            metadata: { mode, versionId: detail.versionId },
+            metadata: {
+              mode,
+              versionId: detail.versionId,
+              contestId: activeContest?.id ?? null,
+              isPreview: isStaff,
+            },
           },
         });
         return { id: a.id };
@@ -416,6 +630,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       throw error;
     }
   }
+
   async mine(userId: string) {
     const rows = await this.db.examAttempt.findMany({
       where: { userId },
@@ -438,7 +653,50 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       })),
     };
   }
-  async get(id: string, userId: string): Promise<Attempt> {
+
+  private async canReviewAttempt(
+    exam: { id: string; published: boolean; kind: string; reviewPolicy: string; releaseAt: Date | null },
+    isStaff: boolean,
+  ): Promise<boolean> {
+    if (isStaff) return true;
+    if (exam.reviewPolicy === 'NEVER') return false;
+    const now = new Date();
+    // Block review while ANY non-ended contest (published or draft) is scheduled on this exam
+    const nonEndedContest = await this.db.contest.findFirst({
+      where: {
+        examId: exam.id,
+        endsAt: { gte: now },
+      },
+      select: { id: true },
+    });
+    if (nonEndedContest) return false;
+
+    const endedVirtualContest = await this.db.contest.findFirst({
+      where: {
+        examId: exam.id,
+        published: true,
+        endsAt: { lt: now },
+        allowVirtualAfterEnd: true,
+      },
+      select: { id: true },
+    });
+    if (!exam.published && !endedVirtualContest) return false;
+
+    if (exam.reviewPolicy === 'AT_TIME') {
+      return exam.releaseAt !== null && exam.releaseAt.getTime() <= now.getTime();
+    }
+    // AFTER_SUBMISSION: allowed once exam/contest has ended (or explicit practice exam with no releaseAt gate)
+    if (exam.reviewPolicy === 'AFTER_SUBMISSION') {
+      return (
+        Boolean(endedVirtualContest) ||
+        (exam.releaseAt !== null && exam.releaseAt.getTime() <= now.getTime()) ||
+        (exam.kind === 'PRACTICE' && exam.releaseAt === null)
+      );
+    }
+    return false;
+  }
+
+  private async getInternal(id: string, userId: string, includePaperAfterFinish: boolean): Promise<Attempt> {
     let a = await this.owned(this.db, id, userId);
     const now = Date.now();
     const needsSync = a.status === 'IN_PROGRESS' && a.deadline.getTime() <= now;
@@ -451,10 +709,24 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     }
     // Use the attempt's immutable snapshot, never the latest catalog version.
     const metadata = a.version.exam;
+    const isStaff = a.user.roles.includes('ADMIN') || a.user.roles.includes('TEACHER');
     const subject = await this.db.subject.findUniqueOrThrow({
       where: { slug: metadata.subjectSlug },
     });
     const fullPaper = a.version.paper as unknown as Paper;
+    const phase = a.phase as unknown as SectionPhase | undefined;
+    let paper = phase ? currentPaper(fullPaper, phase) : fullPaper;
+    const totalQuestions = phase
+      ? selectedPaper(fullPaper, phase).questions.length
+      : fullPaper.questions.length;
+
+    if (!includePaperAfterFinish && a.status !== 'IN_PROGRESS' && !isStaff) {
+      const reviewAllowed = await this.canReviewAttempt(metadata, false);
+      if (!reviewAllowed) {
+        paper = { ...paper, questions: [], passages: [] };
+      }
+    }
+
     const exam: ExamDetail = {
       id: metadata.id,
       typeCode: metadata.typeCode,
@@ -465,8 +737,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       kind: metadata.kind,
       difficulty: metadata.difficulty,
       minutes: a.version.minutes,
-      questionCount:
-        fullPaper.questions.length + (fullPaper.sectioned?.branches[0]?.questions.length ?? 0),
+      questionCount: totalQuestions,
       maxPoints: a.version.maxPoints,
       updatedAt: metadata.updatedAt.toISOString(),
       versionId: a.version.id,
@@ -474,7 +745,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       description: a.version.description,
       structureVersion: a.version.structureVersion,
       uiVersion: a.version.uiVersion,
-      sections: (a.version.paper as unknown as Paper).sections,
+      sections: paper.sections,
       modes:
         metadata.releaseAt !== null && metadata.releaseAt.getTime() <= Date.now()
           ? ['SIMULATION', 'PRACTICE']
@@ -482,8 +753,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       reviewPolicy: metadata.reviewPolicy,
       releaseAt: metadata.releaseAt?.toISOString() ?? null,
     };
-    const phase = a.phase as unknown as SectionPhase | undefined;
-    const paper = phase ? currentPaper(fullPaper, phase) : fullPaper;
+
     return {
       ...(phase
         ? {
@@ -492,16 +762,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
           }
         : {}),
       id: a.id,
-      exam: {
-        ...exam,
-        versionId: a.versionId,
-        structureVersion: a.version.structureVersion,
-        uiVersion: a.version.uiVersion,
-        minutes: a.version.minutes,
-        maxPoints: a.version.maxPoints,
-        questionCount: phase ? 150 : paper.questions.length,
-        sections: paper.sections,
-      },
+      exam,
       mode: a.mode as Mode,
       status: a.status as AttemptStatus,
       startedAt: a.startedAt.toISOString(),
@@ -515,6 +776,11 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       candidate: publicUser(a.user),
     };
   }
+
+  async get(id: string, userId: string): Promise<Attempt> {
+    return this.getInternal(id, userId, false);
+  }
+
   async save(id: string, userId: string, patch: AnswerPatch) {
     const outcome = await this.db.$transaction(async (tx) => {
       await this.lock(tx, id);
@@ -558,6 +824,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException('Lượt thi đã kết thúc. Đáp án gửi sau hạn không được chấp nhận.');
     return outcome;
   }
+
   async submit(id: string, userId: string, key: string) {
     return this.db.$transaction(async (tx) => {
       await this.lock(tx, id);
@@ -569,25 +836,38 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       return { id: done.id, status: done.status, submittedAt: done.submittedAt?.toISOString() };
     });
   }
+
   async result(id: string, userId: string): Promise<Result> {
-    const current = await this.get(id, userId);
+    const current = await this.getInternal(id, userId, true);
     if (current.status === 'IN_PROGRESS') throw new ForbiddenException('Bài thi chưa kết thúc.');
     const a = await this.db.examAttempt.findUniqueOrThrow({
       where: { id },
-      include: { version: { include: { exam: true } } },
+      include: { version: { include: { exam: true } }, user: true },
     });
-    const grade = a.grade as unknown as Grade;
-    const p = progress(current.paper, current.answers);
-    const now = new Date();
-    const activeOrUpcomingContest = await this.db.contest.findFirst({
-      where: {
-        examId: a.version.examId,
-        published: true,
-        endsAt: { gte: now },
-      },
-      select: { id: true },
-    });
-    const canReview = !activeOrUpcomingContest && this.allowReview(a.version.exam);
+    const isStaff = a.user.roles.includes('ADMIN') || a.user.roles.includes('TEACHER');
+    const rawGrade = a.grade as unknown as Grade;
+    const canReview = await this.canReviewAttempt(a.version.exam, isStaff);
+
+    // Exclude pilot questions from answered/completed/unanswered stats
+    const scoredPaper: Paper = {
+      ...current.paper,
+      questions: current.paper.questions.filter((q) => !q.isPilot),
+    };
+    const p = progress(scoredPaper, current.answers);
+    const scoredQuestions = rawGrade.questions.filter((q) => q.maxPoints > 0 || q.points === null);
+
+    // Redact per-question correctness/points while review is locked (prevents answer-key oracle)
+    const grade: Grade = canReview
+      ? rawGrade
+      : {
+          ...rawGrade,
+          questions: rawGrade.questions.map((q) => ({
+            ...q,
+            points: q.points === null ? null : 0,
+            correct: null,
+          })),
+        };
+
     return {
       attemptId: id,
       exam: current.exam,
@@ -599,9 +879,9 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       ),
       grade,
       completed: p.completed,
-      correct: grade.questions.filter((q) => q.correct === true).length,
-      wrong: grade.questions.filter((q) => q.correct === false && q.answered).length,
-      unanswered: grade.questions.filter((q) => !q.answered).length,
+      correct: canReview ? scoredQuestions.filter((q) => q.correct === true).length : 0,
+      wrong: canReview ? scoredQuestions.filter((q) => q.correct === false && q.answered).length : 0,
+      unanswered: scoredQuestions.filter((q) => !q.answered).length,
       canReview,
       ...(current.phase?.branch
         ? {
@@ -615,39 +895,28 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         : {}),
     };
   }
-  private allowReview(exam: { reviewPolicy: string; releaseAt: Date | null }) {
-    return (
-      exam.reviewPolicy === 'AFTER_SUBMISSION' ||
-      (exam.reviewPolicy === 'AT_TIME' &&
-        exam.releaseAt !== null &&
-        exam.releaseAt.getTime() <= Date.now())
-    );
-  }
+
   async review(id: string, userId: string) {
-    const a = await this.get(id, userId);
+    const a = await this.getInternal(id, userId, true);
     if (a.status === 'IN_PROGRESS') throw new ForbiddenException('Chưa được xem đáp án.');
     const stored = await this.db.examAttempt.findUniqueOrThrow({
       where: { id },
-      include: { version: { include: { exam: true } } },
+      include: { version: { include: { exam: true } }, user: true },
     });
-    const now = new Date();
-    const runningOrUpcomingContest = await this.db.contest.findFirst({
-      where: {
-        examId: stored.version.examId,
-        published: true,
-        endsAt: { gte: now },
-      },
-      select: { id: true },
-    });
-    if (runningOrUpcomingContest) {
-      throw new ForbiddenException(
-        'Không được xem đáp án trước khi kỳ thi kết thúc.',
-      );
+    const isStaff = stored.user.roles.includes('ADMIN') || stored.user.roles.includes('TEACHER');
+    const reviewAllowed = await this.canReviewAttempt(stored.version.exam, isStaff);
+    if (!reviewAllowed) {
+      throw new ForbiddenException('Không được xem đáp án trước khi kỳ thi kết thúc hoặc công bố.');
     }
-    if (!this.allowReview(stored.version.exam))
-      throw new ForbiddenException('Đáp án chưa đến thời điểm công bố.');
-    return { paper: a.paper, answers: a.answers, solutions: stored.version.answerKey };
+    // Filter answerKey strictly to questions in the candidate's selected paper (excluding pilot questions)
+    const allowedIds = new Set(a.paper.questions.filter((q) => !q.isPilot).map((q) => q.id));
+    const rawKey = stored.version.answerKey as unknown as AnswerKey;
+    const solutions = Object.fromEntries(
+      Object.entries(rawKey).filter(([qid]) => allowedIds.has(qid)),
+    );
+    return { paper: a.paper, answers: a.answers, solutions };
   }
+
   async event(id: string, userId: string, event: string) {
     await this.db.$transaction(async (tx) => {
       const a = await this.owned(tx, id, userId);

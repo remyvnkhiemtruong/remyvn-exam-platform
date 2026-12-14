@@ -1,22 +1,33 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   UnauthorizedException,
-  ForbiddenException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { DbService } from '../common/db.service.ts';
 import { digest, hashPassword, token, verifyPassword } from '../common/security.ts';
 import type { User } from '../../../../packages/types/src/index.ts';
+
 export type AuthRequest = Request & { user: User; sessionId: string; csrfToken: string };
+
+const MAX_SESSION_AGE_MS = 7 * 24 * 3600 * 1000;
+const LOGIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 8;
+const MAX_TRACKED_ACCOUNTS = 10_000;
+
 export function publicUser(u: {
   id: string;
   username: string;
   fullName: string;
   roles: string[];
   examAccess?: boolean;
+  accessScope?: 'FULL' | 'CLASS_ONLY' | 'NONE';
+  enrolledClassCount?: number;
   mustChangePassword?: boolean;
   grade?: number | null;
   className?: string | null;
@@ -31,6 +42,8 @@ export function publicUser(u: {
     fullName: u.fullName,
     roles: u.roles,
     examAccess: u.examAccess ?? false,
+    ...(u.accessScope !== undefined ? { accessScope: u.accessScope } : {}),
+    ...(u.enrolledClassCount !== undefined ? { enrolledClassCount: u.enrolledClassCount } : {}),
     mustChangePassword: u.mustChangePassword ?? false,
     grade: u.grade ?? null,
     className: u.className ?? null,
@@ -40,11 +53,109 @@ export function publicUser(u: {
     schoolName: u.schoolName ?? null,
   };
 }
+
 @Injectable()
 export class AuthService {
   private dummyHash: Promise<string> = hashPassword(token());
+  private failedLogins = new Map<string, { count: number; lockedUntil: number; lastAt: number }>();
+
   constructor(@Inject(DbService) private db: DbService) {}
-  async changePassword(userId: string, currentPassword: string, newPassword: string) {
+
+  private cookieBaseOptions(path = '/') {
+    return {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax' as const,
+      path,
+    };
+  }
+
+  private async enrichUser(u: {
+    id: string;
+    username: string;
+    fullName: string;
+    roles: string[];
+    examAccess: boolean;
+    mustChangePassword: boolean;
+    grade: number | null;
+    className: string | null;
+    dateOfBirth: string | null;
+    phone: string | null;
+    email: string | null;
+    schoolName: string | null;
+  }): Promise<User> {
+    const isStaff = u.roles.includes('ADMIN') || u.roles.includes('TEACHER');
+    if (isStaff) {
+      return publicUser({ ...u, accessScope: 'FULL', enrolledClassCount: 0 });
+    }
+    const enrolledClassCount = await this.db.onlineClassMember.count({
+      where: { userId: u.id, onlineClass: { published: true } },
+    });
+    let accessScope: 'FULL' | 'CLASS_ONLY' | 'NONE' = 'NONE';
+    if (u.examAccess) {
+      accessScope = 'FULL';
+    } else if (enrolledClassCount > 0) {
+      accessScope = 'CLASS_ONLY';
+    } else {
+      const grantOr: Array<Record<string, unknown>> = [{ userId: u.id }];
+      if (u.grade != null) grantOr.push({ grade: u.grade });
+      if (u.className?.trim()) {
+        grantOr.push({ className: { equals: u.className.trim(), mode: 'insensitive' } });
+      }
+      const directGrant = await this.db.examAccessGrant.findFirst({
+        where: { OR: grantOr },
+        select: { id: true },
+      });
+      if (directGrant) accessScope = 'CLASS_ONLY';
+    }
+    return publicUser({ ...u, accessScope, enrolledClassCount });
+  }
+
+  private checkAccountLockout(key: string) {
+    const now = Date.now();
+    const rec = this.failedLogins.get(key);
+    if (!rec) return;
+    if (rec.lockedUntil > now) {
+      const mins = Math.max(1, Math.ceil((rec.lockedUntil - now) / 60000));
+      throw new HttpException(
+        `Tài khoản tạm khóa do nhập sai mật khẩu nhiều lần. Vui lòng thử lại sau ${mins} phút.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (now - rec.lastAt > LOGIN_LOCK_WINDOW_MS) {
+      this.failedLogins.delete(key);
+    }
+  }
+
+  private recordLoginFailure(key: string) {
+    const now = Date.now();
+    if (this.failedLogins.size >= MAX_TRACKED_ACCOUNTS) {
+      // Evict stale entries to keep memory strictly bounded
+      for (const [k, v] of this.failedLogins) {
+        if (now - v.lastAt > LOGIN_LOCK_WINDOW_MS && v.lockedUntil <= now) {
+          this.failedLogins.delete(k);
+        }
+      }
+      if (this.failedLogins.size >= MAX_TRACKED_ACCOUNTS) {
+        const firstKey = this.failedLogins.keys().next().value;
+        if (firstKey !== undefined) this.failedLogins.delete(firstKey);
+      }
+    }
+    const prev = this.failedLogins.get(key);
+    const nextCount = prev && now - prev.lastAt <= LOGIN_LOCK_WINDOW_MS ? prev.count + 1 : 1;
+    this.failedLogins.set(key, {
+      count: nextCount,
+      lockedUntil: nextCount >= LOGIN_MAX_FAILURES ? now + LOGIN_LOCK_WINDOW_MS : 0,
+      lastAt: now,
+    });
+  }
+
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    res: Response,
+  ) {
     if (currentPassword === newPassword) {
       throw new BadRequestException('Mật khẩu mới phải khác mật khẩu hiện tại.');
     }
@@ -57,27 +168,58 @@ export class AuthService {
       throw new BadRequestException('Mật khẩu hiện tại không chính xác.');
     }
     const nextHash = await hashPassword(newPassword);
+    const raw = token();
+    const csrf = token();
     const updated = await this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
       const row = await tx.user.update({
         where: { id: userId },
         data: { passwordHash: nextHash, mustChangePassword: false },
+      });
+      // Revoke all pre-existing sessions and issue a fresh rotated session + CSRF token
+      await tx.session.deleteMany({ where: { userId } });
+      await tx.session.create({
+        data: {
+          userId,
+          tokenHash: digest(raw),
+          csrfToken: csrf,
+          expiresAt: new Date(Date.now() + 12 * 3600000),
+        },
       });
       await tx.auditLog.create({
         data: { userId, event: 'PASSWORD_CHANGED', resourceId: userId },
       });
       return row;
     });
-    return { user: publicUser(updated) };
+    this.cookie(res, raw);
+    return { user: await this.enrichUser(updated), csrfToken: csrf };
   }
-  async login(username: string, password: string, res: Response) {
+
+  async login(username: string, password: string, req: Request, res: Response) {
+    const lockKey = username.trim().toLowerCase();
+    this.checkAccountLockout(lockKey);
+
     const user = await this.db.user.findUnique({ where: { username } });
     const valid = await verifyPassword(password, user?.passwordHash ?? (await this.dummyHash));
-    if (!user?.active || !valid)
+    if (!user?.active || !valid) {
+      this.recordLoginFailure(lockKey);
+      if (user) {
+        await this.db.auditLog
+          .create({ data: { userId: user.id, event: 'LOGIN_FAILED' } })
+          .catch(() => {});
+      }
       throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu chưa đúng.');
-    const raw = token(),
-      csrf = token();
+    }
+    this.failedLogins.delete(lockKey);
+
+    const priorCookie = typeof req.cookies?.exam_session === 'string' ? req.cookies.exam_session : '';
+    const raw = token();
+    const csrf = token();
     await this.db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`;
+      if (priorCookie) {
+        await tx.session.deleteMany({ where: { tokenHash: digest(priorCookie) } });
+      }
       await tx.session.deleteMany({ where: { userId: user.id } });
       await tx.session.create({
         data: {
@@ -90,18 +232,17 @@ export class AuthService {
       await tx.auditLog.create({ data: { userId: user.id, event: 'LOGIN' } });
     });
     this.cookie(res, raw);
-    return { user: publicUser(user), csrfToken: csrf };
+    return { user: await this.enrichUser(user), csrfToken: csrf };
   }
+
   private cookie(res: Response, raw: string) {
-    res.clearCookie('exam_session', { path: '/api' });
+    res.clearCookie('exam_session', this.cookieBaseOptions('/api'));
     res.cookie('exam_session', raw, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
+      ...this.cookieBaseOptions('/'),
       maxAge: 12 * 3600000,
     });
   }
+
   async authenticate(req: AuthRequest) {
     const raw = typeof req.cookies?.exam_session === 'string' ? req.cookies.exam_session : '';
     if (!raw) throw new UnauthorizedException('Vui lòng đăng nhập bằng tài khoản được cấp.');
@@ -111,7 +252,7 @@ export class AuthService {
     });
     if (!session || session.expiresAt.getTime() <= Date.now() || !session.user.active)
       throw new UnauthorizedException('Phiên đăng nhập đã hết hạn.');
-    req.user = publicUser(session.user);
+    req.user = await this.enrichUser(session.user);
     req.sessionId = session.id;
     req.csrfToken = session.csrfToken;
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
@@ -125,32 +266,53 @@ export class AuthService {
       '/api/v1/auth/me',
       '/api/v1/auth/change-password',
       '/api/v1/auth/logout',
-      '/api/v1/auth/refresh',
     ]);
-    if (session.user.mustChangePassword && !allowedWhileMustChange.has(req.path)) {
+    const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (session.user.mustChangePassword && !allowedWhileMustChange.has(normalizedPath)) {
       throw new ForbiddenException(
         'Bạn bắt buộc phải đổi mật khẩu lần đầu trước khi sử dụng hệ thống.',
       );
     }
     return true;
   }
+
   async logout(req: AuthRequest, res: Response) {
     await this.db.session.deleteMany({ where: { id: req.sessionId } });
-    res.clearCookie('exam_session', { path: '/' });
-    res.clearCookie('exam_session', { path: '/api' });
+    res.clearCookie('exam_session', this.cookieBaseOptions('/'));
+    res.clearCookie('exam_session', this.cookieBaseOptions('/api'));
     return { loggedOut: true };
   }
+
   async refresh(req: AuthRequest, res: Response) {
-    const raw = token(),
-      csrf = token();
-    await this.db.session.update({
+    const existing = await this.db.session.findUnique({
       where: { id: req.sessionId },
+      select: { id: true, createdAt: true, expiresAt: true },
+    });
+    if (
+      !existing ||
+      existing.expiresAt.getTime() <= Date.now() ||
+      Date.now() - existing.createdAt.getTime() > MAX_SESSION_AGE_MS
+    ) {
+      await this.db.session.deleteMany({ where: { id: req.sessionId } }).catch(() => {});
+      res.clearCookie('exam_session', this.cookieBaseOptions('/'));
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn tối đa. Vui lòng đăng nhập lại.');
+    }
+    const raw = token();
+    const csrf = token();
+    const nextExpires = new Date(
+      Math.min(Date.now() + 12 * 3600000, existing.createdAt.getTime() + MAX_SESSION_AGE_MS),
+    );
+    const updated = await this.db.session.updateMany({
+      where: { id: req.sessionId, expiresAt: { gt: new Date() } },
       data: {
         tokenHash: digest(raw),
         csrfToken: csrf,
-        expiresAt: new Date(Date.now() + 12 * 3600000),
+        expiresAt: nextExpires,
       },
     });
+    if (updated.count === 0) {
+      throw new UnauthorizedException('Phiên đăng nhập không còn hiệu lực.');
+    }
     this.cookie(res, raw);
     return { user: req.user, csrfToken: csrf };
   }

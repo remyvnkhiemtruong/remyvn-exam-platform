@@ -200,12 +200,17 @@ html:has(.vsat-room) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: none;
-  border: 0;
-  color: #d8ac02;
-  padding: 2px 0;
-  width: 21px;
-  min-height: 22px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(8, 31, 41, 0.12);
+  border-radius: 6px;
+  color: #b45309;
+  padding: 0;
+  min-width: 34px;
+  min-height: 34px;
+  cursor: pointer;
+}
+.question-heading button:hover:not(:disabled) {
+  background: #ffffff;
 }
 .question-body {
   padding: 13px 15px 15px;
@@ -216,10 +221,16 @@ html:has(.vsat-room) {
 }
 .rich-text {
   white-space: pre-wrap;
+  overflow-wrap: break-word;
 }
-.formula {
+.formula,
+.formula-block {
   display: block;
   margin: 9px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding-block: 2px;
 }
 .table-scroll {
   overflow-x: auto;
@@ -246,15 +257,24 @@ html:has(.vsat-room) {
 }
 .tf-table th:nth-child(1),
 .tf-table th:nth-child(2) {
-  width: 15%;
+  width: 60px;
   text-align: center;
 }
 .tf-table td:nth-child(1),
 .tf-table td:nth-child(2) {
   text-align: center;
+  padding: 0;
+}
+.tf-radio-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  cursor: pointer;
 }
 .tf-table td:last-child {
-  width: 70%;
+  width: auto;
 }
 .vsat-room input[type='radio'] {
   appearance: none;
@@ -290,9 +310,22 @@ html:has(.vsat-room) {
   gap: 14px;
   align-items: flex-start;
   padding: 13px 12px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.single-choice label > span {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
 }
 .single-choice label:nth-of-type(even) {
   background: var(--room-stripe);
+}
+.single-choice label:hover {
+  background: #edf7fb;
+}
+.single-choice label:has(input:checked) {
+  background: #e0f2fe;
 }
 .single-choice input {
   flex-shrink: 0;
@@ -339,8 +372,9 @@ html:has(.vsat-room) {
 }
 .short-answer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px 12px;
 }
 .short-answer input {
   border: 1px solid #cdd7df;
@@ -349,6 +383,13 @@ html:has(.vsat-room) {
   background: #fff;
   color: var(--room-text);
   min-width: 0;
+  flex: 1 1 200px;
+  max-width: 360px;
+}
+.short-answer-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #5b6b7a;
 }
 .reading-passage {
   background: white;
@@ -403,6 +444,7 @@ html:has(.vsat-room) {
 .essay-editor textarea {
   display: block;
   width: 100%;
+  min-height: 220px;
   height: 250px;
   resize: vertical;
   border: 1px solid #e8eaed;
@@ -411,7 +453,7 @@ html:has(.vsat-room) {
   color: #17212b;
   background: white;
   line-height: 1.6;
-  font-size: 13px;
+  font-size: 14px;
 }
 .word-count {
   text-align: right;
@@ -508,15 +550,28 @@ html:has(.vsat-room) {
   font-size: 13px;
 }
 .room-dialog {
+  --background: #ffffff;
+  --surface: #f8fafc;
+  --text: #0f172a;
+  --muted: #475569;
+  --border: #cbd5e1;
+  --primary: #1e3a5f;
+  --primary-hover: #162d4a;
+  --on-primary: #ffffff;
+  --portal-error: #b91c1c;
   font-family: Arial, sans-serif;
-  background: white;
+  background: #ffffff;
   color: #142e3c;
   color-scheme: light;
 }
 .room-loading {
   max-width: 650px;
-  margin: 120px auto;
+  margin: 96px auto;
   padding: 24px;
+  background: var(--surface, #ffffff);
+  color: var(--text, #0f172a);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
 }
 .room-loading a {
   margin-right: 25px;
@@ -571,7 +626,8 @@ html:has(.vsat-room) {
 }
 @media (max-width: 700px) {
   .vsat-header {
-    height: 132px;
+    min-height: 132px;
+    height: auto;
     flex-wrap: wrap;
     gap: 5px;
     padding: 8px 12px;
@@ -591,6 +647,9 @@ html:has(.vsat-room) {
   .candidate-fields span {
     width: auto;
     max-width: 210px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .room-header-actions {
     width: 100%;
@@ -609,20 +668,25 @@ html:has(.vsat-room) {
   }
   .vsat-content {
     width: 95%;
-    padding-top: 150px;
+    padding-top: 156px;
     padding-bottom: 110px;
   }
   .question-card {
-    scroll-margin-top: 145px;
+    scroll-margin-top: 150px;
   }
   .question-body {
     padding: 12px 9px;
   }
-  .vsat-room table {
-    min-width: 500px;
+  .vsat-room .matching-table {
+    min-width: 480px;
   }
   .matching-inputs {
     grid-template-columns: 1fr;
+  }
+  .matching-inputs select,
+  .short-answer input,
+  .essay-editor textarea {
+    font-size: 16px;
   }
   .essay-card .question-heading {
     padding: 18px 15px 0;

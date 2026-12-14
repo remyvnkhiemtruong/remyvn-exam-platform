@@ -1,4 +1,5 @@
-import { Fragment, useMemo } from 'react';
+'use client';
+import { Fragment, useMemo, useState } from 'react';
 import katex from 'katex';
 import type { RichContent as Content } from '@/lib/types';
 
@@ -6,32 +7,130 @@ type Segment =
   | { type: 'text'; value: string }
   | { type: 'math'; value: string; display: boolean };
 
-const MATH_REGEX = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$)/g;
+export function stripLeadingPrefix(content: Content, pattern: RegExp): Content {
+  if (content.text && pattern.test(content.text)) {
+    return { ...content, text: content.text.replace(pattern, '') };
+  }
+  return content;
+}
+
+function isLikelyCurrencyBetweenDollars(expr: string): boolean {
+  // Reject spans like "5 đến " or "50 và " caused by two dollar currency signs on one line
+  const trimmed = expr.trim();
+  if (!trimmed) return true;
+  return /^\d[\d.,]*\s+[a-zA-ZÀ-ỹ]{2,}/.test(trimmed) && !/[\\^_=+*/<>()[\]{}]/.test(trimmed);
+}
 
 function parseMathSegments(input: string): Segment[] {
   const segments: Segment[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  MATH_REGEX.lastIndex = 0;
-  while ((match = MATH_REGEX.exec(input)) !== null) {
-    if (match.index > lastIndex) {
-      segments.push({ type: 'text', value: input.slice(lastIndex, match.index) });
+  let textBuf = '';
+  let i = 0;
+  const n = input.length;
+
+  const flushText = () => {
+    if (textBuf) {
+      segments.push({ type: 'text', value: textBuf });
+      textBuf = '';
     }
-    const token = match[0];
-    if (token.startsWith('$$') && token.endsWith('$$')) {
-      segments.push({ type: 'math', value: token.slice(2, -2).trim(), display: true });
-    } else if (token.startsWith('\\[') && token.endsWith('\\]')) {
-      segments.push({ type: 'math', value: token.slice(2, -2).trim(), display: true });
-    } else if (token.startsWith('\\(') && token.endsWith('\\)')) {
-      segments.push({ type: 'math', value: token.slice(2, -2).trim(), display: false });
-    } else if (token.startsWith('$') && token.endsWith('$')) {
-      segments.push({ type: 'math', value: token.slice(1, -1).trim(), display: false });
+  };
+
+  while (i < n) {
+    // Escaped dollar sign: \$ -> literal $
+    if (input[i] === '\\' && input[i + 1] === '$') {
+      textBuf += '$';
+      i += 2;
+      continue;
     }
-    lastIndex = MATH_REGEX.lastIndex;
+
+    // Display math: $$...$$
+    if (input[i] === '$' && input[i + 1] === '$') {
+      let end = i + 2;
+      while (end < n - 1) {
+        if (input[end] === '\\' && input[end + 1] === '$') {
+          end += 2;
+          continue;
+        }
+        if (input[end] === '$' && input[end + 1] === '$') break;
+        end++;
+      }
+      if (end < n - 1 && input[end] === '$' && input[end + 1] === '$') {
+        const expr = input.slice(i + 2, end).trim();
+        if (expr) {
+          flushText();
+          segments.push({ type: 'math', value: expr, display: true });
+          i = end + 2;
+          continue;
+        }
+      }
+      textBuf += '$$';
+      i += 2;
+      continue;
+    }
+
+    // Display math: \[...\]
+    if (input[i] === '\\' && input[i + 1] === '[') {
+      const end = input.indexOf('\\]', i + 2);
+      if (end !== -1) {
+        const expr = input.slice(i + 2, end).trim();
+        if (expr) {
+          flushText();
+          segments.push({ type: 'math', value: expr, display: true });
+          i = end + 2;
+          continue;
+        }
+      }
+    }
+
+    // Inline math: \(...\)
+    if (input[i] === '\\' && input[i + 1] === '(') {
+      const end = input.indexOf('\\)', i + 2);
+      if (end !== -1) {
+        const expr = input.slice(i + 2, end).trim();
+        if (expr) {
+          flushText();
+          segments.push({ type: 'math', value: expr, display: false });
+          i = end + 2;
+          continue;
+        }
+      }
+    }
+
+    // Inline math: $...$ (single line, respects \$ inside)
+    if (input[i] === '$') {
+      let end = i + 1;
+      let found = false;
+      while (end < n) {
+        if (input[end] === '\n') break;
+        if (input[end] === '\\' && input[end + 1] === '$') {
+          end += 2;
+          continue;
+        }
+        if (input[end] === '$') {
+          found = true;
+          break;
+        }
+        end++;
+      }
+      if (found) {
+        const rawExpr = input.slice(i + 1, end);
+        const expr = rawExpr.trim();
+        if (expr && !isLikelyCurrencyBetweenDollars(rawExpr)) {
+          flushText();
+          segments.push({ type: 'math', value: expr, display: false });
+          i = end + 1;
+          continue;
+        }
+      }
+      textBuf += '$';
+      i += 1;
+      continue;
+    }
+
+    textBuf += input[i];
+    i += 1;
   }
-  if (lastIndex < input.length) {
-    segments.push({ type: 'text', value: input.slice(lastIndex) });
-  }
+
+  flushText();
   return segments;
 }
 
@@ -66,8 +165,48 @@ function MathText({ text }: { text: string }) {
 function isSafeImageSrc(src?: string): boolean {
   if (!src || src.includes('..')) return false;
   return (
-    /^\/images\/[a-zA-Z0-9._/-]+$/.test(src) ||
-    /^\/api\/v1\/uploads\/[0-9a-f-]{36}\.(?:png|jpg|jpeg|webp|gif)$/.test(src)
+    /^\/images\/[a-zA-Z0-9._/-]+$/i.test(src) ||
+    /^\/api\/v1\/uploads\/[0-9a-f-]{36}\.(?:png|jpg|jpeg|webp|gif)$/i.test(src)
+  );
+}
+
+function RichImage({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span
+        className="rich-image-fallback"
+        style={{
+          display: 'inline-block',
+          marginTop: '8px',
+          padding: '6px 10px',
+          borderRadius: '6px',
+          fontSize: '0.85rem',
+          border: '1px dashed var(--border, #cbd5e1)',
+          color: 'var(--muted, #64748b)',
+        }}
+      >
+        Không tải được hình minh họa ({alt})
+      </span>
+    );
+  }
+  return (
+    <img
+      className="rich-image"
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      style={{
+        display: 'block',
+        maxWidth: '100%',
+        height: 'auto',
+        borderRadius: '8px',
+        marginTop: '10px',
+        background: '#ffffff',
+        padding: '4px',
+      }}
+    />
   );
 }
 
@@ -78,22 +217,20 @@ export function RichContent({ content }: { content: Content }) {
   );
   return (
     <>
-      <span className="rich-text" style={{ whiteSpace: 'pre-line' }}>
+      <span className="rich-text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>
         <MathText text={content.text ?? ''} />
       </span>
       {formulaHtml && (
         <span
-          className="formula"
+          className="formula formula-block"
           style={{ display: 'block', overflowX: 'auto', maxWidth: '100%' }}
           dangerouslySetInnerHTML={{ __html: formulaHtml }}
         />
       )}
       {isSafeImageSrc(content.image?.src) && (
-        <img
+        <RichImage
           src={content.image!.src}
           alt={content.image!.alt || 'Hình minh họa câu hỏi'}
-          loading="lazy"
-          style={{ maxWidth: '100%', height: 'auto', borderRadius: '8px', marginTop: '8px' }}
         />
       )}
       {content.table && (

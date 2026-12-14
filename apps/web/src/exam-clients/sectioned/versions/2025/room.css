@@ -675,21 +675,24 @@ body:has(.sectioned-room) {
     min-width: 0;
   }
   .sectioned-dialog-overlay {
-    inset: 62px 10% 0 0;
-    background: white;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.55);
   }
   .sectioned-dialog {
-    top: auto;
-    bottom: 20px;
-    left: 0;
-    transform: none;
-    width: 90%;
-    max-height: calc(100dvh - 82px);
-    border: 0;
+    top: 50%;
+    left: 50%;
+    bottom: auto;
+    transform: translate(-50%, -50%);
+    width: min(460px, calc(100% - 32px));
+    max-height: calc(100dvh - 48px);
+    overflow-y: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: #ffffff;
     text-align: center;
-    padding: 12px 20px;
-    font: 12px/1.4 Arial;
-    box-shadow: none;
+    padding: 20px 24px;
+    font: 13px/1.5 Arial;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
   }
   .sectioned-dialog > p {
     color: red;
@@ -773,7 +776,8 @@ body:has(.sectioned-room) {
   }
   .sectioned-room:not([data-stage='ANSWER']) .sectioned-nav,
   .sectioned-room:not([data-stage='ANSWER']) .sectioned-section,
-  .sectioned-room:not([data-stage='ANSWER']) .sectioned-timer {
+  .sectioned-room:not([data-stage='ANSWER']) .sectioned-timer,
+  .sectioned-room:not([data-stage='ANSWER']) .sectioned-zoom {
     display: none;
   }
 }

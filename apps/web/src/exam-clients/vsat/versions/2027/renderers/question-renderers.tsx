@@ -1,20 +1,29 @@
 'use client';
-import type { AnswerValue, Passage, Question, RichContent as RichContentData } from '@/lib/types';
+import type { AnswerValue, Passage, Question } from '@/lib/types';
 import { wordCount } from '../../../../../../../../packages/exam-core/src/index.ts';
-import { RichContent } from './rich-content';
+import { RichContent, stripLeadingPrefix } from './rich-content';
 
-function stripLeadingPrefix(content: RichContentData, pattern: RegExp): RichContentData {
-  if (content.text && pattern.test(content.text)) {
-    return { ...content, text: content.text.replace(pattern, '') };
+const STATEMENT_PREFIX_RE =
+  /^\s*(?:(?:\d+|[a-zA-Z])[.):]|\((?:\d+|[a-zA-Z])\)(?:[.:]|(?!\s+(?:(?:và|hoặc|or|and)(?:\s|$)|[+=*/\-<>])))|ý\s*\d+\s*[:.)])\s+(?=\S)/i;
+const OPTION_PREFIX_RE =
+  /^\s*(?:[A-Ha-h][.):]|\([A-Ha-h]\)(?:[.:]|(?!\s+(?:(?:và|hoặc|or|and)(?:\s|$)|[+=*/\-<>]))))\s+(?=\S)/i;
+
+function cleanSelectLabel(id: string, rawText?: string): string {
+  const stripped = (rawText ?? '').replace(OPTION_PREFIX_RE, '').trim();
+  if (!stripped || /[$\\]/.test(stripped)) {
+    return `${id}. Phương án ${id}`;
   }
-  return content;
+  const concise = stripped.length > 56 ? `${stripped.slice(0, 53)}...` : stripped;
+  return `${id}. ${concise}`;
 }
+
 export interface RendererProps {
   question: Question;
   value: AnswerValue;
   onChange: (value: AnswerValue) => void;
   disabled: boolean;
 }
+
 export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: RendererProps) {
   const statements = q.statements ?? [];
   const values: (boolean | null)[] = Array.from({ length: statements.length }, (_, idx) =>
@@ -34,24 +43,26 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
           {statements.map((statement, i) => (
             <tr key={i}>
               {[true, false].map((choice) => (
-                <td key={String(choice)}>
-                  <input
-                    type="radio"
-                    name={`${q.id}-${i}`}
-                    aria-label={`Câu ${q.number}, ý ${i + 1}: ${choice ? 'Đúng' : 'Sai'}`}
-                    checked={values[i] === choice}
-                    disabled={disabled}
-                    onChange={() => {
-                      const next = [...values];
-                      next[i] = choice;
-                      onChange(next);
-                    }}
-                  />
+                <td key={String(choice)} className="tf-radio-td">
+                  <label className="tf-radio-cell">
+                    <input
+                      type="radio"
+                      name={`${q.id}-${i}`}
+                      aria-label={`Câu ${q.number}, ý ${i + 1}: ${choice ? 'Đúng' : 'Sai'}`}
+                      checked={values[i] === choice}
+                      disabled={disabled}
+                      onChange={() => {
+                        const next = [...values];
+                        next[i] = choice;
+                        onChange(next);
+                      }}
+                    />
+                  </label>
                 </td>
               ))}
               <td>
                 <strong>{i + 1}. </strong>
-                <RichContent content={stripLeadingPrefix(statement, /^\s*(?:\d+|[a-dA-D])[.)]\s+/)} />
+                <RichContent content={stripLeadingPrefix(statement, STATEMENT_PREFIX_RE)} />
               </td>
             </tr>
           ))}
@@ -60,6 +71,7 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
     </div>
   );
 }
+
 export function VSATSingleChoice({ question: q, value, onChange, disabled }: RendererProps) {
   const options = q.options ?? [];
   return (
@@ -76,15 +88,17 @@ export function VSATSingleChoice({ question: q, value, onChange, disabled }: Ren
           />
           <span>
             <strong>{o.id}. </strong>
-            <RichContent content={stripLeadingPrefix(o.content, /^\s*[A-Da-d][.)]\s+/)} />
+            <RichContent content={stripLeadingPrefix(o.content, OPTION_PREFIX_RE)} />
           </span>
         </label>
       ))}
     </fieldset>
   );
 }
+
 export function VSATMatchingDropdown({ question: q, value, onChange, disabled }: RendererProps) {
   const items = q.items ?? [];
+  const options = q.options ?? [];
   const values: (string | null)[] = Array.from({ length: items.length }, (_, idx) =>
     Array.isArray(value) && typeof value[idx] === 'string' ? value[idx] : null,
   );
@@ -99,21 +113,23 @@ export function VSATMatchingDropdown({ question: q, value, onChange, disabled }:
             </tr>
           </thead>
           <tbody>
-            {Array.from({ length: Math.max(q.items!.length, q.options!.length) }, (_, i) => (
+            {Array.from({ length: Math.max(items.length, options.length) }, (_, i) => (
               <tr key={i}>
                 <td>
-                  {q.items![i] && (
+                  {items[i] && (
                     <>
                       <strong>{i + 1}. </strong>
-                      <RichContent content={q.items![i]!} />
+                      <RichContent content={stripLeadingPrefix(items[i]!, STATEMENT_PREFIX_RE)} />
                     </>
                   )}
                 </td>
                 <td>
-                  {q.options![i] && (
+                  {options[i] && (
                     <>
-                      <strong>{q.options![i]!.id}. </strong>
-                      <RichContent content={q.options![i]!.content} />
+                      <strong>{options[i]!.id}. </strong>
+                      <RichContent
+                        content={stripLeadingPrefix(options[i]!.content, OPTION_PREFIX_RE)}
+                      />
                     </>
                   )}
                 </td>
@@ -124,7 +140,7 @@ export function VSATMatchingDropdown({ question: q, value, onChange, disabled }:
       </div>
       <strong className="answer-label">Đáp án:</strong>
       <div className="matching-inputs">
-        {q.items!.map((_, i) => (
+        {items.map((_, i) => (
           <label key={i}>
             Ý {i + 1}:
             <select
@@ -138,9 +154,9 @@ export function VSATMatchingDropdown({ question: q, value, onChange, disabled }:
               }}
             >
               <option value="">Chọn đáp án</option>
-              {q.options!.map((o) => (
+              {options.map((o) => (
                 <option value={o.id} key={o.id}>
-                  {o.id}. {o.content.text}
+                  {cleanSelectLabel(o.id, o.content.text)}
                 </option>
               ))}
             </select>
@@ -150,41 +166,51 @@ export function VSATMatchingDropdown({ question: q, value, onChange, disabled }:
     </>
   );
 }
+
 export function VSATShortAnswer({ question: q, value, onChange, disabled }: RendererProps) {
   return (
-    <label className="short-answer">
-      Câu trả lời:
-      <input
-        disabled={disabled}
-        aria-label={`Trả lời ngắn câu ${q.number}`}
-        type="text"
-        inputMode={q.input?.kind === 'NUMBER' ? 'decimal' : 'text'}
-        value={typeof value === 'string' ? value : ''}
-        maxLength={q.input?.maxLength ?? 200}
-        onChange={(e) => onChange(e.target.value)}
-        autoComplete="off"
-      />
-    </label>
+    <div className="short-answer-wrap">
+      <label className="short-answer">
+        Câu trả lời:
+        <input
+          disabled={disabled}
+          aria-label={`Trả lời ngắn câu ${q.number}`}
+          type="text"
+          inputMode={q.input?.kind === 'NUMBER' ? 'decimal' : 'text'}
+          placeholder={q.input?.kind === 'NUMBER' ? 'VD: -2,5 hoặc 3/4' : 'Nhập đáp án ngắn...'}
+          value={typeof value === 'string' ? value : ''}
+          maxLength={q.input?.maxLength ?? 200}
+          onChange={(e) => onChange(e.target.value)}
+          autoComplete="off"
+        />
+      </label>
+      {q.input?.kind === 'NUMBER' && (
+        <p className="short-answer-hint">Nhập số nguyên, số thập phân hoặc phân số (VD: 12, -0.5, 3/4).</p>
+      )}
+    </div>
   );
 }
+
 export function VSATEssayEditor({ question: q, value, onChange, disabled }: RendererProps) {
   const text = typeof value === 'string' ? value : '';
+  const maxLength = q.input?.maxLength ?? 20000;
   return (
     <div className="essay-editor">
       <textarea
         disabled={disabled}
         aria-label={`Bài tự luận câu ${q.number}`}
-        placeholder="Viết đoạn văn của bạn tại đây..."
+        placeholder="Viết bài làm tự luận của bạn tại đây..."
         value={text}
-        maxLength={q.input?.maxLength ?? 20000}
+        maxLength={maxLength}
         onChange={(e) => onChange(e.target.value)}
       />
       <div className="word-count" aria-live="off">
-        {wordCount(text)} chữ
+        {wordCount(text)} từ · {text.length}/{maxLength} ký tự
       </div>
     </div>
   );
 }
+
 export function VSATReadingPassage({ passage }: { passage: Passage }) {
   return (
     <div className="reading-passage">
@@ -198,4 +224,5 @@ export function VSATReadingPassage({ passage }: { passage: Passage }) {
     </div>
   );
 }
+
 export const VSATQuestionGroup = VSATReadingPassage;

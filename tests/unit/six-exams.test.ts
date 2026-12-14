@@ -7,7 +7,13 @@ import {
   sectionedScoring,
 } from '../../packages/exam-config/src/index.ts';
 import { branchChoices, sectionedConfig } from '../../packages/exam-config/src/sectioned.ts';
-import { validatePaperIntegrity } from '../../packages/exam-core/src/index.ts';
+import {
+  numericValue,
+  validatePaperIntegrity,
+  validSolution,
+} from '../../packages/exam-core/src/index.ts';
+import { advanceDue, initialPhase, stepPhase } from '../../packages/exam-core/src/sections.ts';
+import { buildSectionedPaper } from '../../apps/api/prisma/sectioned-papers.ts';
 import { gradePaper } from '../../apps/api/src/scoring/vsat/score.ts';
 import { newExamPapers } from '../../apps/api/prisma/new-exam-papers.ts';
 import type { Paper } from '../../packages/types/src/index.ts';
@@ -176,4 +182,105 @@ test('gradePaper handles THPT TRUE_FALSE tiered scoring and ESSAY pendingManual'
   assert.equal(grade.pendingManual, true);
   assert.equal(grade.totalPoints, null);
   assert.equal(grade.questions[1]?.points, null);
+});
+
+test('validSolution rejects null/empty objective keys while allowing ESSAY', () => {
+  const mcq = {
+    id: 'q1',
+    number: 1,
+    section: 1,
+    kind: 'SINGLE_CHOICE' as const,
+    prompt: { text: 'Q1' },
+    options: [
+      { id: 'A', content: { text: 'A' } },
+      { id: 'B', content: { text: 'B' } },
+    ],
+    maxPoints: 6,
+  };
+  assert.equal(validSolution(mcq, { value: null, explanation: '' }), false);
+  assert.equal(validSolution(mcq, { value: '', explanation: '' }), false);
+  assert.equal(validSolution(mcq, { value: 'A', explanation: '' }), true);
+
+  const tf = {
+    id: 'q2',
+    number: 2,
+    section: 1,
+    kind: 'TRUE_FALSE' as const,
+    prompt: { text: 'TF' },
+    statements: [{ text: 'a' }, { text: 'b' }],
+    maxPoints: 6,
+  };
+  assert.equal(validSolution(tf, { value: [true, null], explanation: '' }), false);
+  assert.equal(validSolution(tf, { value: [true, false], explanation: '' }), true);
+
+  const essay = {
+    id: 'q3',
+    number: 3,
+    section: 1,
+    kind: 'ESSAY' as const,
+    prompt: { text: 'Essay' },
+    maxPoints: 30,
+  };
+  assert.equal(validSolution(essay, { value: null, explanation: '' }), true);
+});
+
+test('gradePaper scores 5-statement TRUE_FALSE proportionally and merges SHORT_ANSWER primary+accepted', () => {
+  assert.equal(numericValue('1,5 / 2,5'), 0.6);
+  assert.equal(numericValue('\u22120,5'), -0.5);
+
+  const paper: Paper = {
+    sections: [{ id: 1, title: 'S1', instruction: '', maxPoints: 12 }],
+    passages: [],
+    questions: [
+      {
+        id: 'tf5',
+        number: 1,
+        section: 1,
+        kind: 'TRUE_FALSE',
+        prompt: { text: 'TF5' },
+        statements: [{ text: 'a' }, { text: 'b' }, { text: 'c' }, { text: 'd' }, { text: 'e' }],
+        maxPoints: 6,
+      },
+      {
+        id: 'sa1',
+        number: 2,
+        section: 1,
+        kind: 'SHORT_ANSWER',
+        prompt: { text: 'SA' },
+        input: { kind: 'NUMBER', maxLength: 30 },
+        maxPoints: 6,
+      },
+    ],
+  };
+  const grade = gradePaper(
+    paper,
+    {
+      tf5: { value: [true, false, true, false, true], explanation: '' },
+      sa1: { value: '0.5', accepted: ['1/2'], explanation: '' },
+    },
+    {
+      tf5: { value: [true, false, true, false, true], flagged: false },
+      sa1: { value: '0,5', flagged: false },
+    },
+    getScoringRuleForExam('VSAT', 'toan'),
+  );
+  assert.equal(grade.questions[0]?.points, 6);
+  assert.equal(grade.questions[0]?.correct, true);
+  assert.equal(grade.questions[1]?.points, 6);
+  assert.equal(grade.questions[1]?.correct, true);
+  assert.equal(grade.totalPoints, 12);
+});
+
+test('sectioned phase transitions strictly honor hardDeadlineMs (contest endsAt)', () => {
+  const rules = buildSectionedPaper('HSA').paper.sectioned!;
+  const start = 1_000_000;
+  const contestEnd = start + 120_000; // Contest ends in 2 minutes
+  const p0 = initialPhase(rules, start, contestEnd);
+  assert.equal(p0.stage, 'INTRO');
+  const p1 = stepPhase(rules, p0, start + 10_000, undefined, contestEnd);
+  assert.equal(p1.stage, 'ANSWER');
+  assert.equal(Date.parse(p1.deadline), contestEnd);
+  const done = advanceDue(rules, p1, contestEnd + 5_000, () => rules.branches[0]!.id, contestEnd);
+  assert.equal(done.stage, 'DONE');
+  assert.equal(Date.parse(done.deadline), contestEnd);
 });

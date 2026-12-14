@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Inject, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AuthService, type AuthRequest } from './auth.service.ts';
 import { AuthGuard } from './auth.guard.ts';
@@ -10,13 +10,13 @@ import { AuthGuard } from './auth.guard.ts';
 export class AuthController {
   constructor(@Inject(AuthService) private auth: AuthService) {}
   @Post('login')
-  @Throttle({ default: { limit: 8, ttl: 60000 } })
-  login(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  login(@Req() req: Request, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
     const input = z
       .object({ username: z.string().trim().min(1).max(80), password: z.string().min(1).max(200) })
       .strict()
       .parse(body);
-    return this.auth.login(input.username, input.password, res);
+    return this.auth.login(input.username, input.password, req, res);
   }
   @Get('me') @UseGuards(AuthGuard) me(@Req() req: AuthRequest) {
     return { user: req.user, csrfToken: req.csrfToken };
@@ -27,7 +27,10 @@ export class AuthController {
   ) {
     return this.auth.logout(req, res);
   }
-  @Post('refresh') @UseGuards(AuthGuard) refresh(
+  @Post('refresh')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseGuards(AuthGuard)
+  refresh(
     @Req() req: AuthRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
@@ -36,7 +39,11 @@ export class AuthController {
   @Post('change-password')
   @Throttle({ default: { limit: 6, ttl: 60000 } })
   @UseGuards(AuthGuard)
-  changePassword(@Req() req: AuthRequest, @Body() body: unknown) {
+  changePassword(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const input = z
       .object({
         currentPassword: z.string().min(1).max(200),
@@ -44,6 +51,6 @@ export class AuthController {
       })
       .strict()
       .parse(body);
-    return this.auth.changePassword(req.user.id, input.currentPassword, input.newPassword);
+    return this.auth.changePassword(req.user.id, input.currentPassword, input.newPassword, res);
   }
 }

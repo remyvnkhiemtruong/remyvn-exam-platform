@@ -25,6 +25,12 @@ export function ExamSettingsPanel() {
 
   async function toggleStatus(item: AdminExamTypeRow) {
     const nextStatus = item.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
+    if (
+      nextStatus === 'DISABLED' &&
+      !window.confirm(`Tắt hiển thị loại kỳ thi ${item.name} trên toàn hệ thống?`)
+    ) {
+      return;
+    }
     setBusyCode(item.code);
     setNotice(null);
     try {
@@ -124,6 +130,13 @@ export function ExamSettingsPanel() {
                   </tr>
                 );
               })}
+              {!query.isPending && !query.error && !query.data?.items.length && (
+                <tr>
+                  <td colSpan={4} className="admin-table-empty">
+                    Chưa có cấu hình loại kỳ thi nào.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
