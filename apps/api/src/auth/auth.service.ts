@@ -285,13 +285,17 @@ export class AuthService {
       '/api/v1/auth/logout',
     ]);
     const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
-    if (session.user.mustChangePassword && !allowedWhileMustChange.has(normalizedPath)) {
-      throw new ForbiddenException(
-        'Bạn bắt buộc phải đổi mật khẩu lần đầu trước khi sử dụng hệ thống.',
-      );
+    if (session.user.mustChangePassword) {
+      if (!allowedWhileMustChange.has(normalizedPath)) {
+        throw new ForbiddenException(
+          'Bạn bắt buộc phải đổi mật khẩu lần đầu trước khi sử dụng hệ thống.',
+        );
+      }
+      return true;
     }
     const allowedWhileMustLinkGoogle = new Set([
       '/api/v1/auth/me',
+      '/api/v1/auth/change-password',
       '/api/v1/auth/logout',
       '/api/v1/auth/refresh',
       '/api/v1/auth/google/link-url',
