@@ -263,7 +263,7 @@ export default function OnlineClassPage() {
           description="Lớp học sẽ hiển thị tại đây khi giáo viên thêm bạn vào lớp."
         />
       ) : (
-        <div style={{ display: 'grid', gap: '20px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '20px' }}>
           {items.length > 1 && (
             <div className="portal-tabs" role="tablist" aria-label="Chọn lớp học">
               {items.map((cls) => {
@@ -320,7 +320,7 @@ export default function OnlineClassPage() {
 
               {activeTab === 'schedule' ? (
                 <div className="portal-table-wrap">
-                  <table className="portal-table">
+                  <table className="portal-table portal-table-cards">
                     <thead>
                       <tr>
                         <th>Buổi học</th>
@@ -448,7 +448,7 @@ export default function OnlineClassPage() {
                 />
               ) : (
                 <div className="portal-table-wrap">
-                  <table className="portal-table">
+                  <table className="portal-table portal-table-cards">
                     <thead>
                       <tr>
                         <th>Kỳ thi</th>

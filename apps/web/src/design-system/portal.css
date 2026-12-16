@@ -2810,3 +2810,288 @@ html {
 .exam-detail-history-head h2 {
   margin: 0;
 }
+
+
+/* ==========================================================================
+   Mobile & Small-Screen Optimization (Phones <= 800px / <= 640px)
+   ========================================================================== */
+html,
+body {
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
+@media (max-width: 800px) {
+  .portal-shell .site-header,
+  .portal-shell .header-inner {
+    height: auto;
+    min-height: 56px;
+  }
+
+  .portal-shell .brand {
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .portal-shell .brand > svg {
+    flex-shrink: 0;
+  }
+
+  .portal-shell .brand > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .portal-shell section,
+  .portal-shell .portal-table-wrap {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .portal-shell .site-nav.open {
+    top: 56px;
+    padding: 8px 16px 14px;
+    background: var(--surface);
+    z-index: 50;
+  }
+
+  .portal-shell .site-nav.open a {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .portal-shell .site-nav.open a:last-child {
+    border-bottom: 0;
+  }
+
+  /* Put countdown & start exam CTA first on mobile */
+  .portal-shell .detail-grid {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  .portal-shell .detail-grid .start-panel {
+    order: -1;
+    max-width: none;
+    position: static;
+  }
+}
+
+@media (max-width: 640px) {
+  .portal-shell .container {
+    padding-inline: 14px;
+  }
+
+  .portal-shell .section {
+    padding-block: 18px calc(36px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .portal-shell .portal-page-bar {
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .portal-shell .portal-filter-bar {
+    width: 100%;
+  }
+
+  .portal-shell .portal-search-input {
+    width: 100%;
+    height: 42px;
+    font-size: 16px;
+  }
+
+  /* Single-row horizontally scrollable tabs on mobile */
+  .portal-shell .portal-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 2px;
+    margin-inline: -14px;
+    padding-inline: 14px;
+  }
+
+  .portal-shell .portal-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .portal-shell .portal-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 42px;
+    padding: 8px 12px;
+  }
+
+  /* Compact, smooth-scrolling tables on phones */
+  .portal-shell .portal-table {
+    min-width: 460px;
+    font-size: 0.86rem;
+  }
+
+  .portal-shell .portal-table thead th,
+  .portal-shell .portal-table tbody td {
+    padding: 10px;
+  }
+
+  /* Transform primary student list tables (Lịch học, Kỳ thi) into stacked cards on phones */
+  .portal-shell .portal-table.portal-table-cards {
+    min-width: 0;
+    width: 100%;
+    display: block;
+  }
+
+  .portal-shell .portal-table.portal-table-cards thead {
+    display: none;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left !important;
+    width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody td:first-child strong {
+    font-size: 0.95rem;
+    line-height: 1.4;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody td:last-child {
+    margin-top: 4px;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody td:last-child .button {
+    width: 100%;
+    justify-content: center;
+    min-height: 40px;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody td:last-child .portal-table-badges {
+    justify-content: flex-start !important;
+    width: 100%;
+  }
+
+  .portal-shell .portal-table.portal-table-cards tbody td:last-child .portal-table-badges .button {
+    flex: 1 1 auto;
+  }
+
+  .portal-shell .review-subtable {
+    min-width: 360px;
+  }
+
+  /* Comfortable touch targets on buttons */
+  .portal-shell .button:not(.button-small) {
+    min-height: 44px;
+  }
+
+  .portal-shell .button-small {
+    min-height: 36px;
+    padding-inline: 12px;
+  }
+
+  /* Student profile & attempt items */
+  .portal-shell .student-profile-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px;
+    gap: 12px 14px;
+  }
+
+  .portal-shell .attempt-item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  /* Login & Temp Register */
+  .portal-shell .login-page {
+    padding: 16px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+    align-items: flex-start;
+    padding-top: max(24px, 8dvh);
+  }
+
+  .portal-shell .login-panel {
+    padding: 22px 18px;
+  }
+
+  /* Results & Attempt Review on phones */
+  .portal-shell .vsat-result-card {
+    padding: 24px 18px;
+  }
+
+  .portal-shell .vsat-result-score {
+    font-size: 24px;
+  }
+
+  .review-topbar-inner {
+    padding-block: 10px;
+    gap: 8px;
+  }
+
+  .review-title {
+    font-size: 0.94rem;
+  }
+
+  .review-card,
+  .review-passage {
+    padding: 14px;
+  }
+
+  .review-option {
+    flex-wrap: wrap;
+    padding: 10px;
+  }
+
+  .review-option-markers {
+    width: 100%;
+    padding-left: 30px;
+  }
+
+  .review-jump-pill {
+    min-width: 34px;
+    height: 34px;
+  }
+
+  /* Modals on mobile */
+  .portal-shell .portal-modal-overlay {
+    padding: 10px;
+    align-items: flex-end;
+  }
+
+  .portal-shell .portal-modal-card {
+    max-height: 92dvh;
+    padding: 16px 14px calc(16px + env(safe-area-inset-bottom, 0px));
+    border-radius: 12px;
+  }
+
+  .first-login-modal {
+    width: calc(100vw - 24px);
+    padding: 20px 16px;
+  }
+}

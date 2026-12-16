@@ -216,14 +216,14 @@ export default function ContestsPage() {
           }
         />
       ) : (
-        <div style={{ display: 'grid', gap: '28px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '28px' }}>
           {running.length > 0 && (
             <section>
               <h2 style={{ marginBottom: '10px', fontSize: '1.05rem' }}>
                 Đang diễn ra ({running.length})
               </h2>
               <div className="portal-table-wrap">
-                <table className="portal-table">
+                <table className="portal-table portal-table-cards">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
@@ -275,7 +275,7 @@ export default function ContestsPage() {
                 Sắp diễn ra ({upcoming.length})
               </h2>
               <div className="portal-table-wrap">
-                <table className="portal-table">
+                <table className="portal-table portal-table-cards">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
@@ -323,7 +323,7 @@ export default function ContestsPage() {
                 Đã kết thúc ({ended.length})
               </h2>
               <div className="portal-table-wrap">
-                <table className="portal-table">
+                <table className="portal-table portal-table-cards">
                   <thead>
                     <tr>
                       <th>Kỳ thi</th>
@@ -422,7 +422,7 @@ export default function ContestsPage() {
               <p className="detail-mode-note">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
             ) : (
               <div className="portal-table-wrap">
-                <table className="portal-table">
+                <table className="portal-table portal-table-cards">
                   <thead>
                     <tr>
                       <th>Hạng</th>

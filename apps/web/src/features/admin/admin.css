@@ -1169,3 +1169,68 @@
     width: 100%;
   }
 }
+
+
+/* ==========================================================================
+   Admin & Teacher Mobile Polish (Phones <= 640px)
+   ========================================================================== */
+@media (max-width: 640px) {
+  .admin-main {
+    padding: 14px 12px calc(40px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .admin-panel,
+  .admin-card {
+    padding: 14px 12px;
+  }
+
+  .admin-subtabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    margin-inline: -12px;
+    padding-inline: 12px;
+  }
+
+  .admin-subtabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .admin-subtab {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 40px;
+  }
+
+  .admin-toolbar {
+    gap: 8px;
+  }
+
+  .admin-toolbar > *,
+  .admin-toolbar .admin-input,
+  .admin-toolbar .admin-select {
+    max-width: 100% !important;
+    flex: 1 1 100%;
+  }
+
+  .admin-inline-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .admin-table {
+    font-size: 0.84rem;
+  }
+
+  .admin-table thead th,
+  .admin-table tbody td {
+    padding: 9px 10px;
+  }
+
+  .admin-seg-control button {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+}
