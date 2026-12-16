@@ -271,7 +271,7 @@ export class AuthService {
     });
     if (!session || session.expiresAt.getTime() <= Date.now() || !session.user.active)
       throw new UnauthorizedException('Phiên đăng nhập đã hết hạn.');
-    req.user = await this.enrichUser(session.user);
+    req.user = publicUser(session.user);
     req.sessionId = session.id;
     req.csrfToken = session.csrfToken;
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
@@ -317,6 +317,12 @@ export class AuthService {
     return { loggedOut: true };
   }
 
+  async getEnrichedUser(userId: string): Promise<User> {
+    const u = await this.db.user.findUnique({ where: { id: userId } });
+    if (!u || !u.active) throw new UnauthorizedException('Phiên đăng nhập đã hết hạn.');
+    return this.enrichUser(u);
+  }
+
   async refresh(req: AuthRequest, res: Response) {
     const existing = await this.db.session.findUnique({
       where: { id: req.sessionId },
@@ -348,7 +354,8 @@ export class AuthService {
       throw new UnauthorizedException('Phiên đăng nhập không còn hiệu lực.');
     }
     this.cookie(res, raw);
-    return { user: req.user, csrfToken: csrf };
+    const enriched = await this.getEnrichedUser(req.user.id);
+    return { user: enriched, csrfToken: csrf };
   }
 
   async listPublicClasses() {
@@ -466,10 +473,15 @@ export class AuthService {
     const passwordHash = await hashPassword(plainPassword);
 
     await this.db.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: target.id },
+      const updated = await tx.user.updateMany({
+        where: { id: target.id, active: true, mustChangePassword: true, googleAccountId: null },
         data: { passwordHash, mustChangePassword: true },
       });
+      if (updated.count === 0) {
+        throw new ConflictException(
+          'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
+        );
+      }
       await tx.session.deleteMany({ where: { userId: target.id } });
       await tx.auditLog.create({
         data: {

@@ -2,6 +2,7 @@
 import { Fragment, useMemo, useState } from 'react';
 import katex from 'katex';
 import type { RichContent as Content } from '@/lib/types';
+import { HSCAListeningPlayer } from '@/exam-clients/hsca/HSCAMedia';
 
 type Segment =
   | { type: 'text'; value: string }
@@ -233,6 +234,14 @@ export function RichContent({ content }: { content: Content }) {
           alt={content.image!.alt || 'Hình minh họa câu hỏi'}
         />
       )}
+      {content.audio?.src &&
+        (content.audio.src.startsWith('/api/v1/uploads/') || content.audio.src.startsWith('/audio/')) && (
+          <HSCAListeningPlayer
+            src={content.audio.src}
+            title={content.audio.title}
+            maxPlays={content.audio.maxPlays}
+          />
+        )}
       {content.table && (
         <div className="table-scroll">
           <table>

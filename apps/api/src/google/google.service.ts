@@ -14,6 +14,7 @@ import {
 import type { Request, Response } from 'express';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DbService } from '../common/db.service.ts';
+import { decryptSecretToken, encryptSecretToken } from '../common/crypto.ts';
 import {
   computeAttendanceStatus,
   computeEffectiveSessionStatus,
@@ -1039,6 +1040,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       return { redirectTo: `${cfg.webOrigin}/admin?google=no_refresh_token` };
     }
 
+    const encryptedRefresh = encryptSecretToken(refreshToken);
+    const encryptedAccess = encryptSecretToken(tokenRes.data.access_token!);
     const tokenExpiresAt = new Date(Date.now() + (tokenRes.data.expires_in ?? 3500) * 1000);
     await this.db.$transaction(async (tx) => {
       await tx.googleIntegration.upsert({
@@ -1046,15 +1049,15 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         create: {
           id: 'default',
           email,
-          refreshToken,
-          accessToken: tokenRes.data.access_token!,
+          refreshToken: encryptedRefresh,
+          accessToken: encryptedAccess,
           tokenExpiresAt,
           connectedById: actorId,
         },
         update: {
           email,
-          refreshToken,
-          accessToken: tokenRes.data.access_token!,
+          refreshToken: encryptedRefresh,
+          accessToken: encryptedAccess,
           tokenExpiresAt,
           connectedById: actorId,
         },
@@ -1076,12 +1079,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     const existing = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
     if (existing?.refreshToken) {
       // Best-effort revoke at Google before deleting locally
+      const plainRefresh = decryptSecretToken(existing.refreshToken);
       await googleFetchJson(
         'https://oauth2.googleapis.com/revoke',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: existing.refreshToken }),
+          body: new URLSearchParams({ token: plainRefresh }),
         },
         8_000,
       ).catch(() => {});
@@ -1117,11 +1121,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       row.tokenExpiresAt &&
       row.tokenExpiresAt.getTime() > Date.now() + 60_000
     ) {
-      return row.accessToken;
+      return decryptSecretToken(row.accessToken);
     }
 
     if (this.refreshInFlight) return this.refreshInFlight;
 
+    const plainRefresh = decryptSecretToken(row.refreshToken);
     this.refreshInFlight = (async () => {
       const res = await googleFetchJson<{
         access_token?: string;
@@ -1133,7 +1138,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         body: new URLSearchParams({
           client_id: cfg.clientId,
           client_secret: cfg.clientSecret,
-          refresh_token: row.refreshToken,
+          refresh_token: plainRefresh,
           grant_type: 'refresh_token',
         }),
       });
@@ -1145,8 +1150,10 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       await this.db.googleIntegration.updateMany({
         where: { id: 'default' },
         data: {
-          accessToken: res.data.access_token,
-          ...(res.data.refresh_token ? { refreshToken: res.data.refresh_token } : {}),
+          accessToken: encryptSecretToken(res.data.access_token),
+          ...(res.data.refresh_token
+            ? { refreshToken: encryptSecretToken(res.data.refresh_token) }
+            : {}),
           tokenExpiresAt: new Date(Date.now() + (res.data.expires_in ?? 3500) * 1000),
         },
       });

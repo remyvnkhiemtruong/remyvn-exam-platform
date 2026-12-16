@@ -124,8 +124,9 @@ body:has(.sectioned-room) {
   border-radius: 13px;
   background: #686868;
   color: white;
-  min-width: 23px;
-  padding: 1px 4px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 2px 6px;
   font: 12px/18px Arial;
 }
 .sectioned-nav button.answered {
@@ -165,7 +166,7 @@ body:has(.sectioned-room) {
   overflow-wrap: anywhere;
 }
 .sectioned-answers button b {
-  color: #a11919;
+  color: #7f1d1d;
 }
 .sectioned-answers [role='status'] {
   font-size: 12px;

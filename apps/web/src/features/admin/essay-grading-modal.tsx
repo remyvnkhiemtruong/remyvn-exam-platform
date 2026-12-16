@@ -39,6 +39,14 @@ type GradingDetail = {
     currentComment?: string;
     currentRubric?: EssayRubricRecord | null;
   }>;
+  gradingHistory?: Array<{
+    id: string;
+    actor: string;
+    createdAt: string;
+    previousTotalPoints: number | null;
+    totalPoints: number | null;
+    reason: string;
+  }>;
 };
 
 type RubricSelections = Record<string, Record<string, 4 | 3 | 2 | 1 | 0>>;
@@ -94,6 +102,7 @@ export function EssayGradingModal({
   const [comments, setComments] = useState<Record<string, string>>({});
   const [useRubricMap, setUseRubricMap] = useState<Record<string, boolean>>({});
   const [rubricSelections, setRubricSelections] = useState<RubricSelections>({});
+  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -126,6 +135,7 @@ export function EssayGradingModal({
     setComments(initComments);
     setUseRubricMap(initMode);
     setRubricSelections(initSel);
+    setReason('');
     setError('');
   }, [detailQuery.data]);
 
@@ -215,6 +225,7 @@ export function EssayGradingModal({
           scores,
           comments: trimmedComments,
           rubrics: rubricsPayload,
+          ...(reason.trim() ? { reason: reason.trim() } : {}),
         }),
       });
       await queryClient.invalidateQueries({ queryKey: ['admin-attempt-grade', attemptId] });
@@ -490,6 +501,58 @@ export function EssayGradingModal({
                 </div>
               );
             })}
+
+            {detailQuery.data.grade && !detailQuery.data.grade.pendingManual && (
+              <label
+                style={{
+                  display: 'grid',
+                  gap: '5px',
+                  fontSize: '0.83rem',
+                  fontWeight: 600,
+                  color: 'var(--muted)',
+                }}
+              >
+                Lý do điều chỉnh điểm (tùy chọn — lưu vào lịch sử chấm)
+                <input
+                  className="admin-input"
+                  maxLength={500}
+                  placeholder="VD: Phúc khảo lại ý 2, bổ sung điểm sáng tạo..."
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </label>
+            )}
+
+            {detailQuery.data.gradingHistory && detailQuery.data.gradingHistory.length > 0 && (
+              <details className="admin-disclosure">
+                <summary>
+                  Lịch sử chấm & sửa điểm ({detailQuery.data.gradingHistory.length})
+                </summary>
+                <div className="admin-disclosure-body" style={{ display: 'grid', gap: '8px' }}>
+                  {detailQuery.data.gradingHistory.map((h) => (
+                    <div
+                      key={h.id}
+                      style={{
+                        fontSize: '0.82rem',
+                        paddingBottom: '6px',
+                        borderBottom: '1px dashed var(--border)',
+                      }}
+                    >
+                      <strong>{h.actor}</strong>{' '}
+                      <span className="admin-sub">
+                        · {new Date(h.createdAt).toLocaleString('vi-VN')}
+                      </span>
+                      <div>
+                        Tổng điểm:{' '}
+                        {h.previousTotalPoints !== null ? `${h.previousTotalPoints} → ` : ''}
+                        <strong>{h.totalPoints ?? '—'}</strong>
+                        {h.reason ? ` · Lý do: ${h.reason}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
 
             {error && (
               <div role="alert" className="admin-notice admin-notice-error">

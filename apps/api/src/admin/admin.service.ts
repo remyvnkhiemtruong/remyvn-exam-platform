@@ -9,6 +9,8 @@ import {
 import { Prisma } from '@prisma/client';
 import { randomInt } from 'node:crypto';
 import { DbService } from '../common/db.service.ts';
+import { buildCsvDocument } from '../common/csv.ts';
+import { createSeededRng, generateReadableSeed, seededShuffle } from '../common/prng.ts';
 import { hashPassword } from '../common/security.ts';
 import {
   getExamType,
@@ -155,6 +157,8 @@ export interface GenerateExamInput {
   shuffleOptions?: boolean;
   /** Mã đề đầu tiên (mặc định 101). */
   startCode?: number;
+  /** Mã seed giúp tái lập chính xác cùng bộ đề ngẫu nhiên. */
+  seed?: string;
   blueprint: Array<{
     kind: QuestionKind;
     count: number;
@@ -317,6 +321,18 @@ export class AdminService {
 
   async overview(actorId: string, actorRoles: string[]) {
     const isAdmin = actorRoles.includes('ADMIN');
+    const teacherStudentWhere: Prisma.UserWhereInput = !isAdmin
+      ? {
+          roles: { has: 'STUDENT' },
+          NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+          classMemberships: {
+            some: { onlineClass: { teachers: { some: { userId: actorId } } } },
+          },
+        }
+      : {};
+    const teacherAttemptWhere = isAdmin
+      ? ({ isPreview: false } as Prisma.ExamAttemptWhereInput)
+      : await this.teacherScopedAttemptWhere(actorId);
     const [
       totalUsers,
       activeUsers,
@@ -330,18 +346,21 @@ export class AdminService {
       subjectGroups,
       recentLogs,
     ] = await Promise.all([
-      this.db.user.count(),
-      this.db.user.count({ where: { active: true } }),
+      this.db.user.count({ where: teacherStudentWhere }),
+      this.db.user.count({ where: { ...teacherStudentWhere, active: true } }),
       this.db.user.count({
         where: {
+          ...teacherStudentWhere,
           roles: { has: 'STUDENT' },
           OR: [{ examAccess: true }, { classMemberships: { some: {} } }],
         },
       }),
       this.db.exam.count(),
       this.db.exam.count({ where: { published: true } }),
-      this.db.examAttempt.count({ where: { isPreview: false } }),
-      this.db.examAttempt.count({ where: { status: 'IN_PROGRESS', isPreview: false } }),
+      teacherAttemptWhere ? this.db.examAttempt.count({ where: teacherAttemptWhere }) : Promise.resolve(0),
+      teacherAttemptWhere
+        ? this.db.examAttempt.count({ where: { AND: [teacherAttemptWhere, { status: 'IN_PROGRESS' }] } })
+        : Promise.resolve(0),
       this.db.questionBankItem.count({ where: { active: true } }),
       this.db.questionBankItem.groupBy({
         by: ['kind'],
@@ -404,17 +423,28 @@ export class AdminService {
     actorRoles: string[],
   ) {
     const isAdmin = actorRoles.includes('ADMIN');
-    const teacherStudentScope: Prisma.UserWhereInput = !isAdmin
-      ? {
-          roles: { has: 'STUDENT' },
-          NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
-          classMemberships: {
-            some: { onlineClass: { teachers: { some: { userId: _actorId } } } },
+    const andFilters: Prisma.UserWhereInput[] = [];
+    if (!isAdmin) {
+      andFilters.push({
+        roles: { has: 'STUDENT' },
+        NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+        classMemberships: {
+          some: { onlineClass: { teachers: { some: { userId: _actorId } } } },
+        },
+      });
+    }
+    if (query.onlineClassId) {
+      andFilters.push({
+        classMemberships: {
+          some: {
+            classId: query.onlineClassId,
+            ...(!isAdmin ? { onlineClass: { teachers: { some: { userId: _actorId } } } } : {}),
           },
-        }
-      : {};
+        },
+      });
+    }
     const where: Prisma.UserWhereInput = {
-      ...teacherStudentScope,
+      ...(andFilters.length ? { AND: andFilters } : {}),
       ...(query.q
         ? {
             OR: [
@@ -428,15 +458,24 @@ export class AdminService {
         : {}),
       ...(query.grade ? { grade: query.grade } : {}),
       ...(query.className ? { className: { equals: query.className, mode: 'insensitive' } } : {}),
-      ...(query.onlineClassId
-        ? { classMemberships: { some: { classId: query.onlineClassId } } }
-        : {}),
       ...(query.examAccess === 'true'
         ? { examAccess: true }
         : query.examAccess === 'false'
           ? { examAccess: false }
           : {}),
       ...(isAdmin && query.role ? { roles: { has: query.role } } : {}),
+    };
+
+    const statsWhere: Prisma.UserWhereInput = {
+      roles: { has: 'STUDENT' },
+      NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+      ...(!isAdmin
+        ? {
+            classMemberships: {
+              some: { onlineClass: { teachers: { some: { userId: _actorId } } } },
+            },
+          }
+        : {}),
     };
 
     const [users, total, allStudentStats] = await this.db.$transaction([
@@ -472,10 +511,7 @@ export class AdminService {
       }),
       this.db.user.count({ where }),
       this.db.user.findMany({
-        where: {
-          roles: { has: 'STUDENT' },
-          NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
-        },
+        where: statsWhere,
         select: {
           grade: true,
           className: true,
@@ -1038,6 +1074,7 @@ export class AdminService {
           kind: e.kind,
           difficulty: e.difficulty,
           published: e.published,
+          lifecycleStatus: e.lifecycleStatus,
           answersPublished: e.answersPublished,
           accessMode: e.accessMode,
           grantCount: e._count.accessGrants,
@@ -1087,7 +1124,13 @@ export class AdminService {
       ...(input.year !== undefined ? { year: input.year } : {}),
       ...(input.kind !== undefined ? { kind: input.kind } : {}),
       ...(input.difficulty !== undefined ? { difficulty: input.difficulty } : {}),
-      ...(input.published !== undefined ? { published: input.published } : {}),
+      ...(input.published !== undefined
+        ? {
+            published: input.published,
+            lifecycleStatus: input.published ? 'PUBLISHED' : 'DRAFT',
+            archivedAt: null,
+          }
+        : {}),
       ...(input.answersPublished !== undefined ? { answersPublished: input.answersPublished } : {}),
       ...(input.reviewPolicy !== undefined ? { reviewPolicy: input.reviewPolicy } : {}),
       ...(input.releaseAt !== undefined
@@ -1232,12 +1275,15 @@ export class AdminService {
     kind?: string;
     difficulty?: string;
     topic?: string;
+    status?: 'ACTIVE' | 'ARCHIVED' | 'ALL';
     q?: string;
     page: number;
     pageSize: number;
   }) {
+    const activeFilter =
+      query.status === 'ARCHIVED' ? { active: false } : query.status === 'ALL' ? {} : { active: true };
     const where: Prisma.QuestionBankItemWhereInput = {
-      active: true,
+      ...activeFilter,
       ...(query.type ? { typeCode: query.type } : {}),
       ...(query.subject ? { subjectSlug: query.subject } : {}),
       ...(query.kind ? { kind: query.kind } : {}),
@@ -1729,6 +1775,8 @@ export class AdminService {
     const variantMode = input.variantMode ?? 'SAME_QUESTIONS';
     const shuffleOpts = input.shuffleOptions ?? variantCount > 1;
     const startCode = Math.max(1, Math.floor(input.startCode ?? 101));
+    const seed = input.seed?.trim() || generateReadableSeed();
+    const rng = createSeededRng(seed);
     const subject = await this.db.subject.findUnique({ where: { slug: input.subjectSlug } });
     if (!subject) throw new BadRequestException(`Không tìm thấy môn học "${input.subjectSlug}".`);
     const typeCode = input.typeCode.toUpperCase();
@@ -1757,6 +1805,7 @@ export class AdminService {
             ...difficultyWhere(rule.difficulty),
             ...(rule.topic?.trim() ? { topic: { contains: rule.topic.trim(), mode: 'insensitive' } } : {}),
           },
+          orderBy: { id: 'asc' },
         });
         return { rule, origIdx, pool };
       }),
@@ -1779,7 +1828,7 @@ export class AdminService {
             `Không đủ câu hỏi dạng ${QUESTION_KIND_LABELS[entry.rule.kind]} trong ngân hàng cho môn ${subject.name}: cần ${entry.rule.count}, hiện có ${available.length}.`,
           );
         }
-        const ranked = shuffle(available).sort(
+        const ranked = seededShuffle(available, rng).sort(
           (a, b) => (usage.get(a.id) ?? 0) - (usage.get(b.id) ?? 0),
         );
         const picked = ranked.slice(0, entry.rule.count);
@@ -2081,6 +2130,13 @@ export class AdminService {
         };
       });
 
+    const historyLogs = await this.db.auditLog.findMany({
+      where: { resourceId: attemptId, event: 'ADMIN_ATTEMPT_GRADED' },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+      include: { user: { select: { username: true, fullName: true } } },
+    });
+
     return {
       id: attempt.id,
       status: attempt.status,
@@ -2099,6 +2155,21 @@ export class AdminService {
       grade,
       maxPoints: attempt.version.maxPoints,
       essayQuestions,
+      gradingHistory: historyLogs.map((log) => {
+        const meta = (log.metadata ?? {}) as {
+          previousTotalPoints?: number | null;
+          totalPoints?: number | null;
+          reason?: string;
+        };
+        return {
+          id: log.id,
+          actor: log.user ? `${log.user.fullName} (${log.user.username})` : 'Hệ thống',
+          createdAt: log.createdAt.toISOString(),
+          previousTotalPoints: meta.previousTotalPoints ?? null,
+          totalPoints: meta.totalPoints ?? null,
+          reason: meta.reason ?? '',
+        };
+      }),
     };
   }
 
@@ -2109,6 +2180,7 @@ export class AdminService {
     scores: Record<string, number>,
     comments: Record<string, string> = {},
     rubrics: Record<string, import('../../../../packages/types/src/index.ts').EssayRubricRecord | null> = {},
+    reason?: string,
   ) {
     if (!Object.keys(scores).length) {
       throw new BadRequestException('Cần nhập điểm cho ít nhất một câu tự luận.');
@@ -2162,6 +2234,13 @@ export class AdminService {
         }
       }
 
+      const previousScores: Record<string, number | null> = {};
+      for (const qId of Object.keys(scores)) {
+        const prev = grade.questions.find((gq) => gq.questionId === qId);
+        previousScores[qId] = prev?.points ?? null;
+      }
+      const previousTotalPoints = grade.totalPoints;
+
       const nextQuestions = grade.questions.map((gq) => {
         const hasScore = Object.prototype.hasOwnProperty.call(scores, gq.questionId);
         const hasComment = Object.prototype.hasOwnProperty.call(comments, gq.questionId);
@@ -2210,19 +2289,34 @@ export class AdminService {
         data: { grade: json(nextGrade) },
       });
       const commentedCount = Object.values(comments).filter((c) => c.trim().length > 0).length;
+      const trimmedReason = reason?.trim() || undefined;
       await tx.auditLog.create({
         data: {
           userId: actorId,
           event: 'ADMIN_ATTEMPT_GRADED',
           resourceId: attemptId,
           metadata: {
+            previousScores,
             scores,
+            previousTotalPoints,
             commentedCount,
             totalPoints: nextGrade.totalPoints,
             pendingManual,
+            ...(trimmedReason ? { reason: trimmedReason } : {}),
           },
         },
       });
+      if (!pendingManual) {
+        await tx.notification.create({
+          data: {
+            userId: attempt.userId,
+            type: 'ESSAY_GRADED',
+            title: 'Bài tự luận của bạn đã được chấm điểm',
+            body: `Tổng điểm đạt được: ${nextGrade.totalPoints ?? 0} điểm. Bấm để xem chi tiết Rubric và nhận xét của giáo viên.`,
+            href: `/vsat/results/${attemptId}`,
+          },
+        });
+      }
 
       return { id: attemptId, grade: nextGrade };
     });
@@ -2270,5 +2364,343 @@ export class AdminService {
       });
     });
     return { unlinked: true };
+  }
+
+  async cloneQuestion(actorId: string, id: string) {
+    const src = await this.db.questionBankItem.findUnique({ where: { id } });
+    if (!src) throw new NotFoundException('Không tìm thấy câu hỏi trong ngân hàng.');
+    const created = await this.db.$transaction(async (tx) => {
+      const copy = await tx.questionBankItem.create({
+        data: {
+          typeCode: src.typeCode,
+          subjectSlug: src.subjectSlug,
+          kind: src.kind,
+          difficulty: src.difficulty,
+          topic: src.topic ? `${src.topic} (Bản sao)` : 'Bản sao',
+          tags: src.tags,
+          prompt: src.prompt as Prisma.InputJsonValue,
+          statements: src.statements === null ? Prisma.JsonNull : (src.statements as Prisma.InputJsonValue),
+          options: src.options === null ? Prisma.JsonNull : (src.options as Prisma.InputJsonValue),
+          items: src.items === null ? Prisma.JsonNull : (src.items as Prisma.InputJsonValue),
+          input: src.input === null ? Prisma.JsonNull : (src.input as Prisma.InputJsonValue),
+          maxPoints: src.maxPoints,
+          solution: src.solution as Prisma.InputJsonValue,
+          active: true,
+          createdById: actorId,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_QUESTION_CLONED',
+          resourceId: copy.id,
+          metadata: { sourceId: src.id, subjectSlug: src.subjectSlug, kind: src.kind },
+        },
+      });
+      return copy;
+    });
+    return { id: created.id, topic: created.topic };
+  }
+
+  async restoreQuestion(actorId: string, id: string) {
+    const existing = await this.db.questionBankItem.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Không tìm thấy câu hỏi.');
+    await this.db.$transaction(async (tx) => {
+      await tx.questionBankItem.update({ where: { id }, data: { active: true } });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_QUESTION_RESTORED',
+          resourceId: id,
+          metadata: { subjectSlug: existing.subjectSlug, kind: existing.kind },
+        },
+      });
+    });
+    return { restored: true, id };
+  }
+
+  async exportAttemptsCsv(
+    actorId: string,
+    actorRoles: string[],
+    filter: 'ALL' | 'PENDING' | 'GRADED' | 'IN_PROGRESS' = 'ALL',
+  ) {
+    const data = await this.listAttempts(200, actorId, actorRoles, filter);
+    const headers = [
+      'Họ và tên',
+      'Tên đăng nhập',
+      'Đề thi',
+      'Loại kỳ thi',
+      'Chế độ',
+      'Trạng thái',
+      'Điểm trắc nghiệm',
+      'Tổng điểm',
+      'Điểm tối đa',
+      'Chờ chấm tự luận',
+      'Thời gian bắt đầu',
+      'Thời gian nộp',
+    ];
+    const rows = data.items.map((a) => [
+      a.fullName,
+      a.username,
+      a.examTitle,
+      a.typeCode,
+      a.mode,
+      a.status,
+      a.autoPoints ?? '',
+      a.totalPoints ?? '',
+      a.maxPoints,
+      a.pendingManual ? 'Có' : 'Không',
+      a.startedAt,
+      a.submittedAt ?? '',
+    ]);
+    return buildCsvDocument(headers, rows);
+  }
+
+  async listAuditLogs(
+    actorId: string,
+    actorRoles: string[],
+    query: { event?: string; page: number; pageSize: number },
+  ) {
+    const isAdmin = actorRoles.includes('ADMIN');
+    const where: Prisma.AuditLogWhereInput = {
+      ...(!isAdmin ? { userId: actorId } : {}),
+      ...(query.event ? { event: query.event } : {}),
+    };
+    const [items, total] = await Promise.all([
+      this.db.auditLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+        include: { user: { select: { username: true, fullName: true } } },
+      }),
+      this.db.auditLog.count({ where }),
+    ]);
+    return {
+      total,
+      page: query.page,
+      pageSize: query.pageSize,
+      items: items.map((l) => ({
+        id: l.id,
+        event: l.event,
+        resourceId: l.resourceId,
+        metadata: l.metadata,
+        createdAt: l.createdAt.toISOString(),
+        actor: l.user ? `${l.user.fullName} (${l.user.username})` : 'Hệ thống',
+      })),
+    };
+  }
+
+  async transitionExamLifecycle(
+    actorId: string,
+    actorRoles: string[],
+    examId: string,
+    targetStatus: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'PUBLISHED' | 'ARCHIVED',
+    note?: string,
+  ) {
+    const isAdmin = actorRoles.includes('ADMIN');
+    const exam = await this.db.exam.findUnique({ where: { id: examId } });
+    if (!exam) throw new NotFoundException('Không tìm thấy đề thi.');
+
+    const current = (exam.lifecycleStatus || (exam.published ? 'PUBLISHED' : 'DRAFT')) as
+      | 'DRAFT'
+      | 'REVIEW'
+      | 'APPROVED'
+      | 'PUBLISHED'
+      | 'ARCHIVED';
+    const ALLOWED: Record<string, string[]> = {
+      DRAFT: ['REVIEW', 'PUBLISHED', 'ARCHIVED'],
+      REVIEW: ['APPROVED', 'DRAFT'],
+      APPROVED: ['PUBLISHED', 'REVIEW', 'DRAFT'],
+      PUBLISHED: ['ARCHIVED', 'DRAFT'],
+      ARCHIVED: ['DRAFT'],
+    };
+    if (!ALLOWED[current]?.includes(targetStatus)) {
+      throw new BadRequestException(
+        `Không thể chuyển trạng thái đề từ ${current} sang ${targetStatus}.`,
+      );
+    }
+    if (!isAdmin && targetStatus !== 'REVIEW') {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền duyệt, xuất bản hoặc lưu trữ đề thi.');
+    }
+
+    const updated = await this.db.$transaction(async (tx) => {
+      const next = await tx.exam.update({
+        where: { id: examId },
+        data: {
+          lifecycleStatus: targetStatus,
+          published: targetStatus === 'PUBLISHED',
+          archivedAt: targetStatus === 'ARCHIVED' ? new Date() : null,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_EXAM_LIFECYCLE_CHANGED',
+          resourceId: examId,
+          metadata: { from: current, to: targetStatus, ...(note?.trim() ? { note: note.trim() } : {}) },
+        },
+      });
+      return next;
+    });
+    return { id: updated.id, lifecycleStatus: updated.lifecycleStatus, published: updated.published };
+  }
+
+  async cloneExam(actorId: string, examId: string) {
+    const src = await this.db.exam.findUnique({
+      where: { id: examId },
+      include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+    });
+    if (!src || !src.versions[0]) throw new NotFoundException('Không tìm thấy đề thi để nhân bản.');
+    const latest = src.versions[0];
+    const created = await this.db.$transaction(async (tx) => {
+      const exam = await tx.exam.create({
+        data: {
+          typeCode: src.typeCode,
+          subjectSlug: src.subjectSlug,
+          title: `${src.title} (Bản sao)`,
+          year: src.year,
+          kind: 'PRACTICE',
+          difficulty: src.difficulty,
+          published: false,
+          lifecycleStatus: 'DRAFT',
+          reviewPolicy: src.reviewPolicy,
+          answersPublished: false,
+        },
+      });
+      const version = await tx.examVersion.create({
+        data: {
+          examId: exam.id,
+          version: 1,
+          structureVersion: latest.structureVersion,
+          uiVersion: latest.uiVersion,
+          minutes: latest.minutes,
+          maxPoints: latest.maxPoints,
+          source: latest.source,
+          description: latest.description,
+          paper: latest.paper as Prisma.InputJsonValue,
+          answerKey: latest.answerKey as Prisma.InputJsonValue,
+          scoringRule: latest.scoringRule as Prisma.InputJsonValue,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_EXAM_CLONED',
+          resourceId: exam.id,
+          metadata: { sourceExamId: src.id, title: exam.title },
+        },
+      });
+      return { exam, version };
+    });
+    return { id: created.exam.id, title: created.exam.title, versionId: created.version.id };
+  }
+
+  async exportExamJson(examId: string) {
+    const src = await this.db.exam.findUnique({
+      where: { id: examId },
+      include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+    });
+    if (!src || !src.versions[0]) throw new NotFoundException('Không tìm thấy đề thi.');
+    const latest = src.versions[0];
+    return {
+      title: src.title,
+      typeCode: src.typeCode,
+      subjectSlug: src.subjectSlug,
+      year: src.year,
+      kind: src.kind,
+      difficulty: src.difficulty,
+      minutes: latest.minutes,
+      maxPoints: latest.maxPoints,
+      source: latest.source,
+      description: latest.description,
+      paper: latest.paper,
+      answerKey: latest.answerKey,
+    };
+  }
+
+  async getExamAnalytics(examId: string) {
+    const exam = await this.db.exam.findUnique({
+      where: { id: examId },
+      include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+    });
+    if (!exam || !exam.versions[0]) throw new NotFoundException('Không tìm thấy đề thi.');
+    const latest = exam.versions[0];
+    const paper = latest.paper as unknown as Paper;
+
+    const attempts = await this.db.examAttempt.findMany({
+      where: {
+        isPreview: false,
+        status: { not: 'IN_PROGRESS' },
+        version: { examId },
+        user: { NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } } },
+      },
+      select: { grade: true },
+    });
+
+    const totals: number[] = [];
+    const qStats = new Map<
+      string,
+      { number: number; kind: string; maxPoints: number; attempts: number; correct: number; answered: number; sumPts: number }
+    >();
+    for (const q of paper.questions ?? []) {
+      qStats.set(q.id, {
+        number: q.number,
+        kind: q.kind,
+        maxPoints: q.maxPoints,
+        attempts: 0,
+        correct: 0,
+        answered: 0,
+        sumPts: 0,
+      });
+    }
+
+    for (const a of attempts) {
+      const g = a.grade as Grade | null;
+      if (!g) continue;
+      const score = g.totalPoints ?? g.autoPoints;
+      if (typeof score === 'number' && Number.isFinite(score)) totals.push(score);
+      for (const qg of g.questions ?? []) {
+        const st = qStats.get(qg.questionId);
+        if (!st) continue;
+        st.attempts++;
+        if (qg.answered) st.answered++;
+        if (qg.correct) st.correct++;
+        if (typeof qg.points === 'number') st.sumPts += qg.points;
+      }
+    }
+
+    totals.sort((a, b) => a - b);
+    const avg = totals.length ? round2(totals.reduce((s, x) => s + x, 0) / totals.length) : null;
+    const median = totals.length
+      ? round2(
+          totals.length % 2 === 1
+            ? totals[Math.floor(totals.length / 2)]!
+            : (totals[totals.length / 2 - 1]! + totals[totals.length / 2]!) / 2,
+        )
+      : null;
+
+    return {
+      examId: exam.id,
+      title: exam.title,
+      maxPoints: latest.maxPoints,
+      submittedCount: attempts.length,
+      avgScore: avg,
+      medianScore: median,
+      minScore: totals.length ? totals[0]! : null,
+      maxScore: totals.length ? totals[totals.length - 1]! : null,
+      questions: Array.from(qStats.entries())
+        .map(([questionId, st]) => ({
+          questionId,
+          number: st.number,
+          kind: st.kind,
+          maxPoints: st.maxPoints,
+          attempts: st.attempts,
+          correctRate: st.attempts ? Math.round((st.correct / st.attempts) * 100) : 0,
+          skipRate: st.attempts ? Math.round(((st.attempts - st.answered) / st.attempts) * 100) : 0,
+          avgPoints: st.attempts ? round2(st.sumPts / st.attempts) : 0,
+        }))
+        .sort((a, b) => a.number - b.number),
+    };
   }
 }

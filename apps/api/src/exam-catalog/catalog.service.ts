@@ -113,21 +113,22 @@ export class CatalogService {
 
   async subjects(code: string) {
     const type = await this.type(code);
-    return Promise.all(
-      type.subjects.map(
-        async (s) =>
-          ({
-            ...s,
-            examCount: await this.db.exam.count({
-              where: {
-                typeCode: type.code,
-                subjectSlug: s.slug,
-                published: true,
-                accessMode: 'OPEN_TO_ALLOWED',
-              },
-            }),
-          }) as Subject,
-      ),
+    const counts = await this.db.exam.groupBy({
+      by: ['subjectSlug'],
+      where: {
+        typeCode: type.code,
+        published: true,
+        accessMode: 'OPEN_TO_ALLOWED',
+      },
+      _count: { _all: true },
+    });
+    const countMap = new Map(counts.map((c) => [c.subjectSlug, c._count._all]));
+    return type.subjects.map(
+      (s) =>
+        ({
+          ...s,
+          examCount: countMap.get(s.slug) ?? 0,
+        }) as Subject,
     );
   }
 
@@ -282,46 +283,21 @@ export class CatalogService {
         },
       },
     };
-    const [runningContests, upcomingContests, virtualContests, endedContests] = await Promise.all([
-      this.db.contest.findMany({
-        where: {
-          examId: id,
-          published: true,
-          startsAt: { lte: now },
-          endsAt: { gte: now },
-        },
-        orderBy: { startsAt: 'desc' },
-        include: contestInclude,
-      }),
-      this.db.contest.findMany({
-        where: {
-          examId: id,
-          published: true,
-          startsAt: { gt: now },
-        },
-        orderBy: { startsAt: 'asc' },
-        include: contestInclude,
-      }),
-      this.db.contest.findMany({
-        where: {
-          examId: id,
-          published: true,
-          endsAt: { lt: now },
-          allowVirtualAfterEnd: true,
-        },
-        orderBy: { endsAt: 'desc' },
-        include: contestInclude,
-      }),
-      this.db.contest.findMany({
-        where: {
-          examId: id,
-          published: true,
-          endsAt: { lt: now },
-        },
-        orderBy: { endsAt: 'desc' },
-        include: contestInclude,
-      }),
-    ]);
+    const allContests = await this.db.contest.findMany({
+      where: { examId: id, published: true },
+      include: contestInclude,
+    });
+    const nowMs = now.getTime();
+    const runningContests = allContests
+      .filter((c) => c.startsAt.getTime() <= nowMs && c.endsAt.getTime() >= nowMs)
+      .sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime());
+    const upcomingContests = allContests
+      .filter((c) => c.startsAt.getTime() > nowMs)
+      .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+    const endedContests = allContests
+      .filter((c) => c.endsAt.getTime() < nowMs)
+      .sort((a, b) => b.endsAt.getTime() - a.endsAt.getTime());
+    const virtualContests = endedContests.filter((c) => c.allowVirtualAfterEnd);
 
     let actor: {
       id: string;

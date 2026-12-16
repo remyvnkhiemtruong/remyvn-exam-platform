@@ -1,6 +1,7 @@
 import { Catch, HttpException, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
 import { ZodError } from 'zod';
 import type { Response } from 'express';
+import type { RequestWithId } from './request-logger.middleware.ts';
 
 function prismaCode(error: unknown): string | null {
   if (
@@ -30,7 +31,9 @@ function sanitizeZodMessage(issueMsg: string | undefined): string {
 @Catch()
 export class ApiErrorFilter implements ExceptionFilter {
   catch(error: unknown, host: ArgumentsHost) {
-    const response = host.switchToHttp().getResponse<Response>();
+    const http = host.switchToHttp();
+    const response = http.getResponse<Response>();
+    const request = http.getRequest<RequestWithId>();
     if (response.headersSent) return;
 
     const pCode = prismaCode(error);
@@ -43,13 +46,15 @@ export class ApiErrorFilter implements ExceptionFilter {
             ? error.getStatus()
             : error && typeof error === 'object' && 'status' in error && error.status === 413
               ? 413
-              : pCode === 'P2002'
+              : pCode === 'P2002' || pCode === 'P2034'
                 ? 409
-                : pCode === 'P2003'
+                : pCode === 'P2003' || pCode === 'P2023'
                   ? 400
                   : pCode === 'P2025'
                     ? 404
-                    : 500;
+                    : pCode === 'P2024'
+                      ? 503
+                      : 500;
 
     const detail = error instanceof HttpException ? error.getResponse() : null;
     const message =
@@ -61,18 +66,29 @@ export class ApiErrorFilter implements ExceptionFilter {
             ? 'Dữ liệu tải lên vượt quá dung lượng cho phép.'
             : pCode === 'P2002'
               ? 'Dữ liệu bị trùng lặp với bản ghi đã tồn tại.'
-              : pCode === 'P2003'
-                ? 'Tham chiếu dữ liệu không hợp lệ hoặc không tồn tại.'
-                : pCode === 'P2025'
-                  ? 'Không tìm thấy bản ghi tương ứng.'
-                  : typeof detail === 'string'
-                    ? detail
-                    : detail && typeof detail === 'object' && 'message' in detail
-                      ? detail.message
-                      : 'Có lỗi máy chủ. Vui lòng thử lại.';
+              : pCode === 'P2034'
+                ? 'Xung đột cập nhật đồng thời. Vui lòng thử lại.'
+                : pCode === 'P2003' || pCode === 'P2023'
+                  ? 'Tham chiếu dữ liệu không hợp lệ hoặc không tồn tại.'
+                  : pCode === 'P2025'
+                    ? 'Không tìm thấy bản ghi tương ứng.'
+                    : pCode === 'P2024'
+                      ? 'Hệ thống cơ sở dữ liệu đang bận. Vui lòng thử lại sau giây lát.'
+                      : typeof detail === 'string'
+                        ? detail
+                        : detail && typeof detail === 'object' && 'message' in detail
+                          ? detail.message
+                          : 'Có lỗi máy chủ. Vui lòng thử lại.';
 
     if (status >= 500) {
-      const errObj = error instanceof Error ? { name: error.name, message: error.message } : { code: pCode };
+      const errObj = {
+        requestId: request?.requestId,
+        method: request?.method,
+        path: request?.originalUrl?.split('?')[0],
+        ...(error instanceof Error
+          ? { name: error.name, message: error.message }
+          : { code: pCode }),
+      };
       console.error('[ApiErrorFilter 500]', JSON.stringify(errObj));
     }
     response

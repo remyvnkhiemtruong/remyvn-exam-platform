@@ -65,10 +65,26 @@ const THREAD_INCLUDE = {
   },
 } satisfies Prisma.DiscussionThreadInclude;
 
-type PopulatedThread = Prisma.DiscussionThreadGetPayload<{ include: typeof THREAD_INCLUDE }>;
+const THREAD_SUMMARY_INCLUDE = {
+  student: THREAD_INCLUDE.student,
+  teacher: THREAD_INCLUDE.teacher,
+  onlineClass: THREAD_INCLUDE.onlineClass,
+  exam: THREAD_INCLUDE.exam,
+  _count: { select: { messages: true } },
+  messages: {
+    orderBy: { createdAt: 'desc' as const },
+    take: 1,
+    include: THREAD_INCLUDE.messages.include,
+  },
+} satisfies Prisma.DiscussionThreadInclude;
 
-function serializeThreadSummary(t: PopulatedThread) {
-  const lastMsg = t.messages[t.messages.length - 1] ?? null;
+type PopulatedThread = Prisma.DiscussionThreadGetPayload<{ include: typeof THREAD_INCLUDE }>;
+type SummaryThread = Prisma.DiscussionThreadGetPayload<{ include: typeof THREAD_SUMMARY_INCLUDE }>;
+
+function serializeThreadSummary(t: PopulatedThread | SummaryThread) {
+  const isSummary = '_count' in t;
+  const lastMsg = isSummary ? (t.messages[0] ?? null) : (t.messages[t.messages.length - 1] ?? null);
+  const messageCount = isSummary ? t._count.messages : t.messages.length;
   return {
     id: t.id,
     title: t.title,
@@ -91,7 +107,7 @@ function serializeThreadSummary(t: PopulatedThread) {
     teacher: t.teacher
       ? { id: t.teacher.id, username: t.teacher.username, fullName: t.teacher.fullName }
       : null,
-    messageCount: t.messages.length,
+    messageCount,
     lastMessage: lastMsg
       ? {
           id: lastMsg.id,
@@ -198,7 +214,7 @@ export class DiscussionService {
       where,
       orderBy: { lastMessageAt: 'desc' },
       take: 100,
-      include: THREAD_INCLUDE,
+      include: THREAD_SUMMARY_INCLUDE,
     });
     return {
       items: rows.map(serializeThreadSummary),
@@ -503,7 +519,7 @@ export class DiscussionService {
         },
         orderBy: [{ lastMessageAt: 'desc' }],
         take: 150,
-        include: THREAD_INCLUDE,
+        include: THREAD_SUMMARY_INCLUDE,
       }),
     ]);
 
@@ -576,6 +592,15 @@ export class DiscussionService {
           event: 'ADMIN_DISCUSSION_REPLIED',
           resourceId: threadId,
           metadata: { authorRole },
+        },
+      });
+      await tx.notification.create({
+        data: {
+          userId: thread.studentId,
+          type: 'DISCUSSION_REPLY',
+          title: `Giáo viên đã trả lời: ${thread.title}`,
+          body: clean.slice(0, 180),
+          href: '/discussions',
         },
       });
       return thread;

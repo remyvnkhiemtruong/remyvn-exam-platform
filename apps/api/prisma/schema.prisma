@@ -38,6 +38,7 @@ model User {
   studentThreads DiscussionThread[] @relation("StudentThreads")
   teacherThreads DiscussionThread[] @relation("TeacherThreads")
   discussionMessages DiscussionMessage[]
+  notifications Notification[]
   @@index([grade,className,examAccess])
   @@index([googleMeetUserId])
 }
@@ -81,6 +82,8 @@ model Exam {
   kind String
   difficulty String
   published Boolean @default(false)
+  lifecycleStatus String @default("DRAFT")
+  archivedAt DateTime?
   accessMode String @default("OPEN_TO_ALLOWED")
   accessCode String?
   reviewPolicy String @default("AFTER_SUBMISSION")
@@ -92,6 +95,7 @@ model Exam {
   accessGrants ExamAccessGrant[]
   discussions DiscussionThread[]
   @@index([published,typeCode,subjectSlug,year])
+  @@index([lifecycleStatus,updatedAt])
   @@index([updatedAt])
 }
 model ExamVersion {
@@ -141,6 +145,8 @@ model ExamAttempt {
   @@index([versionId,mode,status,startedAt])
   @@index([startedAt])
   @@index([contestId])
+  @@index([userId,status,mode])
+  @@index([isPreview,status,startedAt])
 }
 model AnswerRevision {
   id String @id @default(uuid())
@@ -208,6 +214,9 @@ model ExamAccessGrant {
   @@index([examId,userId])
   @@index([examId,className])
   @@index([examId,grade])
+  @@index([userId])
+  @@index([className])
+  @@index([grade])
 }
 
 model OnlineClass {
@@ -343,6 +352,7 @@ model Contest {
   @@index([published,startsAt,endsAt])
   @@index([examId,published,startsAt,endsAt])
   @@index([onlineClassId])
+  @@index([createdById])
 }
 
 model DiscussionThread {
@@ -384,4 +394,17 @@ model DiscussionMessage {
   createdAt DateTime @default(now())
   @@index([threadId,createdAt])
   @@index([authorId,createdAt])
+}
+
+model Notification {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  type String
+  title String
+  body String @default("")
+  href String @default("")
+  readAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId,readAt,createdAt])
 }

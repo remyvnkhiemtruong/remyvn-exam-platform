@@ -203,6 +203,7 @@ type AdminExamRow = {
   kind: string;
   difficulty: string;
   published: boolean;
+  lifecycleStatus?: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'PUBLISHED' | 'ARCHIVED';
   answersPublished?: boolean;
   accessCode?: string | null;
   releaseAt?: string | null;
@@ -612,6 +613,58 @@ export function AdminDashboard() {
       showMsg('error', e instanceof Error ? e.message : 'Đồng bộ thất bại.');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleTransitionLifecycle(
+    exam: AdminExamRow,
+    status: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'PUBLISHED' | 'ARCHIVED',
+  ) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/exams/${exam.id}/transition`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      });
+      showMsg('success', `Đã chuyển trạng thái đề "${exam.title}" sang ${status}.`);
+      refreshAll();
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Chuyển trạng thái thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCloneExam(exam: AdminExamRow) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api<{ id: string; title: string }>(`/admin/exams/${exam.id}/clone`, {
+        method: 'POST',
+        body: '{}',
+      });
+      showMsg('success', `Đã nhân bản đề "${res.title}".`);
+      refreshAll();
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Nhân bản đề thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportExamJson(exam: AdminExamRow) {
+    try {
+      const data = await api<Record<string, unknown>>(`/admin/exams/${exam.id}/export`);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${exam.id}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Xuất JSON thất bại.');
     }
   }
 
@@ -1616,9 +1669,25 @@ export function AdminDashboard() {
                       <td>
                         <div className="admin-tag-row">
                           <span
-                            className={`admin-tag ${exam.published ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                            className={`admin-tag ${
+                              exam.published
+                                ? 'admin-tag-success'
+                                : exam.lifecycleStatus === 'REVIEW'
+                                  ? 'admin-tag-warning'
+                                  : exam.lifecycleStatus === 'APPROVED'
+                                    ? 'admin-tag-info'
+                                    : 'admin-tag-muted'
+                            }`}
                           >
-                            {exam.published ? 'Đã xuất bản' : 'Bản nháp'}
+                            {exam.lifecycleStatus === 'REVIEW'
+                              ? 'Chờ duyệt'
+                              : exam.lifecycleStatus === 'APPROVED'
+                                ? 'Đã duyệt'
+                                : exam.lifecycleStatus === 'ARCHIVED'
+                                  ? 'Đã lưu trữ'
+                                  : exam.published
+                                    ? 'Đã xuất bản'
+                                    : 'Bản nháp'}
                           </span>
                           <span
                             className={`admin-tag ${exam.answersPublished ? 'admin-tag-info' : 'admin-tag-muted'}`}
@@ -1669,6 +1738,39 @@ export function AdminDashboard() {
                               {
                                 label: 'Phân quyền truy cập',
                                 onClick: () => void openExamAccessEditor(exam.id),
+                              },
+                              ...((exam.lifecycleStatus ?? (exam.published ? 'PUBLISHED' : 'DRAFT')) ===
+                              'DRAFT'
+                                ? [
+                                    {
+                                      label: 'Gửi duyệt đề',
+                                      onClick: () => void handleTransitionLifecycle(exam, 'REVIEW'),
+                                    },
+                                  ]
+                                : []),
+                              ...(isSuperAdmin && exam.lifecycleStatus === 'REVIEW'
+                                ? [
+                                    {
+                                      label: 'Phê duyệt đề',
+                                      onClick: () => void handleTransitionLifecycle(exam, 'APPROVED'),
+                                    },
+                                  ]
+                                : []),
+                              ...(isSuperAdmin && exam.lifecycleStatus !== 'ARCHIVED'
+                                ? [
+                                    {
+                                      label: 'Lưu trữ đề',
+                                      onClick: () => void handleTransitionLifecycle(exam, 'ARCHIVED'),
+                                    },
+                                  ]
+                                : []),
+                              {
+                                label: 'Nhân bản đề',
+                                onClick: () => void handleCloneExam(exam),
+                              },
+                              {
+                                label: 'Xuất JSON đề thi',
+                                onClick: () => void handleExportExamJson(exam),
                               },
                             ]}
                           />
@@ -1879,6 +1981,13 @@ export function AdminDashboard() {
                   </button>
                 </div>
                 <div className="admin-panel-head-actions">
+                  <a
+                    className="button button-secondary button-small"
+                    href={`/api/v1/admin/attempts/export?filter=${gradingFilter}`}
+                    download
+                  >
+                    Xuất Excel (CSV)
+                  </a>
                   <button
                     type="button"
                     className="button button-secondary button-small"

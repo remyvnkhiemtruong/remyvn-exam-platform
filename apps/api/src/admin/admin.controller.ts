@@ -10,8 +10,10 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
@@ -383,6 +385,33 @@ export class AdminController {
     return this.admin.updateExam(req.user.id, req.user.roles, id, input);
   }
 
+  @Post('exams/:id/transition')
+  transitionExamLifecycle(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = z
+      .object({
+        status: z.enum(['DRAFT', 'REVIEW', 'APPROVED', 'PUBLISHED', 'ARCHIVED']),
+        note: z.string().trim().max(500).optional(),
+      })
+      .strict()
+      .parse(body);
+    return this.admin.transitionExamLifecycle(req.user.id, req.user.roles, id, input.status, input.note);
+  }
+
+  @Post('exams/:id/clone')
+  cloneExam(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.admin.cloneExam(req.user.id, id);
+  }
+
+  @Get('exams/:id/export')
+  exportExam(@Param('id') id: string) {
+    return this.admin.exportExamJson(id);
+  }
+
+  @Get('exams/:id/analytics')
+  examAnalytics(@Param('id') id: string) {
+    return this.admin.getExamAnalytics(id);
+  }
+
   @Post('exams/import')
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   importExam(@Req() req: AuthRequest, @Body() body: unknown) {
@@ -434,6 +463,9 @@ export class AdminController {
       })
       .strict()
       .parse(body);
+    if ((input.kind === 'OFFICIAL' || input.kind === 'INTERNAL') && !req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền tạo đề thi chính thức hoặc nội bộ.');
+    }
     return this.admin.importExam(req.user.id, input as ImportExamInput);
   }
 
@@ -453,6 +485,7 @@ export class AdminController {
         variantMode: z.enum(['SAME_QUESTIONS', 'DISTINCT']).optional(),
         shuffleOptions: z.boolean().optional(),
         startCode: z.number().int().min(1).max(9999).optional(),
+        seed: z.string().trim().max(64).optional(),
         blueprint: z
           .array(
             z.object({
@@ -494,6 +527,7 @@ export class AdminController {
         kind: z.string().max(30).optional(),
         difficulty: z.string().max(30).optional(),
         topic: z.string().max(200).optional(),
+        status: z.enum(['ACTIVE', 'ARCHIVED', 'ALL']).optional(),
         q: z.string().max(120).optional(),
         page: z.coerce.number().int().min(1).max(10000).default(1),
         pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -505,6 +539,7 @@ export class AdminController {
       kind: query.kind || undefined,
       difficulty: query.difficulty || undefined,
       topic: query.topic || undefined,
+      status: query.status,
       q: query.q || undefined,
       page: query.page,
       pageSize: query.pageSize,
@@ -529,6 +564,16 @@ export class AdminController {
     return this.admin.deleteQuestion(req.user.id, req.user.roles, id);
   }
 
+  @Post('questions/:id/clone')
+  cloneQuestion(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.admin.cloneQuestion(req.user.id, id);
+  }
+
+  @Post('questions/:id/restore')
+  restoreQuestion(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.admin.restoreQuestion(req.user.id, id);
+  }
+
   @Get('attempts')
   listAttempts(@Req() req: AuthRequest, @Query() rawQuery: unknown) {
     const query = z
@@ -538,6 +583,35 @@ export class AdminController {
       })
       .parse(rawQuery);
     return this.admin.listAttempts(query.limit, req.user.id, req.user.roles, query.filter);
+  }
+
+  @Get('attempts/export')
+  async exportAttempts(
+    @Req() req: AuthRequest,
+    @Query() rawQuery: unknown,
+    @Res() res: Response,
+  ) {
+    const query = z
+      .object({
+        filter: z.enum(['ALL', 'PENDING', 'GRADED', 'IN_PROGRESS']).default('ALL'),
+      })
+      .parse(rawQuery);
+    const csv = await this.admin.exportAttemptsCsv(req.user.id, req.user.roles, query.filter);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="bang-diem-cham-bai.csv"');
+    res.send(csv);
+  }
+
+  @Get('audit-logs')
+  listAuditLogs(@Req() req: AuthRequest, @Query() rawQuery: unknown) {
+    const query = z
+      .object({
+        event: z.string().max(80).optional(),
+        page: z.coerce.number().int().min(1).default(1),
+        pageSize: z.coerce.number().int().min(1).max(100).default(30),
+      })
+      .parse(rawQuery);
+    return this.admin.listAuditLogs(req.user.id, req.user.roles, query);
   }
 
   @Get('attempts/:id')
@@ -578,6 +652,7 @@ export class AdminController {
         rubrics: z
           .record(z.string().min(1).max(100), rubricSchema.nullable())
           .optional(),
+        reason: z.string().trim().max(500).optional(),
       })
       .strict()
       .parse(body);
@@ -588,6 +663,7 @@ export class AdminController {
       input.scores,
       input.comments ?? {},
       input.rubrics ?? {},
+      input.reason,
     );
   }
 }

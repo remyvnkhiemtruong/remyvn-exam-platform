@@ -6,10 +6,14 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.ts';
 import { ApiErrorFilter } from './common/errors.ts';
+import { requestLoggerMiddleware } from './common/request-logger.middleware.ts';
 import type { Request, Response, NextFunction } from 'express';
 
 function routeMaxJsonBytes(reqPath: string): number {
   const path = reqPath.replace(/\/+$/, '');
+  if (path === '/api/v1/admin/uploads/audio' || path === '/api/v1/uploads/speaking-audio') {
+    return 16 * 1024 * 1024;
+  }
   if (path === '/api/v1/admin/uploads/image') return 8 * 1024 * 1024;
   if (path === '/api/v1/admin/exams/import' || path === '/api/v1/admin/questions/bulk-import') {
     return 4 * 1024 * 1024;
@@ -34,6 +38,7 @@ export async function createApp() {
   });
   app.set('trust proxy', 'loopback, linklocal, uniquelocal');
   app.setGlobalPrefix('api/v1');
+  app.use(requestLoggerMiddleware);
   app.use(
     helmet({ contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false }),
   );
@@ -51,7 +56,10 @@ export async function createApp() {
       !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
       (!req.headers.origin || !allowedOrigins.includes(req.headers.origin))
     )
-      return res.status(403).json({ error: { message: 'Nguồn yêu cầu không được cho phép.' } });
+      return res.status(403).json({
+        error: { status: 403, message: 'Nguồn yêu cầu không được cho phép.' },
+        serverTime: new Date().toISOString(),
+      });
     const contentLength = Number(req.headers['content-length'] ?? 0);
     if (Number.isFinite(contentLength) && contentLength > routeMaxJsonBytes(req.path)) {
       return res.status(413).json({
@@ -63,7 +71,7 @@ export async function createApp() {
   });
   // Route-scoped JSON body limit (also guards chunked requests without Content-Length)
   app.useBodyParser('json', {
-    limit: '8mb',
+    limit: '16mb',
     verify: (req: Request, _res: Response, buf: Buffer) => {
       if (buf.length > routeMaxJsonBytes(req.path)) {
         const err = new Error('Payload too large') as Error & { status?: number };
@@ -90,5 +98,9 @@ export async function createApp() {
   return app;
 }
 if (require.main === module) {
-  void createApp().then((app) => app.listen(Number(process.env.API_PORT ?? 4000), '0.0.0.0'));
+  void createApp().then(async (app) => {
+    const server = await app.listen(Number(process.env.API_PORT ?? 4000), '0.0.0.0');
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
+  });
 }

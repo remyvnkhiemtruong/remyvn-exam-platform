@@ -13,6 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AdminGuard } from '../admin/admin.guard.ts';
@@ -33,6 +34,7 @@ export class GoogleController {
   }
 
   @ApiCookieAuth('exam_session')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseGuards(AdminGuard)
   @Get('admin/google/auth-url')
   authUrl(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response) {
@@ -43,6 +45,7 @@ export class GoogleController {
   }
 
   @ApiCookieAuth('exam_session')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseGuards(AuthGuard)
   @Get('auth/google/link-url')
   userLinkUrl(

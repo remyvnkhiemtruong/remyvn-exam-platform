@@ -276,6 +276,7 @@ export function useExamSession(
           await clearDraft(a.candidate.id, a.id).catch(() => undefined);
         }
         router.replace(`/${slug}/results/${attemptId}`);
+        return;
       } catch (e) {
         if (e instanceof ApiError && e.status === 409) {
           try {
@@ -293,7 +294,6 @@ export function useExamSession(
           e instanceof Error ? e.message : 'Chưa nhận được xác nhận nộp bài. Vui lòng thử lại.',
         );
         setSubmitting(false);
-      } finally {
         submittingRef.current = false;
       }
     },

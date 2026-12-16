@@ -38,7 +38,7 @@ export function VSATHeader({
         <span>{attempt.candidate.fullName}</span>
       </div>
       <div className="room-header-actions">
-        <button className="room-back" onClick={onBack}>
+        <button type="button" className="room-back" onClick={onBack}>
           ← Quay lại
         </button>
         <div className="room-subject">
@@ -50,10 +50,10 @@ export function VSATHeader({
           aria-label={`Thời gian còn lại ${formatTime(seconds)}`}
           className={seconds < 300 ? 'room-timer urgent' : 'room-timer'}
         >
-          <Hourglass size={18} />
+          <Hourglass size={18} aria-hidden="true" />
           {formatTime(seconds)}
         </div>
-        <button className="room-submit" disabled={disabled} onClick={onSubmit}>
+        <button type="button" className="room-submit" disabled={disabled} onClick={onSubmit}>
           NỘP BÀI
         </button>
       </div>

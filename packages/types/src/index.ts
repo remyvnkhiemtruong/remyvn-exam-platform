@@ -6,6 +6,7 @@ export type RichContent = {
   text: string;
   formula?: string;
   image?: { src: string; alt: string };
+  audio?: { src: string; title?: string; maxPlays?: number; durationSec?: number };
   table?: string[][];
 };
 export interface Question {

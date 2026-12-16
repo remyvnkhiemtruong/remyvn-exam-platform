@@ -1,15 +1,38 @@
-# Security implementation and limits
+# Security Implementation and Posture
 
-Passwords use scrypt with random salt, N=32768, r=8, p=1 and 64-byte output. Session secrets are random 32-byte values; only a SHA-256 digest is stored in PostgreSQL. Sessions expire after 12 hours. Login replaces prior sessions for that user. Cookies are HttpOnly, SameSite=Strict and Secure in production. Production startup requires an HTTPS WEB_ORIGIN.
+## Authentication, Sessions & Cookies
 
-Origin checking and per-session CSRF tokens protect writes. Nest throttling limits requests; login has a lower limit and unknown-user passwords still incur a scrypt derivation. Frontend CSP uses per-request nonces and denies frames, objects, remote fonts and remote scripts. Portal rendering is dynamic so framework scripts can receive request nonces. Helmet adds API headers. Public questions are plain structured text, not arbitrary HTML; KaTeX uses trust=false and images are restricted to local `/images/` paths. Prisma parameterizes queries and the attempt row lock uses tagged `$queryRaw` parameters.
+- Passwords use Node `scrypt` (`N=32768`, `r=8`, `p=1`, 16-byte random salt, 64-byte derived key) compared with `timingSafeEqual`. Unknown usernames still execute a dummy `scrypt` derivation to reduce timing side channels.
+- Session secrets are 32-byte cryptographically random values; only SHA-256 digests are stored in PostgreSQL (`Session.tokenHash`).
+- Session cookies (`exam_session`) are set with `HttpOnly`, **`SameSite=Lax`** (required to preserve authentication across Google OAuth redirect callbacks), and `Secure` in production.
+- Idle session TTL is **12 hours**; rolling refresh (`/api/v1/auth/refresh`) extends sessions up to a hard maximum lifetime of **7 days** (`MAX_SESSION_AGE_MS`). Login and password changes rotate tokens and revoke prior sessions for that user.
+- Production startup requires HTTPS `WEB_ORIGIN` and `DATABASE_URL`.
 
-Attempts require ownership on every read, write, event, result and review. No client-provided deadline is accepted. Answer PATCH locks the row and validates the revision and deadline; submission locks the same row and stores the grade transactionally. One terminal submission exists per attempt. Published snapshots cannot be modified by the database role through ordinary UPDATE/DELETE. Active payloads do not include private answer keys.
+## CSRF, Origin & Rate Limiting
 
-Visibility/focus/fullscreen events are low-confidence technical events, not automatic accusations. No camera, microphone or screen recording is used. Audit metadata excludes response text and passwords. AnswerRevision is a protected academic record, not a public log.
+- All non-`GET/HEAD/OPTIONS` API requests are validated against an exact `Origin` allowlist **before** JSON body parsing, plus a constant-time (`timingSafeEqual`) per-session `X-CSRF-Token` header check on authenticated writes.
+- Global rate limiting (`@nestjs/throttler`) uses a **Redis-backed `RedisThrottlerStorage`** when `REDIS_URL` is configured, with automatic in-memory fallback when Redis is unset or transiently unavailable. Stricter per-route throttles protect `/auth/login`, `/auth/change-password`, `/auth/register-temp`, `/auth/google/link-url`, and `/admin/google/auth-url`.
+- `trust proxy` is restricted to `loopback, linklocal, uniquelocal`.
 
-## Before production
+## RBAC & Data Access Isolation
 
-The implementation is not a completed security audit. Dependency audit and end-to-end tests are blocked in the handoff environment. A real lockfile, patched dependency graph, TLS, database least-privilege roles, encrypted off-host backups, a shared rate limiter and realistic load tests remain necessary. Redis is not yet a shared throttle store. Running multiple API instances behind an unreviewed proxy can affect rate limiting; do not blindly trust X-Forwarded-For.
+- Roles (`ADMIN`, `TEACHER`, `STUDENT`) are enforced strictly at the API layer (`AuthGuard`, `AdminGuard`, and service-level class/attempt ownership checks).
+- `TEACHER` accounts are scoped to students, online classes, attendance, discussions, and grading attempts belonging to classes they are assigned to (`OnlineClassTeacher`), and are blocked from mutating `OFFICIAL`/`INTERNAL` exams, global exam-type settings, or other teachers' classes.
+- First-login onboarding is enforced server-side: accounts with `mustChangePassword=true` can only access `/auth/me`, `/auth/change-password`, and `/auth/logout`; accounts requiring Google linking (`mustLinkGoogle=true`) can only access onboarding routes until linked.
 
-There is no teacher/admin UI, manual-grade publishing workflow, password-reset UI or data-retention scheduler in this phase. Do not seed test users in production. Browser drafts reside on the device; a shared browser profile is not an isolation boundary. A conflict draft currently needs assisted recovery. The site makes no claim of absolute anti-cheat protection.
+## Exam Integrity & Content Security
+
+- Attempts require ownership on every read, autosave, event, submission, result, and review. No client-provided deadline is trusted; server-side `FOR UPDATE` row locks enforce revision ordering, deadline checks, and single terminal submission.
+- Published `ExamVersion` snapshots are immutable; active attempt payloads never include private answer keys or solutions. Answer review (`/review`) is gated by explicit Admin/Teacher `answersPublished` publication.
+- Frontend CSP (`apps/web/src/proxy.ts`) uses per-request nonces and denies frames, objects, remote fonts, and remote scripts. KaTeX renders with `trust: false`.
+- Uploaded question images (`/api/v1/uploads/<uuid>.<ext>`) are validated by MIME allowlist, size limit (≤ 5 MB), magic bytes (`PNG/JPEG/GIF/WEBP`), UUID filename, and served with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`.
+
+## Google Integration
+
+- Google OAuth callbacks bind HMAC-signed `state`, single-use server nonce, and an `HttpOnly` cookie nonce verified with `timingSafeEqual`.
+- Institutional Google OAuth `refreshToken` and `accessToken` support AES-256-GCM encryption at rest when `GOOGLE_TOKEN_ENCRYPTION_KEY` is configured (`apps/api/src/common/crypto.ts`).
+
+## Remaining Operational Conditions
+
+- Do not claim formal security certification without an independent penetration test and full dependency audit.
+- Configure `GOOGLE_TOKEN_ENCRYPTION_KEY` and `GOOGLE_STATE_SECRET` in production environments, enforce encrypted off-host database backups, and run load tests in a dedicated staging environment before scaling beyond a single VPS instance.

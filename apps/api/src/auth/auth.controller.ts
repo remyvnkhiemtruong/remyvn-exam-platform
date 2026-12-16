@@ -18,8 +18,9 @@ export class AuthController {
       .parse(body);
     return this.auth.login(input.username, input.password, req, res);
   }
-  @Get('me') @UseGuards(AuthGuard) me(@Req() req: AuthRequest) {
-    return { user: req.user, csrfToken: req.csrfToken };
+  @Get('me') @UseGuards(AuthGuard) async me(@Req() req: AuthRequest) {
+    const user = await this.auth.getEnrichedUser(req.user.id);
+    return { user, csrfToken: req.csrfToken };
   }
   @Post('logout') @UseGuards(AuthGuard) logout(
     @Req() req: AuthRequest,

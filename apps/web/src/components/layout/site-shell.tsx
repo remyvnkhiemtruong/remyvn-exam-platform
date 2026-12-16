@@ -9,6 +9,7 @@ import { ApiError, api, setCsrfToken } from '@/lib/api';
 import { site } from '@/lib/site';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
 import { GoogleLinkModal } from '@/components/google-link-modal';
+import { NotificationBell } from '@/components/notification-bell';
 
 export function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
@@ -193,7 +194,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
                 onClick={() => setMenu(false)}
                 aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
               >
-                Quản trị
+                {user.data?.roles.includes('ADMIN') ? 'Quản trị' : 'Giáo viên'}
               </Link>
             ) : user.data ? (
               <>
@@ -232,6 +233,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
             ) : null}
           </nav>
           <div className="header-actions">
+            <NotificationBell enabled={Boolean(user.data) && !onboardingBlocked} />
             <button
               type="button"
               className="icon-button"

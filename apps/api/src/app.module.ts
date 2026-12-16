@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { DbService } from './common/db.service.ts';
+import { RedisThrottlerStorage } from './common/redis-throttler.storage.ts';
 import { AuthService } from './auth/auth.service.ts';
 import { AuthGuard } from './auth/auth.guard.ts';
 import { AuthController } from './auth/auth.controller.ts';
@@ -22,8 +23,15 @@ import { GoogleService } from './google/google.service.ts';
 import { GoogleController } from './google/google.controller.ts';
 import { DiscussionService } from './discussions/discussion.service.ts';
 import { DiscussionController } from './discussions/discussion.controller.ts';
+import { NotificationService } from './notifications/notification.service.ts';
+import { NotificationController } from './notifications/notification.controller.ts';
 @Module({
-  imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 240 }])],
+  imports: [
+    ThrottlerModule.forRoot({
+      throttlers: [{ ttl: 60000, limit: 240 }],
+      storage: new RedisThrottlerStorage(),
+    }),
+  ],
   controllers: [
     AuthController,
     CatalogController,
@@ -35,6 +43,7 @@ import { DiscussionController } from './discussions/discussion.controller.ts';
     UploadController,
     GoogleController,
     DiscussionController,
+    NotificationController,
   ],
   providers: [
     DbService,
@@ -48,6 +57,7 @@ import { DiscussionController } from './discussions/discussion.controller.ts';
     ContestService,
     GoogleService,
     DiscussionService,
+    NotificationService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })
