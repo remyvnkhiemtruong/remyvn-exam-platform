@@ -45,6 +45,7 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
         body: JSON.stringify({
           mode: effectiveMode,
           idempotencyKey: key.current,
+          ...(exam.contest?.id ? { contestId: exam.contest.id } : {}),
           ...(needsCode ? { accessCode: accessCode.trim() } : {}),
         }),
       });

@@ -295,7 +295,7 @@ export default function DiscussionsPage() {
           }
         />
       ) : (
-        <div style={{ display: 'grid', gap: '20px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '20px' }}>
           {composerOpen && (
             <section
               style={{

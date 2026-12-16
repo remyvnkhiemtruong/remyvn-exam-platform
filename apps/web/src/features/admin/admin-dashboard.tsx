@@ -55,6 +55,7 @@ import './admin.css';
 type AdminTab =
   | 'overview'
   | 'contests'
+  | 'grading'
   | 'exams'
   | 'online-classes'
   | 'discussions'
@@ -278,6 +279,7 @@ type AdminAttemptRow = {
   mode: string;
   status: string;
   startedAt: string;
+  submittedAt?: string | null;
   autoPoints: number | null;
   totalPoints?: number | null;
   pendingManual?: boolean;
@@ -348,7 +350,7 @@ export function AdminDashboard() {
   const overviewQuery = useQuery({
     queryKey: ['admin-overview'],
     queryFn: () => api<OverviewResponse>('/admin/overview'),
-    enabled: isAdmin,
+    enabled: isAdmin && tab === 'overview',
   });
 
   const discussionsBadgeQuery = useQuery({
@@ -375,11 +377,30 @@ export function AdminDashboard() {
     enabled: isAdmin && tab === 'exams',
   });
 
+  // Grading & Attempts
+  const [gradingFilter, setGradingFilter] = useState<'PENDING' | 'ALL' | 'GRADED' | 'IN_PROGRESS'>('PENDING');
+  const [gradingSearch, setGradingSearch] = useState('');
+  const [gradingExamFilter, setGradingExamFilter] = useState('');
   const attemptsQuery = useQuery({
-    queryKey: ['admin-attempts'],
-    queryFn: () => api<{ items: AdminAttemptRow[] }>('/admin/attempts?limit=30'),
-    enabled: isAdmin && tab === 'exams',
+    queryKey: ['admin-attempts', gradingFilter],
+    queryFn: () =>
+      api<{
+        items: AdminAttemptRow[];
+        stats?: {
+          pendingCount: number;
+          gradedCount: number;
+          inProgressCount: number;
+          totalCount: number;
+        };
+      }>(`/admin/attempts?limit=200&filter=${gradingFilter}`),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
   });
+  const pendingGradingCount =
+    attemptsQuery.data?.stats?.pendingCount ??
+    (attemptsQuery.data?.items ?? []).filter(
+      (a) => a.pendingManual && a.status !== 'IN_PROGRESS',
+    ).length;
 
   // Question bank
   const [bankSubject, setBankSubject] = useState('toan');
@@ -1163,6 +1184,10 @@ export function AdminDashboard() {
       title: 'Quản lý kỳ thi',
       subtitle: 'Quản lý lịch thi, khung giờ, mã truy cập và bảng xếp hạng',
     },
+    grading: {
+      title: 'Chấm bài',
+      subtitle: 'Chấm điểm tự luận, ghi nhận xét và theo dõi kết quả bài làm của học sinh',
+    },
     exams: {
       title: 'Ngân hàng đề thi',
       subtitle: 'Kho lưu trữ đề thi đã nhập và sinh ngẫu nhiên để gắn vào kỳ thi',
@@ -1212,6 +1237,7 @@ export function AdminDashboard() {
           label: 'GIẢNG DẠY & THI CỬ',
           items: [
             { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
+            { id: 'grading', label: 'Chấm bài', icon: FileCheck2 },
             { id: 'online-classes', label: 'Lớp học trực tuyến', icon: GraduationCap },
             { id: 'discussions', label: 'Trao đổi với giáo viên', icon: MessageSquare },
           ],
@@ -1242,6 +1268,7 @@ export function AdminDashboard() {
           label: 'GIẢNG DẠY & THI CỬ',
           items: [
             { id: 'online-classes', label: 'Lớp học của tôi', icon: GraduationCap },
+            { id: 'grading', label: 'Chấm bài', icon: FileCheck2 },
             { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
             { id: 'discussions', label: 'Trao đổi với giáo viên', icon: MessageSquare },
           ],
@@ -1327,6 +1354,9 @@ export function AdminDashboard() {
                       {(!sidebarCollapsed || mobileDrawerOpen) && (
                         <>
                           <span>{item.label}</span>
+                          {item.id === 'grading' && pendingGradingCount > 0 && (
+                            <span className="admin-nav-badge">{pendingGradingCount}</span>
+                          )}
                           {item.id === 'discussions' && openDiscussionsCount > 0 && (
                             <span className="admin-nav-badge">{openDiscussionsCount}</span>
                           )}
@@ -1752,99 +1782,243 @@ export function AdminDashboard() {
               </div>
             )}
           </section>
+        </>
+        );
+      })()}
 
-          <section className="admin-panel">
-            <h2>Lượt làm bài gần đây</h2>
-            <div className="admin-table-wrap">
-              <table className="admin-table">
-                <thead>
-                  <tr>
-                    <th>Thí sinh</th>
-                    <th>Đề thi</th>
-                    <th>Chế độ</th>
-                    <th>Trạng thái</th>
-                    <th>Điểm số</th>
-                    <th>Bắt đầu</th>
-                    <th>Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {attemptsQuery.isPending && (
+      {/* TAB: GRADING (TEACHER & ADMIN) */}
+      {tab === 'grading' && (() => {
+        const allAttempts = attemptsQuery.data?.items ?? [];
+        const stats = attemptsQuery.data?.stats;
+        const pendingCount =
+          stats?.pendingCount ??
+          allAttempts.filter((a) => a.pendingManual && a.status !== 'IN_PROGRESS').length;
+        const gradedCount =
+          stats?.gradedCount ??
+          allAttempts.filter((a) => !a.pendingManual && a.status !== 'IN_PROGRESS').length;
+        const inProgressCount =
+          stats?.inProgressCount ??
+          allAttempts.filter((a) => a.status === 'IN_PROGRESS').length;
+        const totalCount = stats?.totalCount ?? allAttempts.length;
+        const uniqueExams = Array.from(new Set(allAttempts.map((a) => a.examTitle))).sort();
+
+        const filteredAttempts = allAttempts.filter((a) => {
+          if (gradingExamFilter && a.examTitle !== gradingExamFilter) {
+            return false;
+          }
+          if (gradingSearch.trim()) {
+            const q = gradingSearch.trim().toLowerCase();
+            return (
+              a.fullName.toLowerCase().includes(q) ||
+              a.username.toLowerCase().includes(q) ||
+              a.examTitle.toLowerCase().includes(q)
+            );
+          }
+          return true;
+        });
+
+        return (
+          <>
+            <div className="admin-metric-strip">
+              <div className="admin-metric-cell">
+                <span className="admin-metric-label">Chờ chấm tự luận</span>
+                <strong
+                  className="admin-metric-value"
+                  style={pendingCount > 0 ? { color: 'var(--portal-error)' } : undefined}
+                >
+                  {pendingCount}
+                </strong>
+                <span className="admin-metric-sub">Cần giáo viên chấm điểm & nhận xét</span>
+              </div>
+              <div className="admin-metric-cell">
+                <span className="admin-metric-label">Đã chấm hoàn tất</span>
+                <strong className="admin-metric-value">{gradedCount}</strong>
+                <span className="admin-metric-sub">Đã có điểm tổng kết</span>
+              </div>
+              <div className="admin-metric-cell">
+                <span className="admin-metric-label">Đang làm bài</span>
+                <strong className="admin-metric-value">{inProgressCount}</strong>
+                <span className="admin-metric-sub">Học sinh chưa nộp bài</span>
+              </div>
+            </div>
+
+            <section className="admin-panel">
+              <div className="admin-panel-head">
+                <div className="admin-seg-control" role="tablist" aria-label="Lọc bài làm">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={gradingFilter === 'PENDING'}
+                    onClick={() => setGradingFilter('PENDING')}
+                  >
+                    Chờ chấm ({pendingCount})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={gradingFilter === 'ALL'}
+                    onClick={() => setGradingFilter('ALL')}
+                  >
+                    Tất cả ({totalCount})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={gradingFilter === 'GRADED'}
+                    onClick={() => setGradingFilter('GRADED')}
+                  >
+                    Đã chấm ({gradedCount})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={gradingFilter === 'IN_PROGRESS'}
+                    onClick={() => setGradingFilter('IN_PROGRESS')}
+                  >
+                    Đang làm ({inProgressCount})
+                  </button>
+                </div>
+                <div className="admin-panel-head-actions">
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => void attemptsQuery.refetch()}
+                  >
+                    Tải lại
+                  </button>
+                </div>
+              </div>
+
+              <div className="admin-toolbar">
+                <input
+                  className="admin-input"
+                  style={{ minWidth: '240px', flex: '1 1 240px', maxWidth: '360px' }}
+                  placeholder="Tìm tên học sinh, tài khoản hoặc tên đề..."
+                  value={gradingSearch}
+                  onChange={(e) => setGradingSearch(e.target.value)}
+                />
+                <select
+                  className="admin-select"
+                  value={gradingExamFilter}
+                  onChange={(e) => setGradingExamFilter(e.target.value)}
+                >
+                  <option value="">Tất cả đề thi</option>
+                  {uniqueExams.map((title) => (
+                    <option key={title} value={title}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
                     <tr>
-                      <td colSpan={7} className="admin-table-empty">
-                        Đang tải lượt làm bài...
-                      </td>
+                      <th>Thí sinh</th>
+                      <th>Đề thi</th>
+                      <th>Chế độ</th>
+                      <th>Trạng thái</th>
+                      <th className="admin-cell-num">Điểm số</th>
+                      <th>Thời gian</th>
+                      <th className="admin-cell-actions">Thao tác</th>
                     </tr>
-                  )}
-                  {attemptsQuery.error && (
-                    <tr>
-                      <td colSpan={7} className="admin-table-empty">
-                        Không tải được danh sách lượt làm bài.{' '}
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          onClick={() => void attemptsQuery.refetch()}
-                        >
-                          Thử lại
-                        </button>
-                      </td>
-                    </tr>
-                  )}
-                  {(attemptsQuery.data?.items ?? []).map((a) => {
-                    const shownScore =
-                      a.totalPoints !== undefined && a.totalPoints !== null
-                        ? a.totalPoints
-                        : a.autoPoints;
-                    return (
-                      <tr key={a.id}>
-                        <td>
-                          {a.fullName}
-                          <span className="admin-subtext">{a.username}</span>
-                        </td>
-                        <td>{a.examTitle}</td>
-                        <td>{MODE_LABELS[a.mode] ?? a.mode}</td>
-                        <td>
-                          {a.pendingManual ? (
-                            <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
-                          ) : (
-                            <span className="admin-tag">
-                              {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
-                            </span>
-                          )}
-                        </td>
-                        <td>{shownScore !== null ? `${shownScore} / ${a.maxPoints}` : '—'}</td>
-                        <td>{formatDateTimeShort(a.startedAt)}</td>
-                        <td>
-                          {a.status !== 'IN_PROGRESS' && (
-                            <button
-                              type="button"
-                              className={`button button-small ${
-                                a.pendingManual ? 'button-primary' : 'button-secondary'
-                              }`}
-                              onClick={() => setGradingAttemptId(a.id)}
-                            >
-                              <FileCheck2 size={14} />{' '}
-                              {a.pendingManual ? 'Chấm tự luận' : 'Xem / Sửa điểm'}
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {!attemptsQuery.isPending &&
-                    !attemptsQuery.error &&
-                    !(attemptsQuery.data?.items ?? []).length && (
+                  </thead>
+                  <tbody>
+                    {attemptsQuery.isPending && (
                       <tr>
                         <td colSpan={7} className="admin-table-empty">
-                          Chưa có lượt làm bài nào.
+                          Đang tải danh sách bài làm...
                         </td>
                       </tr>
                     )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>
+                    {attemptsQuery.error && (
+                      <tr>
+                        <td colSpan={7} className="admin-table-empty">
+                          Không tải được danh sách bài làm.{' '}
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => void attemptsQuery.refetch()}
+                          >
+                            Thử lại
+                          </button>
+                        </td>
+                      </tr>
+                    )}
+                    {filteredAttempts.map((a) => {
+                      const shownScore =
+                        a.totalPoints !== undefined && a.totalPoints !== null
+                          ? a.totalPoints
+                          : a.autoPoints;
+                      return (
+                        <tr key={a.id}>
+                          <td>
+                            <strong>{a.fullName}</strong>
+                            <span className="admin-subtext">{a.username}</span>
+                          </td>
+                          <td>{a.examTitle}</td>
+                          <td className="admin-cell-nowrap">{MODE_LABELS[a.mode] ?? a.mode}</td>
+                          <td className="admin-cell-nowrap">
+                            {a.pendingManual && a.status !== 'IN_PROGRESS' ? (
+                              <span className="admin-tag admin-tag-danger">Chờ chấm tự luận</span>
+                            ) : a.status === 'IN_PROGRESS' ? (
+                              <span className="admin-tag admin-tag-warning">Đang làm</span>
+                            ) : (
+                              <span className="admin-tag admin-tag-success">
+                                {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                              </span>
+                            )}
+                          </td>
+                          <td className="admin-cell-num">
+                            {shownScore !== null ? (
+                              <strong>
+                                {shownScore} / {a.maxPoints}
+                              </strong>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="admin-cell-nowrap">
+                            {formatDateTimeShort(a.submittedAt ?? a.startedAt)}
+                          </td>
+                          <td className="admin-cell-actions">
+                            <div className="admin-actions-inline">
+                              {a.status !== 'IN_PROGRESS' ? (
+                                <button
+                                  type="button"
+                                  className={`button button-small ${
+                                    a.pendingManual ? 'button-primary' : 'button-secondary'
+                                  }`}
+                                  onClick={() => setGradingAttemptId(a.id)}
+                                >
+                                  <FileCheck2 size={14} aria-hidden="true" />{' '}
+                                  {a.pendingManual ? 'Chấm bài' : 'Xem / Sửa điểm'}
+                                </button>
+                              ) : (
+                                <span className="admin-subtext">Chưa nộp</span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {!attemptsQuery.isPending &&
+                      !attemptsQuery.error &&
+                      !filteredAttempts.length && (
+                        <tr>
+                          <td colSpan={7} className="admin-table-empty">
+                            {gradingFilter === 'PENDING'
+                              ? 'Hiện không có bài tự luận nào đang chờ chấm.'
+                              : 'Không có bài làm phù hợp.'}
+                          </td>
+                        </tr>
+                      )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
         );
       })()}
 

@@ -488,6 +488,7 @@ export class CatalogService {
               startsAt: activeContest.startsAt.toISOString(),
               endsAt: activeContest.endsAt.toISOString(),
               status: contestStatus,
+              allowVirtualAfterEnd: activeContest.allowVirtualAfterEnd,
               answersPublished: activeContest.answersPublished,
               scoreboardPublished: activeContest.scoreboardPublished,
             }

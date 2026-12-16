@@ -131,7 +131,7 @@ export default function ContestsPage() {
                 Ẩn kỳ thi riêng tư
               </label>
             )}
-            <div style={{ position: 'relative', maxWidth: '100%' }}>
+            <div style={{ position: 'relative', flex: '1 1 220px', maxWidth: '100%' }}>
               <Search
                 size={15}
                 aria-hidden="true"

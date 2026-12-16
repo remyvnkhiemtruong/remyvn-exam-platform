@@ -137,6 +137,10 @@ export function SessionAttendanceModal({
     setSearch('');
     setStatusFilter('ALL');
     setLinkTargets({});
+  }, [open, classId, sessionId]);
+
+  useEffect(() => {
+    if (!open) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {

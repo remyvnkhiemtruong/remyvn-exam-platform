@@ -877,7 +877,7 @@ html:has(.vsat-room) {
 
   .vsat-content {
     width: 100%;
-    padding: 12px 12px calc(88px + env(safe-area-inset-bottom, 0px));
+    padding: 156px 12px calc(88px + env(safe-area-inset-bottom, 0px));
   }
 
   .vsat-footer {

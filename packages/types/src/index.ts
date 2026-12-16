@@ -132,6 +132,7 @@ export interface ExamDetail extends ExamSummary {
     startsAt: string;
     endsAt: string;
     status: 'UPCOMING' | 'RUNNING' | 'ENDED';
+    allowVirtualAfterEnd?: boolean;
     answersPublished: boolean;
     scoreboardPublished: boolean;
   } | null;

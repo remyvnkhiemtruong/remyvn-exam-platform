@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -68,7 +69,14 @@ type OAuthPurpose = 'ADMIN_INTEGRATION' | 'USER_LINK';
 
 function sanitizeNextPath(raw?: string): string {
   const trimmed = (raw ?? '').trim();
-  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/login')) {
+  if (
+    !trimmed ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('#') ||
+    trimmed.startsWith('/login')
+  ) {
     return '/contests';
   }
   return trimmed.slice(0, 200);
@@ -190,8 +198,10 @@ async function googleFetchJson<T>(
 @Injectable()
 export class GoogleService implements OnModuleInit, OnModuleDestroy {
   private autoTimer: ReturnType<typeof setInterval> | null = null;
+  private presenceTimer: ReturnType<typeof setInterval> | null = null;
   private bootTimer: ReturnType<typeof setTimeout> | null = null;
   private autoRunning = false;
+  private presenceRunning = false;
   private refreshInFlight: Promise<string> | null = null;
   private pendingStates = new Map<
     string,
@@ -211,9 +221,14 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     // 2) Auto-scan Google Meet REST v2 recordings every 5 minutes starting 2 hours after session ends until attached
     // 3) Auto-sync Google Meet attendance continuously every 5 minutes while live and up to 15m post-end
     this.bootTimer = setTimeout(() => {
+      void this.runPresenceCycle();
       void this.runAutoSyncCycle();
     }, 10_000);
     this.bootTimer.unref?.();
+    this.presenceTimer = setInterval(() => {
+      void this.runPresenceCycle();
+    }, 60_000);
+    this.presenceTimer.unref?.();
     this.autoTimer = setInterval(() => {
       void this.runAutoSyncCycle();
     }, 60_000);
@@ -225,9 +240,37 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       clearTimeout(this.bootTimer);
       this.bootTimer = null;
     }
+    if (this.presenceTimer) {
+      clearInterval(this.presenceTimer);
+      this.presenceTimer = null;
+    }
     if (this.autoTimer) {
       clearInterval(this.autoTimer);
       this.autoTimer = null;
+    }
+  }
+
+  private async runPresenceCycle() {
+    if (this.presenceRunning) return;
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) return;
+    this.presenceRunning = true;
+    try {
+      const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
+      if (!integration?.refreshToken) return;
+      let accessToken: string;
+      try {
+        accessToken = await this.getValidAccessToken();
+      } catch {
+        return;
+      }
+      await this.checkLiveSessionsPresence(accessToken, Date.now());
+    } catch (err) {
+      this.logger.warn(
+        `Google presence cycle error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      this.presenceRunning = false;
     }
   }
 
@@ -241,9 +284,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       if (!integration?.refreshToken) return;
 
       // Verify token once up front so revoked refresh tokens short-circuit immediately
-      let accessToken: string;
       try {
-        accessToken = await this.getValidAccessToken();
+        await this.getValidAccessToken();
       } catch (err) {
         this.logger.warn(
           `Google auto-sync skipped (invalid token): ${err instanceof Error ? err.message : String(err)}`,
@@ -253,9 +295,6 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
       const now = Date.now();
       const nowDate = new Date(now);
-
-      // 0. Live teacher presence monitor for active / overtime Meet sessions
-      await this.checkLiveSessionsPresence(accessToken, now);
 
       // 1. Auto-create Google Meet + invite emails 30 minutes before session starts
       const thirtyMinAhead = new Date(now + 30 * 60_000);
@@ -301,11 +340,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           googleDriveFileId: null,
           youtubeUrl: null,
           teacherInMeet: false,
+          meetUrl: { contains: 'meet.google.com/' },
           endsAt: { lte: twoHoursAgo, gte: sevenDaysAgo },
           OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
         },
-        orderBy: [{ googleSyncNextAt: 'asc' }, { endsAt: 'desc' }],
-        take: 8,
+        orderBy: [{ googleSyncNextAt: { sort: 'asc', nulls: 'first' } }, { endsAt: 'desc' }],
+        take: 12,
         select: {
           id: true,
           classId: true,
@@ -323,7 +363,17 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         if (!extractMeetCode(s.meetUrl)) continue;
         if (computeEffectiveSessionStatus(s, now).status !== 'ENDED') continue;
         const effectiveEndMs = (s.actualEndedAt ?? s.endsAt).getTime();
-        if (effectiveEndMs > twoHoursAgo.getTime()) continue;
+        if (effectiveEndMs > twoHoursAgo.getTime()) {
+          await this.db.onlineClassSession
+            .update({
+              where: { id: s.id },
+              data: {
+                googleSyncNextAt: new Date(effectiveEndMs + AUTO_RECORDING_DELAY_AFTER_END_MS),
+              },
+            })
+            .catch(() => {});
+          continue;
+        }
         try {
           await this.syncDriveRecordingForSession(null, ['ADMIN'], s.classId, s.id);
         } catch (err) {
@@ -349,11 +399,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       const twentyFourHoursAgo = new Date(now - 24 * 3600_000);
       const attendanceCandidates = await this.db.onlineClassSession.findMany({
         where: {
+          meetUrl: { contains: 'meet.google.com/' },
           startsAt: { lte: nowDate },
           endsAt: { gte: twentyFourHoursAgo },
         },
         orderBy: { startsAt: 'desc' },
-        take: 10,
+        take: 25,
         select: {
           id: true,
           classId: true,
@@ -424,11 +475,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     const activeCandidates = await this.db.onlineClassSession.findMany({
       where: {
         actualEndedAt: null,
+        meetUrl: { contains: 'meet.google.com/' },
         startsAt: { lte: windowStart },
         endsAt: { gte: windowOldestEnd },
       },
       orderBy: { startsAt: 'asc' },
-      take: 10,
+      take: 20,
       select: {
         id: true,
         classId: true,
@@ -490,6 +542,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         };
         const participants: LiveParticipant[] = [];
         let pToken = '';
+        let participantsFetchFailed = false;
         for (let page = 0; page < 5; page++) {
           const qs = new URLSearchParams({ pageSize: '100' });
           if (pToken) qs.set('pageToken', pToken);
@@ -499,11 +552,16 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           }>(`https://meet.googleapis.com/v2/${activeConf}/participants?${qs.toString()}`, {
             headers: { Authorization: `Bearer ${accessToken}` },
           });
-          if (!pRes.ok || !pRes.data.participants?.length) break;
+          if (!pRes.ok) {
+            participantsFetchFailed = true;
+            break;
+          }
+          if (!pRes.data.participants?.length) break;
           participants.push(...pRes.data.participants);
           if (!pRes.data.nextPageToken) break;
           pToken = pRes.data.nextPageToken;
         }
+        if (participantsFetchFailed) continue;
 
         const { students, teachers } = await this.getClassRosterForAttendance(s.classId);
         const teacherIdSet = new Set(teachers.map((t) => t.id));
@@ -857,10 +915,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     if (purpose === 'USER_LINK') {
       const actor = await this.db.user.findUnique({
         where: { id: actorId },
-        select: { id: true, active: true, email: true },
+        select: { id: true, active: true, email: true, mustChangePassword: true },
       });
       if (!actor?.active) {
         return { redirectTo: `${cfg.webOrigin}/login` };
+      }
+      if (actor.mustChangePassword) {
+        return { redirectTo: `${cfg.webOrigin}/contests` };
       }
 
       const tokenRes = await googleFetchJson<{
@@ -1693,7 +1754,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           select: userSelect,
         });
         for (const u of extra) studentMap.set(u.id, toCandidate(u));
-      } else if (cls.accessMode === 'OPEN_TO_ALLOWED' && studentMap.size === 0) {
+      } else if (cls.accessMode === 'OPEN_TO_ALLOWED') {
         const extra = await this.db.user.findMany({
           where: {
             active: true,
@@ -1826,6 +1887,10 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
     for (const rec of targetRecords) {
       if (!rec.name || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(rec.name)) continue;
+      const recEndMs = rec.endTime ? Date.parse(rec.endTime) : NaN;
+      const recFallbackOpenEndMs = Number.isFinite(recEndMs)
+        ? Math.min(fallbackOpenEndMs, recEndMs)
+        : fallbackOpenEndMs;
       let pToken = '';
       for (let page = 0; page < 10; page++) {
         const qs = new URLSearchParams({ pageSize: '100' });
@@ -1836,7 +1901,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }>(`https://meet.googleapis.com/v2/${rec.name}/participants?${qs.toString()}`, {
           headers: { Authorization: `Bearer ${accessToken}` },
         });
-        if (!pRes.ok || !pRes.data.participants?.length) break;
+        if (!pRes.ok) {
+          throw new BadGatewayException(
+            'Google Meet API tạm thời không phản hồi danh sách người tham gia. Vui lòng thử lại sau.',
+          );
+        }
+        if (!pRes.data.participants?.length) break;
 
         for (const p of pRes.data.participants) {
           const googleUserId = p.signedinUser?.user?.trim() || null;
@@ -1871,7 +1941,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
                 const endMs = ps.endTime
                   ? Date.parse(ps.endTime)
                   : Number.isFinite(startMs)
-                    ? Math.max(startMs, fallbackOpenEndMs)
+                    ? Math.max(startMs, recFallbackOpenEndMs)
                     : NaN;
                 if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
                   pIntervals.push({ startMs, endMs });
@@ -1887,7 +1957,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             const startMs = Date.parse(p.earliestStartTime);
             const endMs = p.latestEndTime
               ? Date.parse(p.latestEndTime)
-              : Math.max(startMs, fallbackOpenEndMs);
+              : Math.max(startMs, recFallbackOpenEndMs);
             if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
               pIntervals.push({ startMs, endMs });
             }
@@ -2118,20 +2188,20 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         anyRecordStillOpen &&
         latestTeacherLeftMs !== null &&
         nowMs - latestTeacherLeftMs < 2 * 60_000;
-      const computedActualEnd =
-        !teacherStillInMeet && pastScheduledEnd && !withinTeacherReconnectGrace
-          ? (session.actualEndedAt ??
-            new Date(Math.max(session.endsAt.getTime(), latestTeacherLeftMs ?? nowMs)))
-          : teacherStillInMeet
-            ? null
-            : session.actualEndedAt;
+      const computedActualEnd = session.actualEndedAt
+        ? session.actualEndedAt
+        : !teacherStillInMeet && pastScheduledEnd && !withinTeacherReconnectGrace
+          ? new Date(Math.max(session.endsAt.getTime(), latestTeacherLeftMs ?? nowMs))
+          : null;
 
       await tx.onlineClassSession.update({
         where: { id: sessionId },
         data: {
           minAttendanceMinutes: minMinutes,
           attendanceSyncedAt: syncedAt,
-          ...(withinTeacherReconnectGrace ? {} : { teacherInMeet: teacherStillInMeet }),
+          ...(withinTeacherReconnectGrace || session.actualEndedAt
+            ? {}
+            : { teacherInMeet: teacherStillInMeet }),
           meetCheckedAt: syncedAt,
           actualEndedAt: computedActualEnd,
         },

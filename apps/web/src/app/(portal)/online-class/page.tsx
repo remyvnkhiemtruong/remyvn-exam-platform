@@ -81,10 +81,14 @@ function isSafeHttpUrl(url?: string | null): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return parsed.protocol === 'https:';
   } catch {
     return false;
   }
+}
+
+function hostMatches(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
 }
 
 function parseEmbedVideo(url: string): {
@@ -99,7 +103,7 @@ function parseEmbedVideo(url: string): {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
 
-    if (host.includes('drive.google.com') || host.includes('docs.google.com')) {
+    if (hostMatches(host, 'drive.google.com') || hostMatches(host, 'docs.google.com')) {
       const pathMatch = /\/file\/(?:u\/\d+\/)?d\/([a-zA-Z0-9_-]{15,})/.exec(parsed.pathname);
       const id = pathMatch?.[1] ?? parsed.searchParams.get('id');
       if (id && /^[a-zA-Z0-9_-]{15,}$/.test(id)) {
@@ -111,9 +115,13 @@ function parseEmbedVideo(url: string): {
       }
     }
 
-    if (host.includes('youtube.com') || host.includes('youtu.be') || host.includes('youtube-nocookie.com')) {
+    if (
+      hostMatches(host, 'youtube.com') ||
+      host === 'youtu.be' ||
+      hostMatches(host, 'youtube-nocookie.com')
+    ) {
       let id = parsed.searchParams.get('v');
-      if (!id && host.includes('youtu.be')) {
+      if (!id && host === 'youtu.be') {
         id = parsed.pathname.replace(/^\/+/, '').split('/')[0] ?? null;
       }
       if (!id) {
@@ -137,12 +145,21 @@ function parseEmbedVideo(url: string): {
 function formatAttendanceNote(item: StudentSession): string | null {
   if (!item.myAttendance) return null;
   const a = item.myAttendance;
-  if (a.status === 'PRESENT') return `Có mặt (${a.durationMinutes} phút)`;
-  if (a.status === 'PARTIAL') {
-    return `Chưa đủ ${item.minAttendanceMinutes ?? 30} phút (${a.durationMinutes} phút)`;
+  const suffix = a.note?.trim() ? ` · ${a.note.trim()}` : '';
+  if (a.status === 'PRESENT') {
+    if (a.source === 'MANUAL' && a.durationMinutes === 0) return `Có mặt${suffix}`;
+    return `Có mặt (${a.durationMinutes} phút)${suffix}`;
   }
-  if (a.status === 'EXCUSED') return 'Nghỉ có phép';
-  return 'Vắng mặt';
+  if (a.status === 'EXCUSED') return `Nghỉ có phép${suffix}`;
+  if (item.status === 'LIVE') {
+    return a.durationMinutes > 0
+      ? `Đang ghi nhận (${a.durationMinutes} phút)${suffix}`
+      : null;
+  }
+  if (a.status === 'PARTIAL') {
+    return `Chưa đủ ${item.minAttendanceMinutes ?? 30} phút (${a.durationMinutes} phút)${suffix}`;
+  }
+  return `Vắng mặt${suffix}`;
 }
 
 export default function OnlineClassPage() {

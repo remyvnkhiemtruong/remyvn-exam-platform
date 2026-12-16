@@ -82,7 +82,10 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
     return best === null || a.score > best ? a.score : best;
   }, null);
 
-  const canStartExam = isStaff || liveStatus !== 'UPCOMING';
+  const canStartExam =
+    isStaff ||
+    (liveStatus !== 'UPCOMING' &&
+      !(liveStatus === 'ENDED' && contest && contest.allowVirtualAfterEnd === false));
 
   return (
     <div className="container section">
@@ -147,7 +150,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
               </p>
             ) : (
               <div className="portal-table-wrap">
-                <table className="portal-table">
+                <table className="portal-table portal-table-cards">
                   <thead>
                     <tr>
                       <th>Chế độ</th>
@@ -224,7 +227,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
                   <div className="exam-countdown-label">Còn lại</div>
                   <div className="exam-countdown-time">{formatCountdown(endsMs - nowMs)}</div>
                   <div className="portal-table-sub">
-                    Đóng mở phòng lúc {formatDateTimeShort(contest.endsAt)}
+                    Đóng phòng thi lúc {formatDateTimeShort(contest.endsAt)}
                   </div>
                 </>
               )}

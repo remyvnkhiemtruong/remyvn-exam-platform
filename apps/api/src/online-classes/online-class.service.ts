@@ -363,9 +363,9 @@ export class OnlineClassService {
     }
     const roles = await this.getActorRoles(actorId);
     const isSuperAdmin = roles.includes('ADMIN');
-    const teacherIds = Array.from(
-      new Set([...(input.teacherIds ?? []), ...(!isSuperAdmin ? [actorId] : [])]),
-    );
+    const teacherIds = isSuperAdmin
+      ? Array.from(new Set(input.teacherIds ?? []))
+      : [actorId];
     const validTeachers = teacherIds.length
       ? await this.db.user.findMany({
           where: {
@@ -1185,9 +1185,22 @@ export class OnlineClassService {
 
     const student = await this.db.user.findUnique({
       where: { id: input.userId },
-      select: { id: true, fullName: true },
+      select: { id: true, fullName: true, roles: true, active: true, examAccess: true },
     });
-    if (!student) throw new NotFoundException('Không tìm thấy tài khoản học sinh.');
+    if (!student || !student.active || student.roles.includes('ADMIN') || student.roles.includes('TEACHER')) {
+      throw new NotFoundException('Không tìm thấy tài khoản học sinh hợp lệ.');
+    }
+    const clsMeta = await this.db.onlineClass.findUnique({
+      where: { id: classId },
+      select: { accessMode: true },
+    });
+    const isMember = await this.db.onlineClassMember.findUnique({
+      where: { classId_userId: { classId, userId: input.userId } },
+      select: { id: true },
+    });
+    if (!isMember && !(clsMeta?.accessMode === 'OPEN_TO_ALLOWED' && student.examAccess)) {
+      throw new ForbiddenException('Học sinh này không thuộc danh sách lớp học.');
+    }
 
     return this.db.$transaction(async (tx) => {
       const existing = await tx.onlineClassAttendance.findFirst({
@@ -1250,12 +1263,34 @@ export class OnlineClassService {
 
     const student = await this.db.user.findUnique({
       where: { id: userId },
-      select: { id: true, fullName: true },
+      select: { id: true, fullName: true, roles: true, active: true, examAccess: true },
     });
-    if (!student) throw new NotFoundException('Không tìm thấy học sinh được chọn.');
+    if (!student || !student.active || student.roles.includes('ADMIN') || student.roles.includes('TEACHER')) {
+      throw new NotFoundException('Không tìm thấy học sinh hợp lệ.');
+    }
+    const clsMeta = await this.db.onlineClass.findUnique({
+      where: { id: classId },
+      select: { accessMode: true },
+    });
+    const isMember = await this.db.onlineClassMember.findUnique({
+      where: { classId_userId: { classId, userId } },
+      select: { id: true },
+    });
+    if (!isMember && !(clsMeta?.accessMode === 'OPEN_TO_ALLOWED' && student.examAccess)) {
+      throw new ForbiddenException('Học sinh được chọn không thuộc danh sách lớp học này.');
+    }
 
     return this.db.$transaction(async (tx) => {
       if (unmatched.googleUserId) {
+        const conflictOwner = await tx.user.findFirst({
+          where: { googleMeetUserId: unmatched.googleUserId, id: { not: userId } },
+          select: { fullName: true },
+        });
+        if (conflictOwner) {
+          throw new BadRequestException(
+            `Tài khoản Google Meet này đã được gắn cho học sinh "${conflictOwner.fullName}".`,
+          );
+        }
         await tx.user.update({
           where: { id: userId },
           data: { googleMeetUserId: unmatched.googleUserId },

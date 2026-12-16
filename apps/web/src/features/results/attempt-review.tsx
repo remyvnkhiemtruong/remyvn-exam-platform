@@ -99,8 +99,9 @@ export function AttemptReview({
     let unanswered = 0;
     for (const r of rows) {
       if (r.outcome === 'CORRECT') correct++;
-      else if (r.outcome === 'WRONG' || r.outcome === 'PARTIAL') wrong++;
-      else if (r.outcome === 'UNANSWERED') unanswered++;
+      else if (r.outcome === 'WRONG' || (r.outcome === 'PARTIAL' && r.q.kind !== 'ESSAY')) {
+        wrong++;
+      } else if (r.outcome === 'UNANSWERED') unanswered++;
     }
     return { all: rows.length, correct, wrong, unanswered };
   }, [rows]);
@@ -109,7 +110,9 @@ export function AttemptReview({
     if (filter === 'ALL') return rows;
     if (filter === 'CORRECT') return rows.filter((r) => r.outcome === 'CORRECT');
     if (filter === 'WRONG')
-      return rows.filter((r) => r.outcome === 'WRONG' || r.outcome === 'PARTIAL');
+      return rows.filter(
+        (r) => r.outcome === 'WRONG' || (r.outcome === 'PARTIAL' && r.q.kind !== 'ESSAY'),
+      );
     return rows.filter((r) => r.outcome === 'UNANSWERED');
   }, [rows, filter]);
 
@@ -229,7 +232,9 @@ export function AttemptReview({
                           <span className="review-score-pill">
                             {score?.points !== null && score?.points !== undefined
                               ? `${score.points} / ${q.maxPoints} điểm`
-                              : `0 / ${q.maxPoints} điểm`}
+                              : q.kind === 'ESSAY'
+                                ? `Chờ chấm / ${q.maxPoints} điểm`
+                                : `0 / ${q.maxPoints} điểm`}
                           </span>
                         </div>
 

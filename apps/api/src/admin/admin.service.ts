@@ -404,13 +404,17 @@ export class AdminService {
     actorRoles: string[],
   ) {
     const isAdmin = actorRoles.includes('ADMIN');
+    const teacherStudentScope: Prisma.UserWhereInput = !isAdmin
+      ? {
+          roles: { has: 'STUDENT' },
+          NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+          classMemberships: {
+            some: { onlineClass: { teachers: { some: { userId: _actorId } } } },
+          },
+        }
+      : {};
     const where: Prisma.UserWhereInput = {
-      ...(!isAdmin
-        ? {
-            roles: { has: 'STUDENT' },
-            NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
-          }
-        : {}),
+      ...teacherStudentScope,
       ...(query.q
         ? {
             OR: [
@@ -542,8 +546,20 @@ export class AdminService {
     };
   }
 
-  async getUserProfile(id: string, _actorId: string, actorRoles: string[]) {
+  async getUserProfile(id: string, actorId: string, actorRoles: string[]) {
     const isAdmin = actorRoles.includes('ADMIN');
+    if (!isAdmin) {
+      const inTeacherClass = await this.db.onlineClassMember.findFirst({
+        where: {
+          userId: id,
+          onlineClass: { teachers: { some: { userId: actorId } } },
+        },
+        select: { id: true },
+      });
+      if (!inTeacherClass) {
+        throw new ForbiddenException('Bạn chỉ có thể xem hồ sơ học sinh thuộc lớp mình phụ trách.');
+      }
+    }
     const u = await this.db.user.findUnique({
       where: { id },
       select: {
@@ -1063,6 +1079,9 @@ export class AdminService {
     if (!isAdmin && (existing.kind === 'OFFICIAL' || existing.kind === 'INTERNAL')) {
       throw new ForbiddenException('Chỉ quản trị viên mới có quyền chỉnh sửa đề thi chính thức hoặc nội bộ.');
     }
+    if (!isAdmin && (input.kind === 'OFFICIAL' || input.kind === 'INTERNAL')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền chuyển đề sang loại chính thức hoặc nội bộ.');
+    }
     const data: Prisma.ExamUpdateInput = {
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.year !== undefined ? { year: input.year } : {}),
@@ -1109,33 +1128,78 @@ export class AdminService {
     };
   }
 
-  async listAttempts(limit: number, actorId: string, actorRoles: string[]) {
+  async listAttempts(
+    limit: number,
+    actorId: string,
+    actorRoles: string[],
+    filter: 'ALL' | 'PENDING' | 'GRADED' | 'IN_PROGRESS' = 'ALL',
+  ) {
     const isAdmin = actorRoles.includes('ADMIN');
-    let where: Prisma.ExamAttemptWhereInput = {
+    let baseWhere: Prisma.ExamAttemptWhereInput = {
       isPreview: false,
       user: { NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } } },
     };
     if (!isAdmin) {
       const teacherWhere = await this.teacherScopedAttemptWhere(actorId);
-      if (!teacherWhere) return { items: [] };
-      where = teacherWhere;
+      if (!teacherWhere) {
+        return {
+          items: [],
+          stats: { pendingCount: 0, gradedCount: 0, inProgressCount: 0, totalCount: 0 },
+        };
+      }
+      baseWhere = teacherWhere;
     }
 
-    const attempts = await this.db.examAttempt.findMany({
-      where,
-      orderBy: { startedAt: 'desc' },
-      take: Math.min(limit, 100),
-      include: {
-        user: { select: { username: true, fullName: true } },
-        version: {
-          select: {
-            maxPoints: true,
-            exam: { select: { id: true, title: true, typeCode: true } },
+    const pendingWhere: Prisma.ExamAttemptWhereInput = {
+      AND: [
+        baseWhere,
+        { status: { not: 'IN_PROGRESS' } },
+        { grade: { path: ['pendingManual'], equals: true } },
+      ],
+    };
+    const inProgressWhere: Prisma.ExamAttemptWhereInput = {
+      AND: [baseWhere, { status: 'IN_PROGRESS' }],
+    };
+    const gradedWhere: Prisma.ExamAttemptWhereInput = {
+      AND: [
+        baseWhere,
+        { status: { not: 'IN_PROGRESS' } },
+        { NOT: { grade: { path: ['pendingManual'], equals: true } } },
+      ],
+    };
+
+    const queryWhere =
+      filter === 'PENDING'
+        ? pendingWhere
+        : filter === 'GRADED'
+          ? gradedWhere
+          : filter === 'IN_PROGRESS'
+            ? inProgressWhere
+            : baseWhere;
+
+    const [attempts, totalCount, pendingCount, inProgressCount] = await Promise.all([
+      this.db.examAttempt.findMany({
+        where: queryWhere,
+        orderBy: { startedAt: 'desc' },
+        take: Math.min(limit, 200),
+        include: {
+          user: { select: { username: true, fullName: true } },
+          version: {
+            select: {
+              maxPoints: true,
+              exam: { select: { id: true, title: true, typeCode: true } },
+            },
           },
         },
-      },
-    });
+      }),
+      this.db.examAttempt.count({ where: baseWhere }),
+      this.db.examAttempt.count({ where: pendingWhere }),
+      this.db.examAttempt.count({ where: inProgressWhere }),
+    ]);
+    const gradedCount = Math.max(0, totalCount - pendingCount - inProgressCount);
+
     return {
+      stats: { pendingCount, gradedCount, inProgressCount, totalCount },
       items: attempts.map((a) => {
         const grade = a.grade as {
           autoPoints?: number;
@@ -2157,6 +2221,18 @@ export class AdminService {
     if (!target) throw new NotFoundException('Không tìm thấy tài khoản.');
     if (!isAdmin && (target.roles.includes('ADMIN') || target.roles.includes('TEACHER'))) {
       throw new ForbiddenException('Chỉ quản trị viên mới có quyền gỡ liên kết Google của giáo viên/quản trị.');
+    }
+    if (!isAdmin) {
+      const inTeacherClass = await this.db.onlineClassMember.findFirst({
+        where: {
+          userId: targetUserId,
+          onlineClass: { teachers: { some: { userId: actorId } } },
+        },
+        select: { id: true },
+      });
+      if (!inTeacherClass) {
+        throw new ForbiddenException('Bạn chỉ có thể gỡ liên kết Google của học sinh thuộc lớp mình phụ trách.');
+      }
     }
     await this.db.$transaction(async (tx) => {
       await tx.user.update({

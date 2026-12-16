@@ -307,6 +307,16 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     }
     const isStaff = actor.roles.includes('ADMIN') || actor.roles.includes('TEACHER');
     const nowDate = new Date();
+    if (requestedContestId) {
+      const requestedContest = await this.db.contest.findFirst({
+        where: { id: requestedContestId, examId, published: true },
+        select: { id: true },
+      });
+      if (!requestedContest) {
+        throw new NotFoundException('Không tìm thấy kỳ thi tương ứng với đề này.');
+      }
+    }
+
     const [runningContests, upcomingContest, virtualContests, examAccessInfo] = await Promise.all([
       this.db.contest.findMany({
         where: {
@@ -355,6 +365,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       this.db.exam.findUnique({
         where: { id: examId },
         select: {
+          published: true,
           releaseAt: true,
           accessCode: true,
           accessMode: true,
@@ -416,6 +427,9 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     );
 
     if (!isStaff) {
+      if (!runningContest && !virtualContest && !examAccessInfo?.published) {
+        throw new ForbiddenException('Kỳ thi đã kết thúc và không mở luyện tập sau giờ thi.');
+      }
       if (activeContest?.onlineClass && !activeContest.onlineClass.published) {
         throw new ForbiddenException('Lớp học trực tuyến của kỳ thi này hiện đang ẩn.');
       }
@@ -677,16 +691,6 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const publishedAnswerContest = await this.db.contest.findFirst({
-      where: {
-        examId: exam.id,
-        published: true,
-        answersPublished: true,
-      },
-      select: { id: true },
-    });
-    if (publishedAnswerContest) return true;
-
     const now = new Date();
     const nonEndedUnpublishedContest = await this.db.contest.findFirst({
       where: {
@@ -697,6 +701,16 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       select: { id: true },
     });
     if (nonEndedUnpublishedContest) return false;
+
+    const publishedAnswerContest = await this.db.contest.findFirst({
+      where: {
+        examId: exam.id,
+        published: true,
+        answersPublished: true,
+      },
+      select: { id: true },
+    });
+    if (publishedAnswerContest) return true;
 
     return Boolean(exam.answersPublished);
   }
@@ -879,11 +893,15 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         };
       });
 
-    // Redact per-question objective correctness/points while review is locked (prevents answer-key oracle)
+    // Redact per-question and per-section objective points while review is locked (prevents answer-key oracle)
     const grade: Grade = canReview
       ? rawGrade
       : {
           ...rawGrade,
+          sections: rawGrade.sections.map((s) => ({
+            ...s,
+            points: 0,
+          })),
           questions: rawGrade.questions.map((q) =>
             essayQuestionIds.has(q.questionId)
               ? { ...q, correct: null }

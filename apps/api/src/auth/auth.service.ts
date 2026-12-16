@@ -381,9 +381,13 @@ export class AuthService {
         .trim();
     const normalizeClass = (s: string) =>
       s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
         .trim()
         .toUpperCase()
-        .replace(/\s+/g, '');
+        .replace(/^LOP\s*/i, '')
+        .replace(/[\s-]+/g, '');
 
     const inputNameNorm = normalizeName(input.fullName);
     const inputClassNorm = normalizeClass(input.className);
@@ -437,13 +441,17 @@ export class AuthService {
       );
     }
 
-    // Prefer an unclaimed account if duplicates ever exist
-    const target =
-      matches.find((u) => u.mustChangePassword && !u.googleAccountId) ?? matches[0]!;
+    if (matches.length > 1) {
+      throw new ConflictException(
+        'Có nhiều hơn một học sinh trùng họ tên và lớp trong danh sách. Vui lòng liên hệ giáo viên để được cấp tài khoản trực tiếp.',
+      );
+    }
+
+    const target = matches[0]!;
 
     if (!target.mustChangePassword || target.googleAccountId) {
       throw new ConflictException(
-        `Tài khoản "${target.username}" đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.`,
+        'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
       );
     }
 

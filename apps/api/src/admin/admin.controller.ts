@@ -319,7 +319,10 @@ export class AdminController {
   }
 
   @Get('exams/:id/access')
-  getExamAccess(@Param('id') id: string) {
+  getExamAccess(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền xem phân quyền đề thi.');
+    }
     return this.admin.getExamAccess(id);
   }
 
@@ -530,10 +533,11 @@ export class AdminController {
   listAttempts(@Req() req: AuthRequest, @Query() rawQuery: unknown) {
     const query = z
       .object({
-        limit: z.coerce.number().int().min(1).max(100).default(50),
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+        filter: z.enum(['ALL', 'PENDING', 'GRADED', 'IN_PROGRESS']).default('ALL'),
       })
       .parse(rawQuery);
-    return this.admin.listAttempts(query.limit, req.user.id, req.user.roles);
+    return this.admin.listAttempts(query.limit, req.user.id, req.user.roles, query.filter);
   }
 
   @Get('attempts/:id')
