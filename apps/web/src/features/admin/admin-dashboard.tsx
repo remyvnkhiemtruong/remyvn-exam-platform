@@ -203,6 +203,7 @@ type AdminExamRow = {
   kind: string;
   difficulty: string;
   published: boolean;
+  answersPublished?: boolean;
   accessCode?: string | null;
   releaseAt?: string | null;
   examEnded?: boolean;
@@ -605,6 +606,29 @@ export function AdminDashboard() {
       refreshAll();
     } catch (e) {
       showMsg('error', e instanceof Error ? e.message : 'Cập nhật thất bại.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleAnswersPublished(exam: AdminExamRow) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const next = !exam.answersPublished;
+      await api(`/admin/exams/${exam.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ answersPublished: next }),
+      });
+      showMsg(
+        'success',
+        next
+          ? `Đã công bố đáp án & lời giải cho đề "${exam.title}".`
+          : `Đã ẩn đáp án đề "${exam.title}".`,
+      );
+      refreshAll();
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Cập nhật trạng thái đáp án thất bại.');
     } finally {
       setBusy(false);
     }
@@ -1520,6 +1544,7 @@ export function AdminDashboard() {
                         <span className="admin-subtext">
                           {[
                             exam.examEnded ? 'Luyện tập mở' : 'Đang thi',
+                            exam.answersPublished ? 'Đáp án: Công bố' : 'Đáp án: Đang ẩn',
                             exam.accessCode ? `Mã: ${exam.accessCode}` : '',
                             exam.accessMode === 'RESTRICTED'
                               ? `Giới hạn (${exam.grantCount})`
@@ -1553,6 +1578,10 @@ export function AdminDashboard() {
                             disabled={busy}
                             ariaLabel={`Thao tác khác cho ${exam.title}`}
                             items={[
+                              {
+                                label: exam.answersPublished ? 'Ẩn đáp án' : 'Công bố đáp án',
+                                onClick: () => void handleToggleAnswersPublished(exam),
+                              },
                               {
                                 label: exam.examEnded ? 'Mở lại kỳ thi' : 'Kết thúc kỳ thi',
                                 onClick: () => void handleToggleExamEnded(exam),

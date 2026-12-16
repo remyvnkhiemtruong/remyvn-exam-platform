@@ -370,6 +370,7 @@ export class AdminController {
         kind: examKindEnum.optional(),
         difficulty: difficultyEnum.optional(),
         published: z.boolean().optional(),
+        answersPublished: z.boolean().optional(),
         reviewPolicy: reviewPolicyEnum.optional(),
         releaseAt: z.iso.datetime({ offset: true }).nullable().optional(),
         accessCode: z.string().trim().max(60).nullable().optional(),

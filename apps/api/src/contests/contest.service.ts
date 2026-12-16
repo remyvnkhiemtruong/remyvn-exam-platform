@@ -22,6 +22,7 @@ export interface CreateContestInput {
   accessCode?: string | null;
   scoreboardVisibility?: 'VISIBLE' | 'FROZEN' | 'HIDDEN';
   scoreboardPublished?: boolean;
+  answersPublished?: boolean;
   freezeBeforeEndMinutes?: number;
   allowVirtualAfterEnd?: boolean;
   published?: boolean;
@@ -211,6 +212,8 @@ export class ContestService {
           scoreboardVisibility: c.scoreboardVisibility,
           scoreboardPublished: c.scoreboardPublished,
           scoreboardAvailable: status === 'ENDED' && c.scoreboardPublished,
+          answersPublished: c.answersPublished,
+          answersAvailable: status === 'ENDED' && c.answersPublished,
           freezeBeforeEndMinutes: c.freezeBeforeEndMinutes,
           allowVirtualAfterEnd: c.allowVirtualAfterEnd,
           status,
@@ -270,6 +273,7 @@ export class ContestService {
             accessCode: input.accessCode?.trim() ? input.accessCode.trim().toUpperCase() : null,
             scoreboardVisibility: input.scoreboardVisibility ?? 'HIDDEN',
             scoreboardPublished: false,
+            answersPublished: false,
             freezeBeforeEndMinutes: input.freezeBeforeEndMinutes ?? 30,
             allowVirtualAfterEnd: input.allowVirtualAfterEnd ?? true,
             published: input.published ?? true,
@@ -343,11 +347,22 @@ export class ContestService {
         'Chỉ được công bố bảng xếp hạng sau khi kỳ thi đã kết thúc.',
       );
     }
+    if (input.answersPublished === true && now <= endsAt.getTime()) {
+      throw new BadRequestException(
+        'Chỉ được công bố đáp án sau khi kỳ thi đã kết thúc.',
+      );
+    }
     const nextScoreboardPublished =
       endsAt.getTime() > now
         ? false
         : input.scoreboardPublished !== undefined
           ? input.scoreboardPublished
+          : undefined;
+    const nextAnswersPublished =
+      endsAt.getTime() > now
+        ? false
+        : input.answersPublished !== undefined
+          ? input.answersPublished
           : undefined;
 
     const updated = await this.db.$transaction(async (tx) => {
@@ -371,6 +386,9 @@ export class ContestService {
           ...(nextScoreboardPublished !== undefined
             ? { scoreboardPublished: nextScoreboardPublished }
             : {}),
+          ...(nextAnswersPublished !== undefined
+            ? { answersPublished: nextAnswersPublished }
+            : {}),
           ...(input.freezeBeforeEndMinutes !== undefined
             ? { freezeBeforeEndMinutes: input.freezeBeforeEndMinutes }
             : {}),
@@ -389,6 +407,7 @@ export class ContestService {
             code: row.code,
             endsAt: row.endsAt.toISOString(),
             scoreboardPublished: row.scoreboardPublished,
+            answersPublished: row.answersPublished,
             accessCodeUpdated: input.accessCode !== undefined,
           },
         },

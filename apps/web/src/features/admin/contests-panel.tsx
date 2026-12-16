@@ -32,6 +32,7 @@ type AdminContest = {
   accessCode: string | null;
   scoreboardVisibility: 'VISIBLE' | 'FROZEN' | 'HIDDEN';
   scoreboardPublished: boolean;
+  answersPublished?: boolean;
   freezeBeforeEndMinutes: number;
   allowVirtualAfterEnd: boolean;
   published: boolean;
@@ -533,6 +534,39 @@ export function ContestsPanel() {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Cập nhật trạng thái bảng xếp hạng thất bại.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleAnswers(item: AdminContest) {
+    const nextPublished = !item.answersPublished;
+    if (nextPublished && item.status !== 'ENDED') {
+      setNotice({
+        kind: 'error',
+        text: 'Chỉ được công bố đáp án sau khi kỳ thi đã kết thúc.',
+      });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/contests/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ answersPublished: nextPublished }),
+      });
+      setNotice({
+        kind: 'success',
+        text: nextPublished
+          ? `Đã công bố đáp án & lời giải kỳ thi "${item.title}".`
+          : `Đã ẩn đáp án kỳ thi "${item.title}".`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Cập nhật trạng thái đáp án thất bại.',
       });
     } finally {
       setBusy(false);
@@ -1161,7 +1195,8 @@ export function ContestsPanel() {
                         )}
                       </div>
                       <div className="admin-sub">
-                        BXH: {item.scoreboardPublished ? 'Công bố' : 'Đang ẩn'}
+                        BXH: {item.scoreboardPublished ? 'Công bố' : 'Đang ẩn'} · Đáp án:{' '}
+                        {item.answersPublished ? 'Công bố' : 'Đang ẩn'}
                       </div>
                     </td>
                     <td>
@@ -1196,6 +1231,11 @@ export function ContestsPanel() {
                                 : 'Công bố bảng xếp hạng',
                               hidden: item.status !== 'ENDED',
                               onClick: () => void handleToggleScoreboard(item),
+                            },
+                            {
+                              label: item.answersPublished ? 'Ẩn đáp án' : 'Công bố đáp án',
+                              hidden: item.status !== 'ENDED',
+                              onClick: () => void handleToggleAnswers(item),
                             },
                             {
                               label: 'Xóa kỳ thi',

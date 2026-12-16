@@ -84,6 +84,7 @@ model Exam {
   accessMode String @default("OPEN_TO_ALLOWED")
   accessCode String?
   reviewPolicy String @default("AFTER_SUBMISSION")
+  answersPublished Boolean @default(false)
   releaseAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -333,6 +334,7 @@ model Contest {
   accessCode String?
   scoreboardVisibility String @default("HIDDEN")
   scoreboardPublished Boolean @default(false)
+  answersPublished Boolean @default(false)
   freezeBeforeEndMinutes Int @default(30)
   allowVirtualAfterEnd Boolean @default(true)
   published Boolean @default(true)

@@ -655,7 +655,15 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async canReviewAttempt(
-    exam: { id: string; published: boolean; kind: string; reviewPolicy: string; releaseAt: Date | null },
+    exam: {
+      id: string;
+      published: boolean;
+      kind: string;
+      reviewPolicy: string;
+      answersPublished: boolean;
+      releaseAt: Date | null;
+    },
+    contestId: string | null,
     isStaff: boolean,
   ): Promise<boolean> {
     if (isStaff) return true;
@@ -671,28 +679,28 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     });
     if (nonEndedContest) return false;
 
-    const endedContest = await this.db.contest.findFirst({
+    if (contestId) {
+      const contest = await this.db.contest.findUnique({
+        where: { id: contestId },
+        select: { endsAt: true, answersPublished: true },
+      });
+      if (contest) {
+        return contest.endsAt.getTime() < now.getTime() && contest.answersPublished;
+      }
+    }
+
+    if (exam.answersPublished) return true;
+
+    const publishedAnswerContest = await this.db.contest.findFirst({
       where: {
         examId: exam.id,
         published: true,
         endsAt: { lt: now },
+        answersPublished: true,
       },
       select: { id: true },
     });
-    if (!exam.published && !endedContest) return false;
-
-    if (exam.reviewPolicy === 'AT_TIME') {
-      return exam.releaseAt !== null && exam.releaseAt.getTime() <= now.getTime();
-    }
-    // AFTER_SUBMISSION: allowed once exam/contest has ended (or explicit practice exam with no releaseAt gate)
-    if (exam.reviewPolicy === 'AFTER_SUBMISSION') {
-      return (
-        Boolean(endedContest) ||
-        (exam.releaseAt !== null && exam.releaseAt.getTime() <= now.getTime()) ||
-        (exam.kind === 'PRACTICE' && exam.releaseAt === null)
-      );
-    }
-    return false;
+    return Boolean(publishedAnswerContest);
   }
 
   private async getInternal(id: string, userId: string, includePaperAfterFinish: boolean): Promise<Attempt> {
@@ -720,7 +728,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       : fullPaper.questions.length;
 
     if (!includePaperAfterFinish && a.status !== 'IN_PROGRESS' && !isStaff) {
-      const reviewAllowed = await this.canReviewAttempt(metadata, false);
+      const reviewAllowed = await this.canReviewAttempt(metadata, a.contestId, false);
       if (!reviewAllowed) {
         paper = { ...paper, questions: [], passages: [] };
       }
@@ -845,7 +853,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     });
     const isStaff = a.user.roles.includes('ADMIN') || a.user.roles.includes('TEACHER');
     const rawGrade = a.grade as unknown as Grade;
-    const canReview = await this.canReviewAttempt(a.version.exam, isStaff);
+    const canReview = await this.canReviewAttempt(a.version.exam, a.contestId, isStaff);
 
     // Exclude pilot questions from answered/completed/unanswered stats
     const scoredPaper: Paper = {
@@ -926,9 +934,15 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       include: { version: { include: { exam: true } }, user: true },
     });
     const isStaff = stored.user.roles.includes('ADMIN') || stored.user.roles.includes('TEACHER');
-    const reviewAllowed = await this.canReviewAttempt(stored.version.exam, isStaff);
+    const reviewAllowed = await this.canReviewAttempt(
+      stored.version.exam,
+      stored.contestId,
+      isStaff,
+    );
     if (!reviewAllowed) {
-      throw new ForbiddenException('Không được xem đáp án trước khi kỳ thi kết thúc hoặc công bố.');
+      throw new ForbiddenException(
+        'Đáp án chưa được giáo viên hoặc quản trị viên công bố.',
+      );
     }
     // Filter answerKey strictly to questions in the candidate's selected paper (excluding pilot questions)
     const allowedIds = new Set(a.paper.questions.filter((q) => !q.isPilot).map((q) => q.id));

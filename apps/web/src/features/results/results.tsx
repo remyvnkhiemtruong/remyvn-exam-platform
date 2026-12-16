@@ -194,7 +194,7 @@ export function Results({ attemptId }: { attemptId: string }) {
             className="vsat-result-note"
             style={{ textAlign: 'center', marginTop: '8px' }}
           >
-            Chi tiết đáp án và lời giải sẽ mở sau khi kỳ thi kết thúc.
+            Đáp án và lời giải chi tiết sẽ hiển thị sau khi giáo viên hoặc quản trị viên công bố.
           </p>
         )}
       </div>

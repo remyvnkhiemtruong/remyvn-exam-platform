@@ -1022,6 +1022,7 @@ export class AdminService {
           kind: e.kind,
           difficulty: e.difficulty,
           published: e.published,
+          answersPublished: e.answersPublished,
           accessMode: e.accessMode,
           grantCount: e._count.accessGrants,
           reviewPolicy: e.reviewPolicy,
@@ -1050,6 +1051,7 @@ export class AdminService {
       kind?: string;
       difficulty?: string;
       published?: boolean;
+      answersPublished?: boolean;
       reviewPolicy?: string;
       releaseAt?: string | null;
       accessCode?: string | null;
@@ -1067,6 +1069,7 @@ export class AdminService {
       ...(input.kind !== undefined ? { kind: input.kind } : {}),
       ...(input.difficulty !== undefined ? { difficulty: input.difficulty } : {}),
       ...(input.published !== undefined ? { published: input.published } : {}),
+      ...(input.answersPublished !== undefined ? { answersPublished: input.answersPublished } : {}),
       ...(input.reviewPolicy !== undefined ? { reviewPolicy: input.reviewPolicy } : {}),
       ...(input.releaseAt !== undefined
         ? { releaseAt: input.releaseAt === null ? null : new Date(input.releaseAt) }
