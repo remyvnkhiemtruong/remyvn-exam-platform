@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
@@ -60,8 +61,14 @@ export function LoginForm() {
   const {
     register,
     handleSubmit,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema) });
+
+  useEffect(() => {
+    const presetUser = new URLSearchParams(window.location.search).get('username');
+    if (presetUser) setValue('username', presetUser);
+  }, [setValue]);
 
   async function submit(input: z.infer<typeof schema>) {
     setError('');
@@ -138,6 +145,12 @@ export function LoginForm() {
       <Button disabled={isSubmitting} aria-busy={isSubmitting} type="submit">
         {isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
       </Button>
+      <p className="login-note">
+        Chưa có tài khoản?{' '}
+        <Link href="/dang-ky" style={{ color: 'var(--primary)', fontWeight: 600 }}>
+          Nhận tài khoản tạm thời
+        </Link>
+      </p>
       <p className="login-note">Quên mật khẩu? Liên hệ quản trị viên.</p>
     </form>
   );

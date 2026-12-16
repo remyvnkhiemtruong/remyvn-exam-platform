@@ -8,9 +8,13 @@ export function proxy(request: NextRequest) {
     pathname === '/robots.txt' ||
     pathname === '/sitemap.xml' ||
     pathname === '/manifest.webmanifest';
-  const isLogin = pathname === '/login' || pathname === '/login/';
+  const isPublicRoute =
+    pathname === '/login' ||
+    pathname === '/login/' ||
+    pathname === '/dang-ky' ||
+    pathname === '/dang-ky/';
   const hasSessionCookie = Boolean(request.cookies.get('exam_session')?.value?.trim());
-  if (!isLogin && !isPublicAsset && !hasSessionCookie) {
+  if (!isPublicRoute && !isPublicAsset && !hasSessionCookie) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = '/login';
     loginUrl.search = '';

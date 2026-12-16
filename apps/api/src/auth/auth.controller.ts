@@ -53,4 +53,22 @@ export class AuthController {
       .parse(body);
     return this.auth.changePassword(req.user.id, input.currentPassword, input.newPassword, res);
   }
+  @Get('public-classes')
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  publicClasses() {
+    return this.auth.listPublicClasses();
+  }
+  @Post('register-temp')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  registerTemp(@Body() body: unknown) {
+    const input = z
+      .object({
+        fullName: z.string().trim().min(2, 'Nhập họ và tên.').max(120),
+        className: z.string().trim().min(2, 'Nhập tên lớp (VD: 12A1).').max(40),
+        onlineClassId: z.string().uuid('Vui lòng chọn lớp học.'),
+      })
+      .strict()
+      .parse(body);
+    return this.auth.registerTempStudent(input);
+  }
 }

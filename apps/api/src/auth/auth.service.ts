@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -347,5 +348,118 @@ export class AuthService {
     }
     this.cookie(res, raw);
     return { user: req.user, csrfToken: csrf };
+  }
+
+  async listPublicClasses() {
+    const items = await this.db.onlineClass.findMany({
+      where: { published: true },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        title: true,
+        subjectName: true,
+        teacherName: true,
+      },
+    });
+    return { items };
+  }
+
+  async registerTempStudent(input: {
+    fullName: string;
+    className: string;
+    onlineClassId: string;
+  }) {
+    const fullName = input.fullName.trim().replace(/\s+/g, ' ');
+    const className = input.className.trim().toUpperCase().replace(/\s+/g, '');
+    if (fullName.length < 2) {
+      throw new BadRequestException('Vui lòng nhập họ và tên hợp lệ.');
+    }
+    if (className.length < 2) {
+      throw new BadRequestException('Vui lòng nhập tên lớp hợp lệ (VD: 12A1).');
+    }
+
+    const onlineClass = await this.db.onlineClass.findFirst({
+      where: { id: input.onlineClassId, published: true },
+      select: { id: true, title: true, subjectName: true, teacherName: true },
+    });
+    if (!onlineClass) {
+      throw new NotFoundException('Lớp học bạn chọn không tồn tại hoặc đang đóng.');
+    }
+
+    const gradeMatch = /^(10|11|12)\b|^(10|11|12)[A-Z]/.exec(className);
+    const grade = gradeMatch ? Number(gradeMatch[1] ?? gradeMatch[2]) : null;
+
+    const slugify = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+
+    const classSlug = slugify(className).slice(0, 12) || 'hs';
+    const nameSlug = slugify(fullName).slice(0, 24) || 'hocsinh';
+    const baseUsername = `${classSlug}.${nameSlug}`;
+
+    let username = baseUsername;
+    for (let suffix = 2; suffix <= 999; suffix++) {
+      const exists = await this.db.user.findUnique({
+        where: { username },
+        select: { id: true },
+      });
+      if (!exists) break;
+      username = `${baseUsername}${suffix}`;
+    }
+
+    // Readable 8-char temporary password (4 letters + 4 digits, no ambiguous 0/O/1/l/I)
+    const letters = 'abcdefghjkmnpqrstuvwxyz';
+    const uppers = 'ABCDEFGHJKMNPQRSTUVWXYZ';
+    const digits = '23456789';
+    let plainPassword = uppers[randomInt(uppers.length)]!;
+    for (let i = 0; i < 3; i++) plainPassword += letters[randomInt(letters.length)]!;
+    for (let i = 0; i < 4; i++) plainPassword += digits[randomInt(digits.length)]!;
+
+    const passwordHash = await hashPassword(plainPassword);
+
+    await this.db.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          username,
+          fullName,
+          passwordHash,
+          roles: ['STUDENT'],
+          active: true,
+          grade,
+          className,
+          examAccess: false,
+          mustChangePassword: true,
+          note: 'Tài khoản tạm thời tự cấp',
+        },
+        select: { id: true },
+      });
+      await tx.onlineClassMember.create({
+        data: {
+          classId: onlineClass.id,
+          userId: created.id,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: created.id,
+          event: 'SELF_REGISTER_TEMP',
+          resourceId: onlineClass.id,
+          metadata: { username, fullName, className, classTitle: onlineClass.title },
+        },
+      });
+    });
+
+    return {
+      username,
+      password: plainPassword,
+      fullName,
+      className,
+      grade,
+      onlineClass,
+    };
   }
 }

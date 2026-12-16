@@ -91,7 +91,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
 
   // Auto-redirect stale/expired session cookies to /login preserving ?next=
   useEffect(() => {
-    if (pathname === '/login') return;
+    if (pathname === '/login' || pathname === '/dang-ky') return;
     if (!user.isPending && !user.isError && user.data === null) {
       const next = `${pathname}${window.location.search}`;
       const target =
@@ -130,7 +130,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
     }
   }
 
-  if (pathname === '/login' || pathname.includes('/results/')) {
+  if (pathname === '/login' || pathname === '/dang-ky' || pathname.includes('/results/')) {
     return (
       <div className="portal-shell">
         <main id="main" tabIndex={-1}>
