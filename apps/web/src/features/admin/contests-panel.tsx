@@ -8,7 +8,6 @@ import {
   X,
   Copy,
   Check,
-  Sparkles,
   BarChart2,
   ChevronDown,
   ChevronUp,
@@ -139,6 +138,7 @@ export function ContestsPanel() {
   );
   const [freezeBeforeEndMinutes, setFreezeBeforeEndMinutes] = useState('30');
   const [allowVirtualAfterEnd, setAllowVirtualAfterEnd] = useState(true);
+  const [answersPublished, setAnswersPublished] = useState(false);
   const [onlineClassId, setOnlineClassId] = useState('');
 
   // Exam source: EXISTING_EXAM vs QUESTION_BANK
@@ -240,6 +240,7 @@ export function ContestsPanel() {
     setScoreboardVisibility('HIDDEN');
     setFreezeBeforeEndMinutes('30');
     setAllowVirtualAfterEnd(true);
+    setAnswersPublished(false);
     setOnlineClassId('');
     setSourceMode('EXISTING_EXAM');
     setShowAdvanced(false);
@@ -268,6 +269,7 @@ export function ContestsPanel() {
     setScoreboardVisibility(item.scoreboardVisibility);
     setFreezeBeforeEndMinutes(String(item.freezeBeforeEndMinutes));
     setAllowVirtualAfterEnd(item.allowVirtualAfterEnd);
+    setAnswersPublished(Boolean(item.answersPublished));
     setShowAdvanced(
       Boolean(
         item.accessCode ||
@@ -436,6 +438,7 @@ export function ContestsPanel() {
         scoreboardVisibility,
         freezeBeforeEndMinutes: Number(freezeBeforeEndMinutes) || 0,
         allowVirtualAfterEnd,
+        answersPublished,
       };
 
       if (editingId) {
@@ -542,13 +545,6 @@ export function ContestsPanel() {
 
   async function handleToggleAnswers(item: AdminContest) {
     const nextPublished = !item.answersPublished;
-    if (nextPublished && item.status !== 'ENDED') {
-      setNotice({
-        kind: 'error',
-        text: 'Chỉ được công bố đáp án sau khi kỳ thi đã kết thúc.',
-      });
-      return;
-    }
     setBusy(true);
     setNotice(null);
     try {
@@ -559,7 +555,7 @@ export function ContestsPanel() {
       setNotice({
         kind: 'success',
         text: nextPublished
-          ? `Đã công bố đáp án & lời giải kỳ thi "${item.title}".`
+          ? `Đã bật công bố đáp án & lời giải cho kỳ thi "${item.title}".`
           : `Đã ẩn đáp án kỳ thi "${item.title}".`,
       });
       refresh();
@@ -946,6 +942,17 @@ export function ContestsPanel() {
                 onChange={(e) => setEndsAt(e.target.value)}
               />
             </label>
+            <label className="admin-form-full">
+              Công bố đáp án &amp; lời giải
+              <select
+                className="admin-select"
+                value={answersPublished ? 'IMMEDIATE' : 'LATER'}
+                onChange={(e) => setAnswersPublished(e.target.value === 'IMMEDIATE')}
+              >
+                <option value="LATER">Công bố sau (Admin / GV bật thủ công)</option>
+                <option value="IMMEDIATE">Công bố ngay sau khi thí sinh nộp bài</option>
+              </select>
+            </label>
 
             <div className="admin-form-full">
               <button
@@ -984,7 +991,7 @@ export function ContestsPanel() {
                       className="button button-secondary button-small"
                       onClick={() => setAccessCode(randomAccessCode())}
                     >
-                      <Sparkles size={14} aria-hidden="true" /> Tạo mã
+                      Tạo mã
                     </button>
                   </div>
                 </div>
@@ -1234,7 +1241,6 @@ export function ContestsPanel() {
                             },
                             {
                               label: item.answersPublished ? 'Ẩn đáp án' : 'Công bố đáp án',
-                              hidden: item.status !== 'ENDED',
                               onClick: () => void handleToggleAnswers(item),
                             },
                             {

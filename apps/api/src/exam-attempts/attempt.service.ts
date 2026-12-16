@@ -668,39 +668,39 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
   ): Promise<boolean> {
     if (isStaff) return true;
     if (exam.reviewPolicy === 'NEVER') return false;
-    const now = new Date();
-    // Block review while ANY non-ended contest (published or draft) is scheduled on this exam
-    const nonEndedContest = await this.db.contest.findFirst({
-      where: {
-        examId: exam.id,
-        endsAt: { gte: now },
-      },
-      select: { id: true },
-    });
-    if (nonEndedContest) return false;
 
     if (contestId) {
       const contest = await this.db.contest.findUnique({
         where: { id: contestId },
-        select: { endsAt: true, answersPublished: true },
+        select: { answersPublished: true },
       });
       if (contest) {
-        return contest.endsAt.getTime() < now.getTime() && contest.answersPublished;
+        return contest.answersPublished;
       }
     }
-
-    if (exam.answersPublished) return true;
 
     const publishedAnswerContest = await this.db.contest.findFirst({
       where: {
         examId: exam.id,
         published: true,
-        endsAt: { lt: now },
         answersPublished: true,
       },
       select: { id: true },
     });
-    return Boolean(publishedAnswerContest);
+    if (publishedAnswerContest) return true;
+
+    const now = new Date();
+    const nonEndedUnpublishedContest = await this.db.contest.findFirst({
+      where: {
+        examId: exam.id,
+        endsAt: { gte: now },
+        answersPublished: false,
+      },
+      select: { id: true },
+    });
+    if (nonEndedUnpublishedContest) return false;
+
+    return Boolean(exam.answersPublished);
   }
 
   private async getInternal(id: string, userId: string, includePaperAfterFinish: boolean): Promise<Attempt> {

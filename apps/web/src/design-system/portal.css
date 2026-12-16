@@ -1488,25 +1488,8 @@ html {
 .portal-shell .portal-hero {
   position: relative;
   overflow: hidden;
-  background: linear-gradient(135deg, #f3f8ff 0%, #ebf3ff 52%, #f9f6f1 100%);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
-}
-.portal-shell .portal-hero::after {
-  content: '';
-  position: absolute;
-  top: -120px;
-  right: -110px;
-  width: 420px;
-  height: 420px;
-  border-radius: 50%;
-  border: 36px solid rgba(29, 91, 191, 0.05);
-  pointer-events: none;
-}
-:root[data-theme='dark'] .portal-shell .portal-hero {
-  background: linear-gradient(135deg, #071226 0%, #0b1930 55%, #0f172a 100%);
-}
-:root[data-theme='dark'] .portal-shell .portal-hero::after {
-  border-color: rgba(56, 189, 248, 0.07);
 }
 .portal-shell .portal-hero .portal-kicker {
   display: inline-block;
@@ -2779,4 +2762,51 @@ html {
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+
+/* ==========================================================================
+   Standardized Exam Detail Lobby (Countdown + Personal Attempt History)
+   ========================================================================== */
+.exam-countdown-box {
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  text-align: center;
+  margin-bottom: 14px;
+}
+
+.exam-countdown-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.exam-countdown-time {
+  font-size: 1.55rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  margin: 4px 0 2px;
+}
+
+.exam-detail-history {
+  margin-top: 28px;
+}
+
+.exam-detail-history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.exam-detail-history-head h2 {
+  margin: 0;
 }

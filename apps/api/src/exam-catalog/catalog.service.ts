@@ -273,7 +273,16 @@ export class CatalogService {
     });
     if (!exam) throw new NotFoundException('Đề thi không tồn tại hoặc chưa phát hành.');
     const now = new Date();
-    const [runningContests, upcomingContest, virtualContests] = await Promise.all([
+    const contestInclude = {
+      onlineClass: {
+        include: {
+          members: actorId
+            ? { where: { userId: actorId }, select: { id: true } }
+            : { where: { userId: '__none__' }, select: { id: true } },
+        },
+      },
+    };
+    const [runningContests, upcomingContests, virtualContests, endedContests] = await Promise.all([
       this.db.contest.findMany({
         where: {
           examId: id,
@@ -282,24 +291,16 @@ export class CatalogService {
           endsAt: { gte: now },
         },
         orderBy: { startsAt: 'desc' },
-        include: {
-          onlineClass: {
-            include: {
-              members: actorId
-                ? { where: { userId: actorId }, select: { id: true } }
-                : { where: { userId: '__none__' }, select: { id: true } },
-            },
-          },
-        },
+        include: contestInclude,
       }),
-      this.db.contest.findFirst({
+      this.db.contest.findMany({
         where: {
           examId: id,
           published: true,
           startsAt: { gt: now },
         },
         orderBy: { startsAt: 'asc' },
-        select: { id: true },
+        include: contestInclude,
       }),
       this.db.contest.findMany({
         where: {
@@ -309,21 +310,18 @@ export class CatalogService {
           allowVirtualAfterEnd: true,
         },
         orderBy: { endsAt: 'desc' },
-        include: {
-          onlineClass: {
-            include: {
-              members: actorId
-                ? { where: { userId: actorId }, select: { id: true } }
-                : { where: { userId: '__none__' }, select: { id: true } },
-            },
-          },
+        include: contestInclude,
+      }),
+      this.db.contest.findMany({
+        where: {
+          examId: id,
+          published: true,
+          endsAt: { lt: now },
         },
+        orderBy: { endsAt: 'desc' },
+        include: contestInclude,
       }),
     ]);
-
-    if (!isStaff && upcomingContest && runningContests.length === 0) {
-      throw new NotFoundException('Đề thi gắn với kỳ thi chưa đến giờ mở.');
-    }
 
     let actor: {
       id: string;
@@ -370,11 +368,18 @@ export class CatalogService {
     };
 
     const runningContest = pickContest(runningContests);
-    const virtualContest = runningContest ? null : pickContest(virtualContests);
-    const activeContest = runningContest ?? virtualContest;
+    const upcomingContest = runningContest ? null : pickContest(upcomingContests);
+    const virtualContest = runningContest || upcomingContest ? null : pickContest(virtualContests);
+    const endedContest =
+      runningContest || upcomingContest || virtualContest ? null : pickContest(endedContests);
+    const activeContest = runningContest ?? upcomingContest ?? virtualContest ?? endedContest;
 
     if (!isStaff) {
-      const hasAnyContest = runningContests.length > 0 || virtualContests.length > 0;
+      const hasAnyContest =
+        runningContests.length > 0 ||
+        upcomingContests.length > 0 ||
+        virtualContests.length > 0 ||
+        endedContests.length > 0;
       if (!exam.published && !activeContest) {
         if (hasAnyContest) {
           throw new ForbiddenException(
@@ -406,22 +411,88 @@ export class CatalogService {
       }
     }
 
+    const myAttemptRows = actorId
+      ? await this.db.examAttempt.findMany({
+          where: { userId: actorId, version: { examId: id } },
+          orderBy: { startedAt: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            mode: true,
+            status: true,
+            startedAt: true,
+            submittedAt: true,
+            grade: true,
+            version: { select: { maxPoints: true } },
+          },
+        })
+      : [];
+
+    const myAttempts = myAttemptRows.map((a) => {
+      const g = a.grade as {
+        autoPoints?: number;
+        totalPoints?: number | null;
+        maxPoints?: number;
+        pendingManual?: boolean;
+      } | null;
+      const score =
+        g && g.totalPoints !== undefined && g.totalPoints !== null
+          ? g.totalPoints
+          : g && typeof g.autoPoints === 'number'
+            ? g.autoPoints
+            : null;
+      return {
+        id: a.id,
+        mode: a.mode as 'PRACTICE' | 'SIMULATION',
+        status: a.status as 'IN_PROGRESS' | 'SUBMITTED' | 'EXPIRED',
+        startedAt: a.startedAt.toISOString(),
+        submittedAt: a.submittedAt?.toISOString() ?? null,
+        score,
+        maxPoints: g?.maxPoints ?? a.version.maxPoints,
+        pendingManual: Boolean(g?.pendingManual),
+      };
+    });
+
     const base = summarize(exam);
     const requiresAccessCode = isStaff
       ? false
       : Boolean(exam.accessCode?.trim() || activeContest?.accessCode?.trim());
     const modes: Array<'SIMULATION' | 'PRACTICE'> = isStaff
       ? ['SIMULATION', 'PRACTICE']
-      : runningContest
+      : runningContest || upcomingContest
         ? ['SIMULATION']
         : virtualContest
           ? ['SIMULATION', 'PRACTICE']
           : base.modes;
+
+    const contestStatus: 'UPCOMING' | 'RUNNING' | 'ENDED' | null = activeContest
+      ? now.getTime() < activeContest.startsAt.getTime()
+        ? 'UPCOMING'
+        : now.getTime() <= activeContest.endsAt.getTime()
+          ? 'RUNNING'
+          : 'ENDED'
+      : null;
+
     return {
       ...base,
       minutes: activeContest?.timeLimitMinutes ?? base.minutes,
       requiresAccessCode,
       modes,
+      serverTime: now.toISOString(),
+      contest:
+        activeContest && contestStatus
+          ? {
+              id: activeContest.id,
+              code: activeContest.code,
+              title: activeContest.title,
+              startsAt: activeContest.startsAt.toISOString(),
+              endsAt: activeContest.endsAt.toISOString(),
+              status: contestStatus,
+              answersPublished: activeContest.answersPublished,
+              scoreboardPublished: activeContest.scoreboardPublished,
+            }
+          : null,
+      myAttempts,
     };
   }
 }

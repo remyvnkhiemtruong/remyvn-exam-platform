@@ -1,12 +1,30 @@
 'use client';
-import { useState } from 'react';
+
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Clock3, FileText, KeyRound, Layers3, Trophy } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { ArrowRight } from 'lucide-react';
 import { useUser } from '@/components/providers';
+import { formatDateTimeShort } from '@/lib/format';
 import type { ExamDetail, Mode } from '@/lib/types';
-import { EXAM_KIND_LABELS, formatExamCode } from '../../../../../packages/exam-config/src/index';
+import {
+  ATTEMPT_STATUS_LABELS,
+  MODE_LABELS,
+  formatExamCode,
+} from '../../../../../packages/exam-config/src/index';
+
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const hms = [hours, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+  return days > 0 ? `${days} ngày ${hms}` : hms;
+}
 
 export function ExamDetailView({ exam }: { exam: ExamDetail }) {
+  const router = useRouter();
   const user = useUser();
   const isStaff = Boolean(
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
@@ -16,6 +34,55 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
   const code = exam.typeCode ?? 'VSAT';
   const slug = code.toLowerCase();
   const sectioned = code === 'HSA' || code === 'QDA';
+
+  // Server-anchored live clock for countdown before start / before close
+  const offsetRef = useRef<number>(
+    exam.serverTime ? Date.parse(exam.serverTime) - Date.now() : 0,
+  );
+  const [nowMs, setNowMs] = useState<number>(() =>
+    exam.serverTime ? Date.parse(exam.serverTime) : Date.now(),
+  );
+  const refreshedOnUnlockRef = useRef(false);
+
+  const contest = exam.contest ?? null;
+  const startsMs = contest ? Date.parse(contest.startsAt) : null;
+  const endsMs = contest ? Date.parse(contest.endsAt) : null;
+
+  const liveStatus: 'UPCOMING' | 'RUNNING' | 'ENDED' | null = contest
+    ? startsMs !== null && nowMs < startsMs
+      ? 'UPCOMING'
+      : endsMs !== null && nowMs <= endsMs
+        ? 'RUNNING'
+        : 'ENDED'
+    : null;
+
+  useEffect(() => {
+    if (!contest || liveStatus === 'ENDED') return;
+    const id = window.setInterval(() => {
+      const nextNow = Date.now() + offsetRef.current;
+      setNowMs(nextNow);
+      if (
+        startsMs !== null &&
+        contest.status === 'UPCOMING' &&
+        nextNow >= startsMs &&
+        !refreshedOnUnlockRef.current
+      ) {
+        refreshedOnUnlockRef.current = true;
+        router.refresh();
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [contest, liveStatus, startsMs, router]);
+
+  const myAttempts = exam.myAttempts ?? [];
+  const inProgressAttempt = myAttempts.find((a) => a.status === 'IN_PROGRESS') ?? null;
+  const finishedAttempts = myAttempts.filter((a) => a.status !== 'IN_PROGRESS');
+  const bestScore = finishedAttempts.reduce<number | null>((best, a) => {
+    if (a.score === null) return best;
+    return best === null || a.score > best ? a.score : best;
+  }, null);
+
+  const canStartExam = isStaff || liveStatus !== 'UPCOMING';
 
   return (
     <div className="container section">
@@ -27,38 +94,32 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
         </span>
         <span>/</span> Chi tiết đề
       </div>
+
       <div className="detail-grid">
         <article>
-          <p className="eyebrow">
-            {(EXAM_KIND_LABELS[exam.kind] ?? 'Đề thi').toUpperCase()} · {exam.year}
-          </p>
-          <h1>{exam.title}</h1>
-          <p className="detail-description">
-            {exam.description?.trim() ||
-              (exam.source.startsWith('Tự biên soạn') ? 'Đề tự biên soạn.' : '')}
-            {exam.subjectSlug === 'ngu-van' && ' Phần tự luận chờ chấm.'}
-          </p>
+          <h1 style={{ marginTop: 0 }}>{contest ? contest.title : exam.title}</h1>
+          {contest && contest.title !== exam.title && (
+            <p className="portal-table-sub" style={{ margin: '-8px 0 12px' }}>
+              {exam.title}
+            </p>
+          )}
+          {exam.description?.trim() && (
+            <p className="detail-description">
+              {exam.description.trim()}
+              {exam.subjectSlug === 'ngu-van' &&
+                !exam.description.includes('tự luận') &&
+                ' Phần tự luận chờ chấm.'}
+            </p>
+          )}
+
           <div className="detail-metrics">
-            {[
-              [Clock3, `${exam.minutes} phút`],
-              [FileText, `${exam.questionCount} câu`],
-              [Layers3, `${exam.sections.length} phần`],
-              [Trophy, `${exam.maxPoints} điểm`],
-            ].map(([Icon, text]) => {
-              const I = Icon as typeof Clock3;
-              return (
-                <span key={String(text)}>
-                  <I size={18} aria-hidden="true" />
-                  {String(text)}
-                </span>
-              );
-            })}
-            {exam.requiresAccessCode && !isStaff && (
-              <span>
-                <KeyRound size={18} aria-hidden="true" /> Yêu cầu mã truy cập
-              </span>
-            )}
+            <span>{exam.minutes} phút</span>
+            <span>{exam.questionCount} câu</span>
+            <span>{exam.sections.length} phần</span>
+            <span>{exam.maxPoints} điểm</span>
+            {exam.requiresAccessCode && !isStaff && <span>Cần mã truy cập</span>}
           </div>
+
           <h2>Cấu trúc đề thi</h2>
           <div className="structure-table">
             {exam.sections.map((s) => (
@@ -69,21 +130,121 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
               </div>
             ))}
           </div>
-          <dl className="detail-source">
-            <div>
-              <dt>Nguồn đề</dt>
-              <dd>{exam.source.startsWith('Tự biên soạn') ? 'Tự biên soạn' : exam.source}</dd>
+
+          <section className="exam-detail-history" aria-label="Lịch sử làm bài của bạn">
+            <div className="exam-detail-history-head">
+              <h2>Lịch sử làm bài</h2>
+              {finishedAttempts.length > 0 && (
+                <span className="portal-table-sub">
+                  {finishedAttempts.length} lượt đã nộp
+                  {bestScore !== null ? ` · Cao nhất: ${bestScore}/${exam.maxPoints} điểm` : ''}
+                </span>
+              )}
             </div>
-          </dl>
+            {myAttempts.length === 0 ? (
+              <p className="portal-table-sub" style={{ margin: 0 }}>
+                Bạn chưa làm đề này lần nào.
+              </p>
+            ) : (
+              <div className="portal-table-wrap">
+                <table className="portal-table">
+                  <thead>
+                    <tr>
+                      <th>Chế độ</th>
+                      <th>Thời gian</th>
+                      <th>Trạng thái</th>
+                      <th>Điểm</th>
+                      <th style={{ textAlign: 'right' }}>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {myAttempts.map((a) => (
+                      <tr key={a.id}>
+                        <td>{MODE_LABELS[a.mode] ?? a.mode}</td>
+                        <td>{formatDateTimeShort(a.startedAt)}</td>
+                        <td>
+                          {a.pendingManual ? (
+                            <span className="status-badge status-badge-warning">
+                              Chờ chấm tự luận
+                            </span>
+                          ) : (
+                            <span
+                              className={`status-badge ${
+                                a.status === 'IN_PROGRESS'
+                                  ? 'status-badge-progress'
+                                  : 'status-badge-done'
+                              }`}
+                            >
+                              {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                          <strong>
+                            {a.score !== null ? `${a.score} / ${a.maxPoints}` : '—'}
+                          </strong>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <Link
+                            className="button button-secondary button-small"
+                            href={`/${slug}/${a.status === 'IN_PROGRESS' ? 'exam-room' : 'results'}/${a.id}`}
+                          >
+                            {a.status === 'IN_PROGRESS' ? 'Tiếp tục' : 'Xem kết quả'}
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         </article>
+
         <aside className="start-panel">
-          <p className="eyebrow">CHỌN CÁCH LÀM BÀI</p>
+          {contest && liveStatus === 'UPCOMING' && startsMs !== null && (
+            <div className="exam-countdown-box">
+              <div className="exam-countdown-label">Mở phòng thi sau</div>
+              <div className="exam-countdown-time">{formatCountdown(startsMs - nowMs)}</div>
+              <div className="portal-table-sub">{formatDateTimeShort(contest.startsAt)}</div>
+            </div>
+          )}
+
+          {contest && liveStatus === 'RUNNING' && endsMs !== null && (
+            <div className="exam-countdown-box">
+              <div className="exam-countdown-label">Còn lại</div>
+              <div className="exam-countdown-time">{formatCountdown(endsMs - nowMs)}</div>
+              <div className="portal-table-sub">Đóng lúc {formatDateTimeShort(contest.endsAt)}</div>
+            </div>
+          )}
+
+          {contest && liveStatus === 'ENDED' && (
+            <div className="exam-countdown-box">
+              <div className="exam-countdown-label">Kỳ thi đã kết thúc</div>
+              <div className="portal-table-sub">
+                {contest.answersPublished
+                  ? 'Đáp án & lời giải đã được công bố.'
+                  : 'Đáp án đang chờ giáo viên công bố.'}
+              </div>
+            </div>
+          )}
+
+          {inProgressAttempt && (
+            <Link
+              className="button button-primary"
+              style={{ width: '100%', justifyContent: 'center', marginBottom: '12px' }}
+              href={`/${slug}/exam-room/${inProgressAttempt.id}`}
+            >
+              Tiếp tục bài đang làm <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          )}
+
           {isStaff && (
-            <p className="detail-mode-note">
-              Chế độ xem thử dành cho Quản trị viên / Giáo viên (không ghi nhận vào bảng xếp hạng
-              chính thức).
+            <p className="detail-mode-note" style={{ marginTop: 0 }}>
+              Chế độ xem thử cho Quản trị viên / Giáo viên.
             </p>
           )}
+
           {!sectioned && (
             <fieldset>
               <legend className="sr-only">Chế độ làm bài</legend>
@@ -96,36 +257,50 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
                     onChange={() => setMode(m)}
                   />
                   <span>
-                    <strong>{m === 'PRACTICE' ? 'Luyện tập' : 'Thi chính thức / Thi thử'}</strong>
+                    <strong>{m === 'PRACTICE' ? 'Luyện tập' : 'Thi chính thức'}</strong>
                     <small>
-                      {m === 'PRACTICE'
-                        ? 'Làm lại đề sau khi kỳ thi kết thúc; xem đáp án đã công bố.'
-                        : 'Tính giờ chuẩn quy chế; hết giờ bài tự kết thúc.'}
+                      {m === 'PRACTICE' ? 'Làm lại và hỏi giáo viên' : 'Tính giờ, hết giờ tự nộp'}
                     </small>
                   </span>
                 </label>
               ))}
               {!practiceAvailable && !isStaff && (
-                <p className="detail-mode-note">
-                  Chế độ luyện tập hiện đang tắt và chỉ khả dụng sau khi kỳ thi kết thúc.
+                <p className="portal-table-sub" style={{ margin: '6px 0 0' }}>
+                  Chế độ luyện tập chỉ mở sau khi kỳ thi kết thúc.
                 </p>
               )}
             </fieldset>
           )}
+
           {sectioned && (
-            <p>
-              Ba phần thi liên tiếp, đồng hồ riêng cho từng phần. Phần đã kết thúc không thể quay
-              lại.
+            <p className="portal-table-sub" style={{ margin: '0 0 12px' }}>
+              Ba phần thi liên tiếp, đồng hồ riêng cho từng phần.
             </p>
           )}
-          <p>Thời gian làm bài: {exam.minutes} phút, tính từ khi bấm bắt đầu.</p>
-          <Link
-            className="button button-primary"
-            href={`/${slug}/instructions/${exam.id}?mode=${sectioned ? 'SIMULATION' : mode}`}
-          >
-            {isStaff ? 'Mở hướng dẫn & xem thử đề' : 'Đọc hướng dẫn'}{' '}
-            <ArrowRight size={17} aria-hidden="true" />
-          </Link>
+
+          <p className="portal-table-sub" style={{ margin: '10px 0 14px' }}>
+            Thời gian làm bài: {exam.minutes} phút, tính từ khi bấm bắt đầu.
+          </p>
+
+          {canStartExam ? (
+            <Link
+              className={`button ${inProgressAttempt ? 'button-secondary' : 'button-primary'}`}
+              style={{ width: '100%', justifyContent: 'center' }}
+              href={`/${slug}/instructions/${exam.id}?mode=${sectioned ? 'SIMULATION' : mode}`}
+            >
+              {isStaff ? 'Xem thử đề' : 'Vào thi'}{' '}
+              <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          ) : (
+            <button
+              type="button"
+              className="button button-secondary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              disabled
+            >
+              Chờ đến giờ mở phòng thi
+            </button>
+          )}
         </aside>
       </div>
     </div>

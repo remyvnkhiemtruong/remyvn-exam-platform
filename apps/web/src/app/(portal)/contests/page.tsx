@@ -294,7 +294,16 @@ export default function ContestsPage() {
                           )}
                         </td>
                         <td style={{ textAlign: 'right' }}>
-                          <span className="portal-table-sub">Chờ giờ mở</span>
+                          {c.examId ? (
+                            <Link
+                              className="button button-secondary button-small"
+                              href={`/exams/${c.examId}`}
+                            >
+                              Phòng chờ
+                            </Link>
+                          ) : (
+                            <span className="portal-table-sub">Chờ giờ mở</span>
+                          )}
                         </td>
                       </tr>
                     ))}

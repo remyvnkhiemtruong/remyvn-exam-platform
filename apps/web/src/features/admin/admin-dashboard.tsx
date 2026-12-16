@@ -20,7 +20,6 @@ import {
   RefreshCw,
   Shuffle,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   Trophy,
   User as UserIcon,
@@ -2588,7 +2587,7 @@ export function AdminDashboard() {
                   showMsg('success', `Đã áp dụng: ${preset.standardNote}`);
                 }}
               >
-                <Sparkles size={14} /> Ma trận chuẩn
+                Ma trận chuẩn
               </button>
               <button
                 type="button"

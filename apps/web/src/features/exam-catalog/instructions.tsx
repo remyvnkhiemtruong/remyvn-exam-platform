@@ -15,8 +15,7 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
   const [agreed, setAgreed] = useState(false),
     [starting, setStarting] = useState(false),
     [accessCode, setAccessCode] = useState(''),
-    [error, setError] = useState(''),
-    [connection, setConnection] = useState('');
+    [error, setError] = useState('');
 
   const isStaff = Boolean(
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
@@ -24,17 +23,6 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
   const effectiveMode: Mode =
     !isStaff && mode === 'PRACTICE' && !exam.modes.includes('PRACTICE') ? 'SIMULATION' : mode;
   const needsCode = Boolean(exam.requiresAccessCode && !isStaff);
-
-  async function checkConnection() {
-    setConnection('Đang kiểm tra...');
-    try {
-      const start = performance.now();
-      await api('/ready');
-      setConnection(`Đã kết nối · ${Math.round(performance.now() - start)} ms`);
-    } catch {
-      setConnection('Chưa kết nối được hệ thống. Vui lòng thử lại.');
-    }
-  }
 
   async function start(e?: FormEvent) {
     e?.preventDefault();
@@ -71,59 +59,38 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
 
   return (
     <div className="container section narrow">
-      <p className="eyebrow">TRƯỚC KHI BẮT ĐẦU</p>
       <h1>Hướng dẫn làm bài</h1>
       <div className="instruction-summary">
         <h2>{exam.title}</h2>
         <p>
           {exam.subjectName} · {exam.minutes} phút · {exam.questionCount} câu ·{' '}
-          {effectiveMode === 'SIMULATION' ? 'Thi chính thức / Thi thử' : 'Luyện tập'}
+          {effectiveMode === 'SIMULATION' ? 'Thi chính thức' : 'Luyện tập'}
         </p>
         <p>
           {isStaff ? 'Người xem thử' : 'Thí sinh'}:{' '}
-          {user.data?.fullName ??
-            (user.isPending ? 'Đang kiểm tra tài khoản...' : 'Chưa đăng nhập')}
+          {user.data?.fullName ?? (user.isPending ? 'Đang tải...' : 'Chưa đăng nhập')}
         </p>
+        {isStaff && (
+          <p className="portal-table-sub">Chế độ xem thử — không tính vào bảng xếp hạng.</p>
+        )}
       </div>
-      {isStaff && (
-        <div className="notice notice-warning" role="status" style={{ marginBottom: '16px' }}>
-          <div>
-            <strong>Chế độ xem thử đề thi (Quản trị viên / Giáo viên)</strong>
-            <p>
-              Bạn có thể mở phòng thi để kiểm tra hiển thị đề, công thức và câu hỏi. Lượt xem thử
-              không được tính vào bảng xếp hạng kỳ thi.
-            </p>
-          </div>
-        </div>
-      )}
       <ol className="instructions-list">
-        <li>Đọc kỹ yêu cầu của từng phần trước khi trả lời.</li>
-        <li>Hết giờ, bài thi tự kết thúc. Tải lại trang không làm tăng thời gian.</li>
-        <li>Bài làm được lưu tự động. Kiểm tra trạng thái lưu ở cuối trang.</li>
-        <li>
-          Khi mất mạng, bản nháp được giữ trên thiết bị và gửi lại khi có mạng. Đáp án gửi sau hạn
-          không được tính điểm.
-        </li>
-        <li>Chỉ mở bài trong một cửa sổ. Khi nộp bài, chờ xác nhận trước khi đóng trang.</li>
+        <li>Hết giờ, hệ thống tự nộp bài; tải lại trang không tăng thời gian.</li>
+        <li>Bài làm được tự động lưu trong quá trình thi.</li>
+        <li>Chỉ mở bài thi trên một tab trình duyệt duy nhất.</li>
         {exam.subjectSlug === 'ngu-van' && (
-          <li>Phần tự luận chờ chấm. Tổng điểm chỉ có sau khi giáo viên hoàn tất chấm điểm.</li>
+          <li>Phần tự luận được giáo viên chấm sau khi nộp bài.</li>
         )}
       </ol>
-      <div className="connection-check">
-        <Button type="button" variant="secondary" onClick={() => void checkConnection()}>
-          Kiểm tra kết nối
-        </Button>
-        <span role="status">{connection}</span>
-      </div>
       <form onSubmit={(e) => void start(e)}>
         {needsCode && (
           <label className="exam-access-code-field">
-            <strong>Mã kỳ thi (bắt buộc)</strong>
+            <strong>Mã kỳ thi</strong>
             <input
               type="text"
               value={accessCode}
               onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
-              placeholder="Nhập mã kỳ thi..."
+              placeholder="Nhập mã kỳ thi"
               autoComplete="off"
               maxLength={60}
             />
@@ -140,7 +107,7 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
         )}
         {user.error && (
           <p role="alert" className="field-error">
-            Không thể kiểm tra tài khoản. Vui lòng kiểm tra mạng rồi tải lại trang.
+            Không thể kiểm tra tài khoản. Vui lòng tải lại trang.
           </p>
         )}
         {user.data ? (
@@ -149,15 +116,11 @@ export function Instructions({ exam, mode }: { exam: ExamDetail; mode: Mode }) {
               type="submit"
               disabled={!agreed || starting || (needsCode && !accessCode.trim())}
             >
-              {starting
-                ? 'Đang mở phòng thi...'
-                : isStaff
-                  ? 'Bắt đầu xem thử đề'
-                  : 'Bắt đầu thi'}
+              {starting ? 'Đang mở...' : isStaff ? 'Xem thử đề' : 'Bắt đầu thi'}
             </Button>
             {isStaff && (
               <Link className="button button-secondary" href="/admin">
-                Quay lại trang quản trị
+                Quay lại
               </Link>
             )}
           </div>

@@ -124,6 +124,27 @@ export interface ExamDetail extends ExamSummary {
   reviewPolicy: string;
   releaseAt: string | null;
   requiresAccessCode?: boolean;
+  serverTime?: string;
+  contest?: {
+    id: string;
+    code: string;
+    title: string;
+    startsAt: string;
+    endsAt: string;
+    status: 'UPCOMING' | 'RUNNING' | 'ENDED';
+    answersPublished: boolean;
+    scoreboardPublished: boolean;
+  } | null;
+  myAttempts?: Array<{
+    id: string;
+    mode: Mode;
+    status: AttemptStatus;
+    startedAt: string;
+    submittedAt: string | null;
+    score: number | null;
+    maxPoints: number;
+    pendingManual: boolean;
+  }>;
 }
 export interface User {
   id: string;

@@ -196,14 +196,13 @@ export class ContestService {
       serverTime: new Date(now).toISOString(),
       items: visible.map((c) => {
         const status = contestStatus(c.startsAt, c.endsAt, now);
-        const canRevealUpcoming = isAdmin || isTeacher;
         const examCode = c.examId ? examAccessCodes.get(c.examId) : null;
         return {
           id: c.id,
           code: c.code,
           title: c.title,
           description: c.description,
-          examId: status === 'UPCOMING' && !canRevealUpcoming ? null : c.examId,
+          examId: c.examId,
           startsAt: c.startsAt.toISOString(),
           endsAt: c.endsAt.toISOString(),
           timeLimitMinutes: c.timeLimitMinutes,
@@ -213,7 +212,7 @@ export class ContestService {
           scoreboardPublished: c.scoreboardPublished,
           scoreboardAvailable: status === 'ENDED' && c.scoreboardPublished,
           answersPublished: c.answersPublished,
-          answersAvailable: status === 'ENDED' && c.answersPublished,
+          answersAvailable: c.answersPublished,
           freezeBeforeEndMinutes: c.freezeBeforeEndMinutes,
           allowVirtualAfterEnd: c.allowVirtualAfterEnd,
           status,
@@ -273,7 +272,7 @@ export class ContestService {
             accessCode: input.accessCode?.trim() ? input.accessCode.trim().toUpperCase() : null,
             scoreboardVisibility: input.scoreboardVisibility ?? 'HIDDEN',
             scoreboardPublished: false,
-            answersPublished: false,
+            answersPublished: input.answersPublished ?? false,
             freezeBeforeEndMinutes: input.freezeBeforeEndMinutes ?? 30,
             allowVirtualAfterEnd: input.allowVirtualAfterEnd ?? true,
             published: input.published ?? true,
@@ -347,11 +346,6 @@ export class ContestService {
         'Chỉ được công bố bảng xếp hạng sau khi kỳ thi đã kết thúc.',
       );
     }
-    if (input.answersPublished === true && now <= endsAt.getTime()) {
-      throw new BadRequestException(
-        'Chỉ được công bố đáp án sau khi kỳ thi đã kết thúc.',
-      );
-    }
     const nextScoreboardPublished =
       endsAt.getTime() > now
         ? false
@@ -359,11 +353,7 @@ export class ContestService {
           ? input.scoreboardPublished
           : undefined;
     const nextAnswersPublished =
-      endsAt.getTime() > now
-        ? false
-        : input.answersPublished !== undefined
-          ? input.answersPublished
-          : undefined;
+      input.answersPublished !== undefined ? input.answersPublished : undefined;
 
     const updated = await this.db.$transaction(async (tx) => {
       const row = await tx.contest.update({
