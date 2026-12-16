@@ -328,8 +328,14 @@ html {
   z-index: 30;
 }
 .portal-shell .header-inner {
-  height: 60px;
-  gap: 24px;
+  height: var(--header-height);
+  gap: 16px;
+}
+.portal-shell .header-inner.header-inner-full {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+  padding-inline: 18px 24px;
 }
 .portal-shell .brand {
   font-size: 14.5px;
@@ -346,29 +352,54 @@ html {
   color: var(--surface);
 }
 .portal-shell .site-nav {
-  gap: 20px;
+  gap: 4px;
   font-size: 13.5px;
   font-weight: 500;
-  margin-left: auto;
+  margin-left: 8px;
+  padding-left: 16px;
+  border-left: 1px solid var(--border);
 }
 .portal-shell .site-nav > a {
-  padding-block: 18px;
+  padding: 6px 12px;
+  border-radius: 7px;
   white-space: nowrap;
   color: var(--muted);
-  transition: color 150ms ease;
+  transition: color 150ms ease, background-color 150ms ease;
 }
-.portal-shell .site-nav > a:hover,
+.portal-shell .site-nav > a:hover {
+  color: var(--text);
+  background: var(--surface-muted);
+}
 .portal-shell .site-nav > a[aria-current='page'] {
   color: var(--primary);
+  background: var(--soft-blue);
   font-weight: 600;
+  box-shadow: none;
+}
+.portal-shell .site-nav > a[aria-current='page']::after {
+  display: none;
 }
 .portal-shell .header-actions {
-  margin-left: 0;
-  gap: 12px;
+  margin-left: auto;
+  gap: 8px;
+}
+.portal-shell .header-actions .account-name {
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--background);
+  border: 1px solid var(--border);
+}
+.portal-shell .header-actions a.account-name:hover {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 .portal-shell .icon-button {
-  width: 42px;
-  height: 42px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
 }
 .portal-shell .exam-menu {
   position: relative;
@@ -2858,7 +2889,9 @@ body {
 
   .portal-shell .site-nav.open {
     top: 56px;
+    margin-left: 0;
     padding: 8px 16px 14px;
+    border-left: 0;
     background: var(--surface);
     z-index: 50;
   }
@@ -2867,8 +2900,15 @@ body {
     min-height: 44px;
     display: flex;
     align-items: center;
-    padding: 10px 4px;
+    padding: 10px 8px;
+    border-radius: 0;
+    background: transparent;
     border-bottom: 1px solid var(--border);
+  }
+
+  .portal-shell .site-nav.open a[aria-current='page'] {
+    background: var(--soft-blue);
+    border-radius: 8px;
   }
 
   .portal-shell .site-nav.open a:last-child {

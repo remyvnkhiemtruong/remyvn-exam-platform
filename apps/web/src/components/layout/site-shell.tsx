@@ -153,7 +153,13 @@ export function SiteShell({ children }: { children: ReactNode }) {
         Đến nội dung chính
       </a>
       <header className="site-header" ref={headerRef}>
-        <div className="container header-inner">
+        <div
+          className={
+            pathname.startsWith('/admin')
+              ? 'header-inner header-inner-full'
+              : 'container header-inner'
+          }
+        >
           <Link
             href={user.data ? (isStaff ? '/admin' : '/contests') : '/'}
             className="brand"
