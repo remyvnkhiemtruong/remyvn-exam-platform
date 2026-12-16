@@ -8,7 +8,7 @@ import { ArrowRight, Calendar, Lock, Search, X } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
-import { formatDateTimeShort, formatSessionRange } from '@/lib/format';
+import { formatDateTimeShort, formatSessionRange, isAlwaysOpenIso } from '@/lib/format';
 
 type PublicContest = {
   id: string;
@@ -240,7 +240,11 @@ export default function ContestsPage() {
                           {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td>
-                          <div>Đến {formatDateTimeShort(c.endsAt)}</div>
+                          <div>
+                            {isAlwaysOpenIso(c.endsAt)
+                              ? 'Mở tự do'
+                              : `Đến ${formatDateTimeShort(c.endsAt)}`}
+                          </div>
                           {c.timeLimitMinutes && (
                             <div className="portal-table-sub">{c.timeLimitMinutes} phút</div>
                           )}

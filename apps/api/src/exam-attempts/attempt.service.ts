@@ -481,8 +481,11 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    // Enforce single attempt per student during an active live contest (prevents retry-oracle cheating)
-    if (!isStaff && runningContest) {
+    // Enforce single attempt per student during a scheduled live contest (always-open contests allow repeated 90-min attempts)
+    const isAlwaysOpenRunning = Boolean(
+      runningContest && runningContest.endsAt.getUTCFullYear() >= 2090,
+    );
+    if (!isStaff && runningContest && !isAlwaysOpenRunning) {
       const finishedInContest = await this.db.examAttempt.findFirst({
         where: {
           userId,
@@ -545,7 +548,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
         }
 
         // Re-check single-attempt contest rule after finalizing any stale IN_PROGRESS attempt
-        if (!isStaff && runningContest) {
+        if (!isStaff && runningContest && !isAlwaysOpenRunning) {
           const doneNow = await tx.examAttempt.findFirst({
             where: {
               userId,
@@ -573,17 +576,12 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
           throw new ForbiddenException('Kỳ thi đã kết thúc.');
         }
 
-        const hardDeadlineMs =
-          !isStaff && runningContest ? runningContest.endsAt.getTime() : undefined;
-        const rawPhase = rules
-          ? initialPhase(rules, startedAt.getTime(), hardDeadlineMs)
-          : undefined;
+        // Always grant the full attempt duration (e.g. 90 minutes) once entered, even if submission falls after contest endsAt
+        const rawPhase = rules ? initialPhase(rules, startedAt.getTime()) : undefined;
         const durationMinutes = activeContest?.timeLimitMinutes ?? detail.minutes;
-        const rawDeadlineMs = rawPhase
+        const effectiveDeadlineMs = rawPhase
           ? new Date(rawPhase.deadline).getTime()
           : startedAt.getTime() + durationMinutes * 60000;
-        const effectiveDeadlineMs =
-          hardDeadlineMs !== undefined ? Math.min(rawDeadlineMs, hardDeadlineMs) : rawDeadlineMs;
         const phase = rawPhase
           ? { ...rawPhase, deadline: new Date(effectiveDeadlineMs).toISOString() }
           : undefined;
@@ -598,7 +596,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
             deadline: new Date(effectiveDeadlineMs),
             contestId: activeContest?.id ?? null,
             isPreview: isStaff,
-            hardDeadline: hardDeadlineMs !== undefined ? new Date(hardDeadlineMs) : null,
+            hardDeadline: null,
             ...(phase ? { phase: json(phase) } : {}),
           },
         });

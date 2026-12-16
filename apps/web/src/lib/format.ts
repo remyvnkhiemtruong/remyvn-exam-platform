@@ -17,11 +17,20 @@ export function formatTimeOnly(iso: string): string {
   return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 }
 
+export function isAlwaysOpenIso(iso: string | null | undefined): boolean {
+  if (!iso) return false;
+  const d = new Date(iso);
+  return !Number.isNaN(d.getTime()) && d.getUTCFullYear() >= 2090;
+}
+
 export function formatSessionRange(startsAt: string, endsAt: string): string {
   const s = new Date(startsAt);
   const e = new Date(endsAt);
   if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) {
     return '—';
+  }
+  if (e.getUTCFullYear() >= 2090) {
+    return 'Mở tự do';
   }
   const sameDay =
     s.getFullYear() === e.getFullYear() &&

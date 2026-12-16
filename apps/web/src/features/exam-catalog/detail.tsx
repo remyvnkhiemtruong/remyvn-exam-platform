@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight } from 'lucide-react';
 import { useUser } from '@/components/providers';
-import { formatDateTimeShort } from '@/lib/format';
+import { formatDateTimeShort, isAlwaysOpenIso } from '@/lib/format';
 import type { ExamDetail, Mode } from '@/lib/types';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -212,9 +212,22 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
 
           {contest && liveStatus === 'RUNNING' && endsMs !== null && (
             <div className="exam-countdown-box">
-              <div className="exam-countdown-label">Còn lại</div>
-              <div className="exam-countdown-time">{formatCountdown(endsMs - nowMs)}</div>
-              <div className="portal-table-sub">Đóng lúc {formatDateTimeShort(contest.endsAt)}</div>
+              {isAlwaysOpenIso(contest.endsAt) ? (
+                <>
+                  <div className="exam-countdown-label">Mở tự do</div>
+                  <div className="portal-table-sub" style={{ marginTop: '4px' }}>
+                    Mỗi lượt vào thi có trọn {exam.minutes} phút làm bài.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="exam-countdown-label">Còn lại</div>
+                  <div className="exam-countdown-time">{formatCountdown(endsMs - nowMs)}</div>
+                  <div className="portal-table-sub">
+                    Đóng mở phòng lúc {formatDateTimeShort(contest.endsAt)}
+                  </div>
+                </>
+              )}
             </div>
           )}
 

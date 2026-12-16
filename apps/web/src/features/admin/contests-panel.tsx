@@ -13,7 +13,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatSessionRange } from '@/lib/format';
+import { formatSessionRange, isAlwaysOpenIso } from '@/lib/format';
 import { RowActionMenu } from './row-action-menu';
 import { formatExamCode, getSubjectMatrixPreset } from '../../../../../packages/exam-config/src/index';
 
@@ -130,6 +130,7 @@ export function ContestsPanel() {
   const [description, setDescription] = useState('');
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState('');
+  const [isAlwaysOpen, setIsAlwaysOpen] = useState(false);
   const [timeLimitMinutes, setTimeLimitMinutes] = useState('90');
   const [isPrivate, setIsPrivate] = useState(true);
   const [accessCode, setAccessCode] = useState('');
@@ -234,6 +235,7 @@ export function ContestsPanel() {
     setDescription('');
     setStartsAt('');
     setEndsAt('');
+    setIsAlwaysOpen(false);
     setTimeLimitMinutes('90');
     setIsPrivate(true);
     setAccessCode('');
@@ -261,8 +263,10 @@ export function ContestsPanel() {
     setExamId(item.examId ?? '');
     setOnlineClassId(item.onlineClassId ?? '');
     setDescription(item.description);
+    const openFlag = isAlwaysOpenIso(item.endsAt);
+    setIsAlwaysOpen(openFlag);
     setStartsAt(toLocalInput(new Date(item.startsAt)));
-    setEndsAt(toLocalInput(new Date(item.endsAt)));
+    setEndsAt(openFlag ? toLocalInput(new Date(Date.now() + 90 * 60000)) : toLocalInput(new Date(item.endsAt)));
     setTimeLimitMinutes(item.timeLimitMinutes ? String(item.timeLimitMinutes) : '');
     setIsPrivate(item.isPrivate);
     setAccessCode(item.accessCode ?? '');
@@ -313,13 +317,15 @@ export function ContestsPanel() {
       setNotice({ kind: 'error', text: 'Tên kỳ thi phải có ít nhất 3 ký tự.' });
       return;
     }
-    if (!startsAt || !endsAt) {
-      setNotice({ kind: 'error', text: 'Vui lòng chọn thời gian bắt đầu và kết thúc kỳ thi.' });
-      return;
-    }
-    if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) {
-      setNotice({ kind: 'error', text: 'Thời điểm kết thúc phải sau thời điểm bắt đầu.' });
-      return;
+    if (!isAlwaysOpen) {
+      if (!startsAt || !endsAt) {
+        setNotice({ kind: 'error', text: 'Vui lòng chọn thời gian bắt đầu và kết thúc kỳ thi.' });
+        return;
+      }
+      if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) {
+        setNotice({ kind: 'error', text: 'Thời điểm kết thúc phải sau thời điểm bắt đầu.' });
+        return;
+      }
     }
     if ((editingId || sourceMode === 'EXISTING_EXAM') && !examId) {
       setNotice({ kind: 'error', text: 'Vui lòng chọn một đề thi từ kho đề.' });
@@ -430,8 +436,10 @@ export function ContestsPanel() {
         examId: resolvedExamId,
         onlineClassId: onlineClassId || null,
         description: description.trim(),
-        startsAt: new Date(startsAt).toISOString(),
-        endsAt: new Date(endsAt).toISOString(),
+        startsAt: isAlwaysOpen
+          ? new Date(Date.now() - 60_000).toISOString()
+          : new Date(startsAt).toISOString(),
+        endsAt: isAlwaysOpen ? '2099-12-31T16:59:00.000Z' : new Date(endsAt).toISOString(),
         timeLimitMinutes: timeLimitMinutes ? Number(timeLimitMinutes) : null,
         isPrivate,
         accessCode: accessCode.trim() ? accessCode.trim().toUpperCase() : null,
@@ -893,55 +901,80 @@ export function ContestsPanel() {
                   gap: '8px',
                 }}
               >
-                <span style={{ fontWeight: 600, fontSize: '0.84rem', color: 'var(--muted)' }}>
-                  Chọn nhanh khung giờ:
-                </span>
-                <div className="admin-actions-inline">
+                <div className="admin-seg-control" role="group" aria-label="Chế độ thời gian mở đề">
                   <button
                     type="button"
-                    className="button button-secondary button-small"
-                    onClick={() => applyTimePreset('NOW')}
+                    aria-pressed={!isAlwaysOpen}
+                    onClick={() => setIsAlwaysOpen(false)}
                   >
-                    Mở ngay · {timeLimitMinutes || 90} phút
+                    Khung giờ cố định
                   </button>
                   <button
                     type="button"
-                    className="button button-secondary button-small"
-                    onClick={() => applyTimePreset('TONIGHT')}
+                    aria-pressed={isAlwaysOpen}
+                    onClick={() => setIsAlwaysOpen(true)}
                   >
-                    Tối nay 19:30
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-secondary button-small"
-                    onClick={() => applyTimePreset('TOMORROW')}
-                  >
-                    Ngày mai 08:00
+                    Mở tự do (không giới hạn giờ)
                   </button>
                 </div>
+                {!isAlwaysOpen && (
+                  <div className="admin-actions-inline">
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => applyTimePreset('NOW')}
+                    >
+                      Mở ngay · {timeLimitMinutes || 90}p
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => applyTimePreset('TONIGHT')}
+                    >
+                      Tối nay 19:30
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => applyTimePreset('TOMORROW')}
+                    >
+                      Ngày mai 08:00
+                    </button>
+                  </div>
+                )}
               </div>
+              {isAlwaysOpen && (
+                <p className="admin-sub" style={{ margin: '6px 0 0' }}>
+                  Không giới hạn giờ mở/đóng; mỗi lượt vào thi có trọn {timeLimitMinutes || 90}{' '}
+                  phút.
+                </p>
+              )}
             </div>
 
-            <label>
-              Thời gian bắt đầu *
-              <input
-                className="admin-input"
-                type="datetime-local"
-                required
-                value={startsAt}
-                onChange={(e) => setStartsAt(e.target.value)}
-              />
-            </label>
-            <label>
-              Thời gian kết thúc *
-              <input
-                className="admin-input"
-                type="datetime-local"
-                required
-                value={endsAt}
-                onChange={(e) => setEndsAt(e.target.value)}
-              />
-            </label>
+            {!isAlwaysOpen && (
+              <>
+                <label>
+                  Thời gian bắt đầu *
+                  <input
+                    className="admin-input"
+                    type="datetime-local"
+                    required
+                    value={startsAt}
+                    onChange={(e) => setStartsAt(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Thời gian kết thúc *
+                  <input
+                    className="admin-input"
+                    type="datetime-local"
+                    required
+                    value={endsAt}
+                    onChange={(e) => setEndsAt(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
             <label className="admin-form-full">
               Công bố đáp án &amp; lời giải
               <select
