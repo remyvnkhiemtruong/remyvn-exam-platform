@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -60,7 +60,6 @@ type AdminTab =
   | 'online-classes'
   | 'discussions'
   | 'exam-settings'
-  | 'import'
   | 'bank'
   | 'generator'
   | 'users';
@@ -83,92 +82,6 @@ const ALL_KINDS: QuestionKind[] = [
   'SHORT_ANSWER',
   'ESSAY',
 ];
-
-const SAMPLE_IMPORT_JSON = JSON.stringify(
-  {
-    title: 'Đề luyện tập V-SAT mẫu nhập từ trang Quản trị',
-    typeCode: 'VSAT',
-    subjectSlug: 'toan',
-    year: 2026,
-    kind: 'PRACTICE',
-    difficulty: 'STANDARD',
-    minutes: 90,
-    published: true,
-    alsoSaveToBank: true,
-    source: 'Biên soạn nội bộ',
-    description: 'Đề mẫu gồm 4 dạng câu hỏi trắc nghiệm V-SAT.',
-    questions: [
-      {
-        kind: 'TRUE_FALSE',
-        section: 1,
-        maxPoints: 6,
-        prompt: { text: 'Xét hàm số y = x^2 - 4x + 3. Khẳng định nào sau đây đúng hay sai?' },
-        statements: [
-          { text: 'a) Đỉnh của parabol là I(2; -1).' },
-          { text: 'b) Hàm số đồng biến trên khoảng (-∞; 2).' },
-          { text: 'c) Đồ thị cắt trục hoành tại hai điểm x = 1 và x = 3.' },
-          { text: 'd) Giá trị nhỏ nhất của hàm số bằng -1.' },
-        ],
-        solution: {
-          value: [true, false, true, true],
-          explanation: 'y = (x - 2)^2 - 1 có đỉnh I(2; -1), nghịch biến trên (-∞; 2), cắt Ox tại 1 và 3.',
-        },
-      },
-      {
-        kind: 'SINGLE_CHOICE',
-        section: 2,
-        maxPoints: 6,
-        prompt: { text: 'Đạo hàm của hàm số y = x^3 + 2x tại x = 1 bằng bao nhiêu?' },
-        options: [
-          { id: 'A', content: { text: '3' } },
-          { id: 'B', content: { text: '5' } },
-          { id: 'C', content: { text: '6' } },
-          { id: 'D', content: { text: '4' } },
-        ],
-        solution: {
-          value: 'B',
-          explanation: "y' = 3x^2 + 2 nên y'(1) = 3(1) + 2 = 5.",
-        },
-      },
-      {
-        kind: 'MATCHING',
-        section: 3,
-        maxPoints: 6,
-        prompt: { text: 'Ghép mỗi biểu thức ở cột trái với giá trị tương ứng ở cột phải.' },
-        items: [
-          { text: '1. log2(8)' },
-          { text: '2. log3(9)' },
-          { text: '3. log10(10000)' },
-          { text: '4. log5(1)' },
-        ],
-        options: [
-          { id: 'A', content: { text: '0' } },
-          { id: 'B', content: { text: '2' } },
-          { id: 'C', content: { text: '3' } },
-          { id: 'D', content: { text: '4' } },
-        ],
-        solution: {
-          value: ['C', 'B', 'D', 'A'],
-          explanation: 'log2(8)=3, log3(9)=2, log10(10000)=4, log5(1)=0.',
-        },
-      },
-      {
-        kind: 'SHORT_ANSWER',
-        section: 4,
-        maxPoints: 6,
-        prompt: { text: 'Tìm nghiệm dương của phương trình x^2 - 5x + 6 = 0 lớn hơn 2.' },
-        input: { kind: 'NUMBER', maxLength: 20 },
-        solution: {
-          value: '3',
-          normalization: 'NUMBER',
-          explanation: 'Phương trình có hai nghiệm x = 2 và x = 3; nghiệm lớn hơn 2 là 3.',
-        },
-      },
-    ],
-  },
-  null,
-  2,
-);
 
 type OverviewResponse = {
   stats: {
@@ -474,47 +387,6 @@ export function AdminDashboard() {
   const [accessGradesDraft, setAccessGradesDraft] = useState<number[]>([]);
   const [accessClassesDraft, setAccessClassesDraft] = useState<string[]>([]);
 
-  // Import Exam
-  const [importJson, setImportJson] = useState('');
-  const [importSaveBank, setImportSaveBank] = useState(true);
-
-  const importPreview = useMemo(() => {
-    if (!importJson.trim()) return null;
-    try {
-      const parsed = JSON.parse(importJson) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { valid: false as const };
-      }
-      const obj = parsed as {
-        title?: string;
-        subjectSlug?: string;
-        minutes?: number;
-        questions?: { kind?: string }[];
-        paper?: { questions?: { kind?: string }[] };
-      };
-      const qs = Array.isArray(obj.questions)
-        ? obj.questions
-        : Array.isArray(obj.paper?.questions)
-          ? obj.paper.questions
-          : [];
-      const counts: Record<string, number> = {};
-      for (const q of qs) {
-        const k = q?.kind ?? 'UNKNOWN';
-        counts[k] = (counts[k] ?? 0) + 1;
-      }
-      return {
-        valid: true as const,
-        title: obj.title ?? '(Chưa có tên đề)',
-        subjectSlug: obj.subjectSlug ?? '(Chưa chọn môn)',
-        minutes: obj.minutes ?? 90,
-        count: qs.length,
-        counts,
-      };
-    } catch {
-      return { valid: false as const };
-    }
-  }, [importJson]);
-
   // Add single question
   const [newQKind, setNewQKind] = useState<QuestionKind>('SINGLE_CHOICE');
   const [newQSubject, setNewQSubject] = useState('toan');
@@ -754,59 +626,6 @@ export function AdminDashboard() {
       refreshAll();
     } catch (e) {
       showMsg('error', e instanceof Error ? e.message : 'Cập nhật trạng thái kỳ thi thất bại.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function handleJsonFileUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setImportJson(String(reader.result ?? ''));
-      e.target.value = '';
-    };
-    reader.onerror = () => {
-      showMsg('error', 'Không đọc được tệp JSON đã chọn.');
-      e.target.value = '';
-    };
-    reader.readAsText(file, 'utf-8');
-  }
-
-  async function handleImportExam(e: FormEvent) {
-    e.preventDefault();
-    setNotice(null);
-    let parsed: Record<string, unknown>;
-    try {
-      const raw = JSON.parse(importJson) as unknown;
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        showMsg('error', 'Nội dung JSON phải là một đối tượng đề thi hợp lệ.');
-        return;
-      }
-      parsed = raw as Record<string, unknown>;
-    } catch {
-      showMsg('error', 'JSON không hợp lệ. Vui lòng kiểm tra cú pháp hoặc dùng mẫu JSON chuẩn.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await api<{
-        id: string;
-        title: string;
-        questionCount: number;
-        savedToBank: number;
-      }>('/admin/exams/import', {
-        method: 'POST',
-        body: JSON.stringify({ ...parsed, alsoSaveToBank: importSaveBank }),
-      });
-      showMsg(
-        'success',
-        `Đã nhập đề "${res.title}" (${res.questionCount} câu, lưu ${res.savedToBank} câu vào Ngân hàng).`,
-      );
-      refreshAll();
-    } catch (err) {
-      showMsg('error', err instanceof Error ? err.message : 'Nhập đề thất bại.');
     } finally {
       setBusy(false);
     }
@@ -1259,10 +1078,6 @@ export function AdminDashboard() {
       title: 'Hiển thị loại kỳ thi',
       subtitle: 'Bật hoặc tắt hiển thị các loại kỳ thi trên hệ thống',
     },
-    import: {
-      title: 'Nhập đề thi',
-      subtitle: 'Tải lên hoặc dán tệp JSON đề thi',
-    },
     bank: {
       title: 'Ngân hàng câu hỏi',
       subtitle: 'Quản lý câu hỏi theo môn, dạng bài và độ khó',
@@ -1299,7 +1114,6 @@ export function AdminDashboard() {
           label: 'KHO ĐỀ & NGÂN HÀNG',
           items: [
             { id: 'exams', label: 'Ngân hàng đề thi', icon: FileText },
-            { id: 'import', label: 'Nhập đề thi', icon: FileUp },
             { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
             { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
           ],
@@ -1330,7 +1144,6 @@ export function AdminDashboard() {
           label: 'KHO ĐỀ & NGÂN HÀNG',
           items: [
             { id: 'exams', label: 'Ngân hàng đề thi', icon: FileText },
-            { id: 'import', label: 'Nhập đề thi', icon: FileUp },
             { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
             { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
           ],
@@ -1566,17 +1379,10 @@ export function AdminDashboard() {
               <div className="admin-panel-head-actions">
                 <button
                   type="button"
-                  className="button button-secondary button-small"
+                  className="button button-primary button-small"
                   onClick={() => setTab('generator')}
                 >
                   <Shuffle size={14} aria-hidden="true" /> Sinh đề ngẫu nhiên
-                </button>
-                <button
-                  type="button"
-                  className="button button-primary button-small"
-                  onClick={() => setTab('import')}
-                >
-                  <FileUp size={14} aria-hidden="true" /> Nhập đề thi
                 </button>
               </div>
             </div>
@@ -2130,82 +1936,6 @@ export function AdminDashboard() {
           </>
         );
       })()}
-
-      {/* TAB 3: IMPORT EXAM */}
-      {tab === 'import' && (
-        <section className="admin-panel">
-          <p className="admin-lead">
-            Hỗ trợ đủ 5 dạng câu hỏi: Đúng / Sai, Trắc nghiệm 4 lựa chọn, Ghép cặp, Trả lời ngắn và
-            Tự luận. Hệ thống kiểm tra cấu trúc và đáp án trước khi lưu.
-          </p>
-          <div className="admin-toolbar">
-            <button
-              type="button"
-              className="button button-secondary button-small"
-              onClick={() => setImportJson(SAMPLE_IMPORT_JSON)}
-            >
-              Điền mẫu JSON chuẩn V-SAT
-            </button>
-            <label className="button button-secondary button-small admin-file-label">
-              <FileUp size={15} /> Chọn tệp .json
-              <input
-                type="file"
-                accept=".json,application/json"
-                className="admin-file-input"
-                onChange={handleJsonFileUpload}
-              />
-            </label>
-            <label className="admin-checkbox">
-              <input
-                type="checkbox"
-                checked={importSaveBank}
-                onChange={(e) => setImportSaveBank(e.target.checked)}
-              />
-              Lưu kèm câu hỏi vào Ngân hàng câu hỏi
-            </label>
-          </div>
-          <form onSubmit={(e) => void handleImportExam(e)}>
-            <textarea
-              className="admin-textarea admin-textarea-lg"
-              placeholder="Dán nội dung JSON đề thi vào đây hoặc bấm 'Điền mẫu JSON chuẩn V-SAT'..."
-              value={importJson}
-              onChange={(e) => setImportJson(e.target.value)}
-            />
-            {importPreview && (
-              <div className="admin-preview-box">
-                {importPreview.valid ? (
-                  <>
-                    <strong>{importPreview.title}</strong>
-                    <span>Môn: {importPreview.subjectSlug}</span>
-                    <span>Thời gian: {importPreview.minutes} phút</span>
-                    <span className="admin-tag admin-tag-success">
-                      {importPreview.count} câu hỏi
-                    </span>
-                    {Object.entries(importPreview.counts).map(([k, v]) => (
-                      <span className="admin-tag" key={k}>
-                        {KIND_LABELS[k as QuestionKind] ?? k}: {v}
-                      </span>
-                    ))}
-                  </>
-                ) : (
-                  <span className="admin-tag admin-tag-danger">
-                    JSON chưa đúng cú pháp — kiểm tra lại dấu ngoặc hoặc dấu phẩy.
-                  </span>
-                )}
-              </div>
-            )}
-            <div className="admin-submit-row">
-              <button
-                type="submit"
-                className="button button-primary"
-                disabled={busy || !importJson.trim() || importPreview?.valid === false}
-              >
-                <FileUp size={16} /> Nhập đề thi vào hệ thống
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
 
       {/* TAB 4: QUESTION BANK */}
       {tab === 'bank' && (
