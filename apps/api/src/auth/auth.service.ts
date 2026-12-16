@@ -413,38 +413,34 @@ export class AuthService {
       throw new NotFoundException('Lớp học bạn chọn không tồn tại hoặc đang đóng.');
     }
 
-    const members = await this.db.onlineClassMember.findMany({
-      where: { classId: onlineClass.id },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            fullName: true,
-            className: true,
-            grade: true,
-            active: true,
-            roles: true,
-            mustChangePassword: true,
-            googleAccountId: true,
-          },
-        },
+    const students = await this.db.user.findMany({
+      where: {
+        active: true,
+        roles: { has: 'STUDENT' },
+        NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+      },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        className: true,
+        grade: true,
+        active: true,
+        roles: true,
+        mustChangePassword: true,
+        googleAccountId: true,
       },
     });
 
-    const matches = members
-      .map((m) => m.user)
-      .filter((u) => {
-        if (!u.active) return false;
-        if (u.roles.includes('ADMIN') || u.roles.includes('TEACHER')) return false;
-        const uName = normalizeName(u.fullName);
-        const uClass = normalizeClass(u.className ?? '');
-        return uName === inputNameNorm && uClass === inputClassNorm;
-      });
+    const matches = students.filter((u) => {
+      const uName = normalizeName(u.fullName);
+      const uClass = normalizeClass(u.className ?? '');
+      return uName === inputNameNorm && uClass === inputClassNorm;
+    });
 
     if (matches.length === 0) {
       throw new NotFoundException(
-        `Không tìm thấy học sinh "${input.fullName.trim()}" lớp ${inputClassNorm} trong danh sách đã đăng ký của "${onlineClass.title}". Vui lòng kiểm tra lại họ tên, lớp hoặc liên hệ giáo viên.`,
+        `Không tìm thấy học sinh "${input.fullName.trim()}" lớp ${inputClassNorm} trong hệ thống. Vui lòng kiểm tra lại họ tên, lớp hoặc liên hệ giáo viên.`,
       );
     }
 
@@ -462,7 +458,7 @@ export class AuthService {
       );
     }
 
-    // Issue a fresh readable 8-char temporary password for this existing pre-registered student
+    // Issue a fresh readable 8-char temporary password for this existing student and attach to class
     const letters = 'abcdefghjkmnpqrstuvwxyz';
     const uppers = 'ABCDEFGHJKMNPQRSTUVWXYZ';
     const digits = '23456789';
@@ -482,6 +478,11 @@ export class AuthService {
           'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
         );
       }
+      await tx.onlineClassMember.upsert({
+        where: { classId_userId: { classId: onlineClass.id, userId: target.id } },
+        create: { classId: onlineClass.id, userId: target.id },
+        update: {},
+      });
       await tx.session.deleteMany({ where: { userId: target.id } });
       await tx.auditLog.create({
         data: {
