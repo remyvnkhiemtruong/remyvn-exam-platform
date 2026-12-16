@@ -517,6 +517,12 @@ export function AdminDashboard() {
   const [genMinutes, setGenMinutes] = useState(90);
   const [genDifficulty, setGenDifficulty] = useState<'BASIC' | 'STANDARD' | 'ADVANCED'>('STANDARD');
   const [genPublished, setGenPublished] = useState(true);
+  const [genVariantCount, setGenVariantCount] = useState(1);
+  const [genVariantMode, setGenVariantMode] = useState<'SAME_QUESTIONS' | 'DISTINCT'>(
+    'SAME_QUESTIONS',
+  );
+  const [genShuffleOptions, setGenShuffleOptions] = useState(true);
+  const [genStartCode, setGenStartCode] = useState(101);
   const [genBlueprint, setGenBlueprint] = useState<
     Record<
       QuestionKind,
@@ -852,7 +858,15 @@ export function AdminDashboard() {
     }
     setBusy(true);
     try {
-      const res = await api<{ id: string; title: string; questionCount: number; maxPoints: number }>(
+      const res = await api<{
+        id: string;
+        title: string;
+        questionCount: number;
+        maxPoints: number;
+        variantCount?: number;
+        distinctQuestionCount?: number;
+        variants?: Array<{ variantCode: number | null }>;
+      }>(
         '/admin/exams/generate',
         {
           method: 'POST',
@@ -864,13 +878,22 @@ export function AdminDashboard() {
             difficulty: genDifficulty,
             minutes: Number(genMinutes) || 90,
             published: genPublished,
+            variantCount: Math.max(1, Math.min(24, Number(genVariantCount) || 1)),
+            variantMode: genVariantMode,
+            shuffleOptions: genShuffleOptions,
+            startCode: Number(genStartCode) || 101,
             blueprint,
           }),
         },
       );
+      const codes = (res.variants ?? [])
+        .map((v) => v.variantCode)
+        .filter((c): c is number => c !== null);
       showMsg(
         'success',
-        `Đã sinh đề "${res.title}" (${res.questionCount} câu, ${res.maxPoints} điểm). Bạn có thể xem và quản lý trong mục Quản lý đề thi.`,
+        codes.length > 1
+          ? `Đã sinh ${codes.length} mã đề (${codes.join(', ')}) cho "${res.title}" · ${res.questionCount} câu, ${res.maxPoints} điểm mỗi đề · dùng ${res.distinctQuestionCount ?? res.questionCount} câu khác nhau từ ngân hàng.`
+          : `Đã sinh đề "${res.title}" (${res.questionCount} câu, ${res.maxPoints} điểm). Bạn có thể xem và quản lý trong mục Quản lý đề thi.`,
       );
       refreshAll();
     } catch (err) {
@@ -2459,6 +2482,45 @@ export function AdminDashboard() {
                   <option value="ADVANCED">Nâng cao</option>
                 </select>
               </div>
+              <div className="admin-field">
+                <label>Số mã đề</label>
+                <input
+                  type="number"
+                  className="admin-input"
+                  min={1}
+                  max={24}
+                  value={genVariantCount}
+                  onChange={(e) => setGenVariantCount(Number(e.target.value))}
+                />
+              </div>
+              {genVariantCount > 1 && (
+                <>
+                  <div className="admin-field">
+                    <label>Mã đề bắt đầu</label>
+                    <input
+                      type="number"
+                      className="admin-input"
+                      min={1}
+                      max={9999}
+                      value={genStartCode}
+                      onChange={(e) => setGenStartCode(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="admin-field">
+                    <label>Cách tạo mã đề</label>
+                    <select
+                      className="admin-select"
+                      value={genVariantMode}
+                      onChange={(e) =>
+                        setGenVariantMode(e.target.value as 'SAME_QUESTIONS' | 'DISTINCT')
+                      }
+                    >
+                      <option value="SAME_QUESTIONS">Cùng bộ câu, đảo thứ tự</option>
+                      <option value="DISTINCT">Bốc câu khác nhau từng mã</option>
+                    </select>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="admin-toolbar">
@@ -2513,6 +2575,14 @@ export function AdminDashboard() {
                   onChange={(e) => setGenPublished(e.target.checked)}
                 />
                 Xuất bản ngay
+              </label>
+              <label className="admin-checkbox">
+                <input
+                  type="checkbox"
+                  checked={genShuffleOptions}
+                  onChange={(e) => setGenShuffleOptions(e.target.checked)}
+                />
+                Đảo phương án A/B/C/D
               </label>
             </div>
 
@@ -2616,7 +2686,8 @@ export function AdminDashboard() {
                 className="button button-primary"
                 disabled={busy || totalGenQuestions === 0 || hasShortage}
               >
-                <Shuffle size={16} /> Sinh đề thi ngẫu nhiên
+                <Shuffle size={16} />{' '}
+                {genVariantCount > 1 ? `Sinh ${genVariantCount} mã đề` : 'Sinh đề thi ngẫu nhiên'}
               </button>
             </div>
           </form>

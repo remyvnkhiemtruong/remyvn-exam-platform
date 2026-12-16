@@ -445,6 +445,10 @@ export class AdminController {
         minutes: z.number().int().min(5).max(300).default(90),
         published: z.boolean().default(false),
         description: z.string().max(2000).optional(),
+        variantCount: z.number().int().min(1).max(24).optional(),
+        variantMode: z.enum(['SAME_QUESTIONS', 'DISTINCT']).optional(),
+        shuffleOptions: z.boolean().optional(),
+        startCode: z.number().int().min(1).max(9999).optional(),
         blueprint: z
           .array(
             z.object({

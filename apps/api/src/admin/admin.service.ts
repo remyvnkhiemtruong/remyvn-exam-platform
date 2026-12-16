@@ -147,6 +147,14 @@ export interface GenerateExamInput {
   minutes: number;
   published: boolean;
   description?: string;
+  /** Số mã đề cần sinh (1-24). */
+  variantCount?: number;
+  /** SAME_QUESTIONS: cùng bộ câu, đảo thứ tự. DISTINCT: mỗi mã đề ưu tiên câu khác nhau. */
+  variantMode?: 'SAME_QUESTIONS' | 'DISTINCT';
+  /** Đảo thứ tự phương án trắc nghiệm 4 lựa chọn. */
+  shuffleOptions?: boolean;
+  /** Mã đề đầu tiên (mặc định 101). */
+  startCode?: number;
   blueprint: Array<{
     kind: QuestionKind;
     count: number;
@@ -1650,6 +1658,10 @@ export class AdminService {
   }
 
   async generateRandomExam(actorId: string, input: GenerateExamInput) {
+    const variantCount = Math.max(1, Math.min(24, Math.floor(input.variantCount ?? 1)));
+    const variantMode = input.variantMode ?? 'SAME_QUESTIONS';
+    const shuffleOpts = input.shuffleOptions ?? variantCount > 1;
+    const startCode = Math.max(1, Math.floor(input.startCode ?? 101));
     const subject = await this.db.subject.findUnique({ where: { slug: input.subjectSlug } });
     if (!subject) throw new BadRequestException(`Không tìm thấy môn học "${input.subjectSlug}".`);
     const typeCode = input.typeCode.toUpperCase();
@@ -1686,21 +1698,106 @@ export class AdminService {
     const orderedByConstraint = [...rulePools].sort(
       (a, b) => a.pool.length - a.rule.count - (b.pool.length - b.rule.count),
     );
-    const chosenIds = new Set<string>();
-    const pickedByOrigIdx = new Map<number, typeof rulePools[number]['pool']>();
+    type PoolItem = (typeof rulePools)[number]['pool'][number];
+    const usage = new Map<string, number>();
 
-    for (const entry of orderedByConstraint) {
-      const available = entry.pool.filter((item) => !chosenIds.has(item.id));
-      if (available.length < entry.rule.count) {
-        throw new BadRequestException(
-          `Không đủ câu hỏi dạng ${QUESTION_KIND_LABELS[entry.rule.kind]} trong ngân hàng cho môn ${subject.name}: cần ${entry.rule.count}, hiện có ${available.length}.`,
+    // Chọn bộ câu cho 1 mã đề: ưu tiên câu ít được dùng nhất ở các mã đề trước (DISTINCT)
+    const pickSet = (): Map<number, PoolItem[]> => {
+      const chosenIds = new Set<string>();
+      const result = new Map<number, PoolItem[]>();
+      for (const entry of orderedByConstraint) {
+        const available = entry.pool.filter((item) => !chosenIds.has(item.id));
+        if (available.length < entry.rule.count) {
+          throw new BadRequestException(
+            `Không đủ câu hỏi dạng ${QUESTION_KIND_LABELS[entry.rule.kind]} trong ngân hàng cho môn ${subject.name}: cần ${entry.rule.count}, hiện có ${available.length}.`,
+          );
+        }
+        const ranked = shuffle(available).sort(
+          (a, b) => (usage.get(a.id) ?? 0) - (usage.get(b.id) ?? 0),
         );
+        const picked = ranked.slice(0, entry.rule.count);
+        for (const item of picked) {
+          chosenIds.add(item.id);
+          usage.set(item.id, (usage.get(item.id) ?? 0) + 1);
+        }
+        result.set(entry.origIdx, picked);
       }
-      const picked = shuffle(available).slice(0, entry.rule.count);
-      for (const item of picked) chosenIds.add(item.id);
-      pickedByOrigIdx.set(entry.origIdx, picked);
+      return result;
+    };
+
+    const basePicks = pickSet();
+    const variants: Array<{
+      code: number;
+      paper: Paper;
+      answerKey: AnswerKey;
+      totalPoints: number;
+      questionCount: number;
+    }> = [];
+
+    for (let v = 0; v < variantCount; v++) {
+      const picks = v === 0 || variantMode === 'SAME_QUESTIONS' ? basePicks : pickSet();
+      const built = this.buildGeneratedPaper(
+        activeRules,
+        picks,
+        scoringRule,
+        subject.typeCode,
+        variantCount > 1 && v > 0,
+        shuffleOpts && (variantCount > 1 ? v > 0 : true),
+      );
+      variants.push({ code: startCode + v, ...built });
     }
 
+    const groupTag = variantCount > 1 ? `G${Date.now().toString(36).toUpperCase()}` : null;
+    const results = [];
+    for (const variant of variants) {
+      const title =
+        variantCount > 1 ? `${input.title} – Mã đề ${variant.code}` : input.title;
+      const created = await this.persistGeneratedExam(actorId, input, subject, scoringRule, {
+        title,
+        paper: variant.paper,
+        answerKey: variant.answerKey,
+        totalPoints: variant.totalPoints,
+        questionCount: variant.questionCount,
+        variantCode: variantCount > 1 ? variant.code : null,
+        groupTag,
+        blueprint: activeRules.map((r) => ({ kind: r.kind, count: r.count })),
+      });
+      results.push({ ...created, variantCode: variantCount > 1 ? variant.code : null });
+    }
+
+    const first = results[0]!;
+    const distinctQuestionCount = usage.size;
+    return {
+      id: first.id,
+      versionId: first.versionId,
+      title: variantCount > 1 ? input.title : first.title,
+      questionCount: first.questionCount,
+      maxPoints: first.maxPoints,
+      published: first.published,
+      variantCount,
+      variantMode,
+      distinctQuestionCount,
+      variants: results,
+    };
+  }
+
+  private buildGeneratedPaper(
+    activeRules: GenerateExamInput['blueprint'],
+    picks: Map<number, Array<{
+      kind: string;
+      prompt: unknown;
+      statements: unknown;
+      options: unknown;
+      items: unknown;
+      input: unknown;
+      solution: unknown;
+      maxPoints: number;
+    }>>,
+    scoringRule: ReturnType<typeof getScoringRuleForExam>,
+    typeCode: string,
+    shuffleQuestionOrder: boolean,
+    shuffleOptions: boolean,
+  ) {
     const sections: Section[] = [];
     const questions: Question[] = [];
     const answerKey: AnswerKey = {};
@@ -1709,7 +1806,8 @@ export class AdminService {
     for (let idx = 0; idx < activeRules.length; idx++) {
       const rule = activeRules[idx]!;
       const sectionId = idx + 1;
-      const picked = pickedByOrigIdx.get(idx) ?? [];
+      const rawPicked = picks.get(idx) ?? [];
+      const picked = shuffleQuestionOrder ? shuffle(rawPicked) : rawPicked;
       let sectionPoints = 0;
 
       for (const item of picked) {
@@ -1724,9 +1822,28 @@ export class AdminService {
               : 4,
         );
         const pts =
-          rule.pointsPerQuestion ??
-          (subject.typeCode === 'VSAT' ? item.maxPoints : ruleDefaultPts);
+          rule.pointsPerQuestion ?? (typeCode === 'VSAT' ? item.maxPoints : ruleDefaultPts);
         sectionPoints = round2(sectionPoints + pts);
+
+        let options = item.options as { id: string; content: RichContent }[] | null | undefined;
+        let solution = item.solution as unknown as Solution;
+        // Đảo phương án trắc nghiệm 4 lựa chọn, gán lại nhãn A/B/C/D và cập nhật đáp án
+        if (
+          shuffleOptions &&
+          item.kind === 'SINGLE_CHOICE' &&
+          Array.isArray(options) &&
+          options.length > 1 &&
+          solution &&
+          typeof (solution as { value?: unknown }).value === 'string'
+        ) {
+          const letters = options.map((o) => o.id);
+          const shuffled = shuffle(options);
+          const remap = new Map<string, string>();
+          shuffled.forEach((o, i) => remap.set(o.id, letters[i]!));
+          options = shuffled.map((o, i) => ({ ...o, id: letters[i]! }));
+          const oldVal = (solution as { value: string }).value;
+          solution = { ...solution, value: remap.get(oldVal) ?? oldVal } as Solution;
+        }
 
         const q: Question = {
           id: qId,
@@ -1735,9 +1852,7 @@ export class AdminService {
           kind: item.kind as QuestionKind,
           prompt: item.prompt as unknown as RichContent,
           ...(item.statements ? { statements: item.statements as unknown as RichContent[] } : {}),
-          ...(item.options
-            ? { options: item.options as unknown as { id: string; content: RichContent }[] }
-            : {}),
+          ...(options ? { options } : {}),
           ...(item.items ? { items: item.items as unknown as RichContent[] } : {}),
           ...(item.input
             ? { input: item.input as unknown as { kind: 'TEXT' | 'NUMBER'; maxLength: number } }
@@ -1745,7 +1860,7 @@ export class AdminService {
           maxPoints: pts,
         };
         questions.push(q);
-        answerKey[qId] = item.solution as unknown as Solution;
+        answerKey[qId] = solution;
         qNumber++;
       }
 
@@ -1760,13 +1875,34 @@ export class AdminService {
 
     const totalPoints = round2(questions.reduce((s, q) => s + q.maxPoints, 0));
     const paper: Paper = { questions, passages: [], sections };
+    return { paper, answerKey, totalPoints, questionCount: questions.length };
+  }
 
+  private async persistGeneratedExam(
+    actorId: string,
+    input: GenerateExamInput,
+    subject: { typeCode: string },
+    scoringRule: ReturnType<typeof getScoringRuleForExam>,
+    data: {
+      title: string;
+      paper: Paper;
+      answerKey: AnswerKey;
+      totalPoints: number;
+      questionCount: number;
+      variantCode: number | null;
+      groupTag: string | null;
+      blueprint: Array<{ kind: string; count: number }>;
+    },
+  ) {
+    const { paper, answerKey, totalPoints } = data;
+    const questions = paper.questions;
+    const activeRules = data.blueprint;
     const created = await this.db.$transaction(async (tx) => {
       const exam = await tx.exam.create({
         data: {
           typeCode: subject.typeCode,
           subjectSlug: input.subjectSlug,
-          title: input.title,
+          title: data.title,
           year: input.year,
           kind: 'PRACTICE',
           difficulty: input.difficulty,
@@ -1801,7 +1937,8 @@ export class AdminService {
             title: exam.title,
             subjectSlug: input.subjectSlug,
             questionCount: questions.length,
-            blueprint: activeRules.map((r) => ({ kind: r.kind, count: r.count })),
+            blueprint: activeRules,
+            ...(data.variantCode ? { variantCode: data.variantCode, groupTag: data.groupTag } : {}),
           },
         },
       });
