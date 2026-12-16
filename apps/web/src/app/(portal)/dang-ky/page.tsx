@@ -166,8 +166,8 @@ export default function TempRegisterPage() {
           </div>
 
           <p className="portal-table-sub" style={{ margin: 0, lineHeight: 1.55 }}>
-            Lưu lại thông tin trên trước khi rời trang. Khi đăng nhập lần đầu, hệ thống sẽ yêu cầu
-            đổi mật khẩu mới và liên kết tài khoản Google.
+            Lưu lại thông tin trên trước khi rời trang. Hãy đăng nhập, đổi mật khẩu mới và liên kết
+            tài khoản Google — sau đó thông tin sẽ tự động gửi đến quản trị viên để duyệt vào lớp.
           </p>
 
           <Link

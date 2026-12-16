@@ -986,6 +986,31 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             metadata: { googleEmail: email },
           },
         });
+        const pendingReqs = await tx.classEnrollmentRequest.findMany({
+          where: { userId: actorId, status: 'PENDING' },
+          include: {
+            user: { select: { fullName: true, className: true, username: true } },
+            onlineClass: { select: { title: true } },
+          },
+        });
+        if (pendingReqs.length > 0) {
+          const admins = await tx.user.findMany({
+            where: { active: true, roles: { has: 'ADMIN' } },
+            select: { id: true },
+          });
+          if (admins.length > 0) {
+            const first = pendingReqs[0]!;
+            await tx.notification.createMany({
+              data: admins.map((a) => ({
+                userId: a.id,
+                type: 'SYSTEM',
+                title: `Sẵn sàng duyệt vào lớp: ${first.user.fullName} (${first.user.className ?? ''})`,
+                body: `Đã đổi mật khẩu & liên kết Google (${email}). Yêu cầu vào ${first.onlineClass.title}.`,
+                href: '/admin',
+              })),
+            });
+          }
+        }
       });
 
       return {

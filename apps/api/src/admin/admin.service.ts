@@ -2703,4 +2703,266 @@ export class AdminService {
         .sort((a, b) => a.number - b.number),
     };
   }
+
+  async listStudentRoster(query: { q?: string; page: number; pageSize: number }) {
+    const q = query.q?.trim();
+    const where: Prisma.StudentRosterWhereInput = q
+      ? {
+          OR: [
+            { fullName: { contains: q, mode: 'insensitive' } },
+            { className: { contains: q, mode: 'insensitive' } },
+          ],
+        }
+      : {};
+    const [items, total, claimedCount] = await Promise.all([
+      this.db.studentRoster.findMany({
+        where,
+        orderBy: [{ className: 'asc' }, { fullName: 'asc' }],
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+      }),
+      this.db.studentRoster.count({ where }),
+      this.db.studentRoster.count({ where: { claimedUserId: { not: null } } }),
+    ]);
+    return {
+      total,
+      claimedCount,
+      unclaimedCount: Math.max(0, total - claimedCount),
+      page: query.page,
+      pageSize: query.pageSize,
+      items: items.map((r) => ({
+        id: r.id,
+        fullName: r.fullName,
+        className: r.className,
+        grade: r.grade,
+        claimed: Boolean(r.claimedUserId),
+        createdAt: r.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async bulkUpsertRoster(actorId: string, items: Array<{ fullName: string; className: string }>) {
+    const normalizeName = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normalizeClass = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .trim()
+        .toUpperCase()
+        .replace(/^LOP\s*/i, '')
+        .replace(/[\s-]+/g, '');
+
+    let added = 0;
+    let skipped = 0;
+    for (const raw of items) {
+      const fullName = raw.fullName.trim();
+      const className = normalizeClass(raw.className);
+      const normalizedName = normalizeName(fullName);
+      if (normalizedName.length < 2 || className.length < 2) {
+        skipped++;
+        continue;
+      }
+      const gradeMatch = /^(10|11|12)/.exec(className);
+      const grade = gradeMatch ? Number(gradeMatch[1]) : null;
+      const existing = await this.db.studentRoster.findUnique({
+        where: {
+          normalizedName_normalizedClass: {
+            normalizedName,
+            normalizedClass: className,
+          },
+        },
+        select: { id: true },
+      });
+      if (existing) {
+        skipped++;
+        continue;
+      }
+      await this.db.studentRoster.create({
+        data: {
+          fullName,
+          className,
+          grade,
+          normalizedName,
+          normalizedClass: className,
+        },
+      });
+      added++;
+    }
+    await this.db.auditLog
+      .create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_ROSTER_IMPORTED',
+          metadata: { added, skipped },
+        },
+      })
+      .catch(() => {});
+    return { added, skipped };
+  }
+
+  async deleteRosterItem(id: string) {
+    const existing = await this.db.studentRoster.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Không tìm thấy học sinh trong danh sách tra cứu.');
+    if (existing.claimedUserId) {
+      throw new BadRequestException('Học sinh này đã kích hoạt tài khoản, không thể xóa khỏi danh sách tra cứu.');
+    }
+    await this.db.studentRoster.delete({ where: { id } });
+    return { deleted: true };
+  }
+
+  async listEnrollmentRequests(
+    actorId: string,
+    actorRoles: string[],
+    status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL' = 'PENDING',
+  ) {
+    const isAdmin = actorRoles.includes('ADMIN');
+    const baseWhere: Prisma.ClassEnrollmentRequestWhereInput = !isAdmin
+      ? { onlineClass: { teachers: { some: { userId: actorId } } } }
+      : {};
+    const where: Prisma.ClassEnrollmentRequestWhereInput = {
+      ...baseWhere,
+      ...(status !== 'ALL' ? { status } : {}),
+    };
+    const [items, pendingCount] = await Promise.all([
+      this.db.classEnrollmentRequest.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: {
+          user: {
+            select: {
+              id: true,
+              username: true,
+              fullName: true,
+              className: true,
+              grade: true,
+              mustChangePassword: true,
+              googleAccountId: true,
+              googleEmail: true,
+              googleLinkedAt: true,
+            },
+          },
+          onlineClass: {
+            select: { id: true, title: true, subjectName: true },
+          },
+        },
+      }),
+      this.db.classEnrollmentRequest.count({ where: { ...baseWhere, status: 'PENDING' } }),
+    ]);
+    return {
+      pendingCount,
+      items: items.map((r) => ({
+        id: r.id,
+        status: r.status as 'PENDING' | 'APPROVED' | 'REJECTED',
+        note: r.note,
+        createdAt: r.createdAt.toISOString(),
+        reviewedAt: r.reviewedAt?.toISOString() ?? null,
+        onlineClass: r.onlineClass,
+        student: {
+          id: r.user.id,
+          username: r.user.username,
+          fullName: r.user.fullName,
+          className: r.user.className ?? '',
+          grade: r.user.grade,
+          passwordChanged: !r.user.mustChangePassword,
+          googleLinked: Boolean(r.user.googleAccountId),
+          googleEmail: r.user.googleEmail ?? null,
+          googleLinkedAt: r.user.googleLinkedAt?.toISOString() ?? null,
+        },
+      })),
+    };
+  }
+
+  async reviewEnrollmentRequest(
+    actorId: string,
+    actorRoles: string[],
+    requestId: string,
+    decision: 'APPROVE' | 'REJECT',
+    note?: string,
+  ) {
+    const isAdmin = actorRoles.includes('ADMIN');
+    const reqRow = await this.db.classEnrollmentRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        user: { select: { id: true, username: true, fullName: true } },
+        onlineClass: {
+          select: {
+            id: true,
+            title: true,
+            teachers: { select: { userId: true } },
+          },
+        },
+      },
+    });
+    if (!reqRow) throw new NotFoundException('Không tìm thấy yêu cầu duyệt vào lớp.');
+    if (!isAdmin && !reqRow.onlineClass.teachers.some((t) => t.userId === actorId)) {
+      throw new ForbiddenException('Bạn không có quyền duyệt yêu cầu của lớp này.');
+    }
+
+    const nextStatus = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    await this.db.$transaction(async (tx) => {
+      await tx.classEnrollmentRequest.update({
+        where: { id: requestId },
+        data: {
+          status: nextStatus,
+          note: note?.trim() ?? '',
+          reviewedById: actorId,
+          reviewedAt: new Date(),
+        },
+      });
+      if (decision === 'APPROVE') {
+        await tx.onlineClassMember.upsert({
+          where: { classId_userId: { classId: reqRow.classId, userId: reqRow.userId } },
+          create: { classId: reqRow.classId, userId: reqRow.userId },
+          update: {},
+        });
+        await tx.notification.create({
+          data: {
+            userId: reqRow.userId,
+            type: 'CLASS_ENROLLED',
+            title: `Bạn đã được duyệt vào ${reqRow.onlineClass.title}`,
+            body: 'Bạn đã có thể xem lịch học trực tuyến, link Google Meet và các kỳ thi của lớp.',
+            href: '/online-class',
+          },
+        });
+      } else {
+        await tx.notification.create({
+          data: {
+            userId: reqRow.userId,
+            type: 'SYSTEM',
+            title: `Yêu cầu vào ${reqRow.onlineClass.title} chưa được duyệt`,
+            body: note?.trim() || 'Vui lòng liên hệ giáo viên hoặc quản trị viên để biết thêm chi tiết.',
+            href: '/student',
+          },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          event:
+            decision === 'APPROVE'
+              ? 'ADMIN_ENROLLMENT_APPROVED'
+              : 'ADMIN_ENROLLMENT_REJECTED',
+          resourceId: requestId,
+          metadata: {
+            studentId: reqRow.userId,
+            username: reqRow.user.username,
+            classId: reqRow.classId,
+            classTitle: reqRow.onlineClass.title,
+            ...(note?.trim() ? { note: note.trim() } : {}),
+          },
+        },
+      });
+    });
+    return { id: requestId, status: nextStatus };
+  }
 }

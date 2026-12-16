@@ -39,6 +39,7 @@ model User {
   teacherThreads DiscussionThread[] @relation("TeacherThreads")
   discussionMessages DiscussionMessage[]
   notifications Notification[]
+  enrollmentRequests ClassEnrollmentRequest[]
   @@index([grade,className,examAccess])
   @@index([googleMeetUserId])
 }
@@ -238,6 +239,7 @@ model OnlineClass {
   members OnlineClassMember[]
   teachers OnlineClassTeacher[]
   discussions DiscussionThread[]
+  enrollmentRequests ClassEnrollmentRequest[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt])
@@ -407,4 +409,34 @@ model Notification {
   readAt DateTime?
   createdAt DateTime @default(now())
   @@index([userId,readAt,createdAt])
+}
+
+model StudentRoster {
+  id String @id @default(uuid())
+  fullName String
+  className String
+  grade Int?
+  normalizedName String
+  normalizedClass String
+  claimedUserId String? @unique
+  createdAt DateTime @default(now())
+  @@unique([normalizedName,normalizedClass])
+  @@index([normalizedClass])
+}
+
+model ClassEnrollmentRequest {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  classId String
+  onlineClass OnlineClass @relation(fields:[classId],references:[id],onDelete:Cascade)
+  status String @default("PENDING")
+  note String @default("")
+  reviewedById String?
+  reviewedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([userId,classId])
+  @@index([classId,status,createdAt])
+  @@index([status,createdAt])
 }

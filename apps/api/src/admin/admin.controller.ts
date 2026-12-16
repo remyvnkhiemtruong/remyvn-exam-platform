@@ -614,6 +614,72 @@ export class AdminController {
     return this.admin.listAuditLogs(req.user.id, req.user.roles, query);
   }
 
+  @Get('roster')
+  listRoster(@Query() rawQuery: unknown) {
+    const query = z
+      .object({
+        q: z.string().max(120).optional(),
+        page: z.coerce.number().int().min(1).default(1),
+        pageSize: z.coerce.number().int().min(1).max(100).default(30),
+      })
+      .parse(rawQuery);
+    return this.admin.listStudentRoster(query);
+  }
+
+  @Post('roster/bulk')
+  bulkUpsertRoster(@Req() req: AuthRequest, @Body() body: unknown) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền nhập danh sách tra cứu học sinh.');
+    }
+    const input = z
+      .object({
+        items: z
+          .array(
+            z.object({
+              fullName: z.string().trim().min(2).max(120),
+              className: z.string().trim().min(2).max(24),
+            }),
+          )
+          .min(1)
+          .max(3000),
+      })
+      .strict()
+      .parse(body);
+    return this.admin.bulkUpsertRoster(req.user.id, input.items);
+  }
+
+  @Delete('roster/:id')
+  deleteRosterItem(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền xóa danh sách tra cứu học sinh.');
+    }
+    return this.admin.deleteRosterItem(id);
+  }
+
+  @Get('enrollment-requests')
+  listEnrollmentRequests(@Req() req: AuthRequest, @Query() rawQuery: unknown) {
+    const query = z
+      .object({
+        status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'ALL']).default('PENDING'),
+      })
+      .parse(rawQuery);
+    return this.admin.listEnrollmentRequests(req.user.id, req.user.roles, query.status);
+  }
+
+  @Post('enrollment-requests/:id/approve')
+  approveEnrollment(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.admin.reviewEnrollmentRequest(req.user.id, req.user.roles, id, 'APPROVE');
+  }
+
+  @Post('enrollment-requests/:id/reject')
+  rejectEnrollment(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = z
+      .object({ note: z.string().trim().max(500).optional() })
+      .strict()
+      .parse(body ?? {});
+    return this.admin.reviewEnrollmentRequest(req.user.id, req.user.roles, id, 'REJECT', input.note);
+  }
+
   @Get('attempts/:id')
   getAttempt(@Req() req: AuthRequest, @Param('id') id: string) {
     return this.admin.getAttemptForGrading(id, req.user.id, req.user.roles);

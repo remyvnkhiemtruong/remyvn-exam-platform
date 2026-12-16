@@ -413,6 +413,190 @@ export class AuthService {
       throw new NotFoundException('Lớp học bạn chọn không tồn tại hoặc đang đóng.');
     }
 
+    const parseGradeFromClass = (cls: string): number | null => {
+      const m = /^(10|11|12)/.exec(cls);
+      return m ? Number(m[1]) : null;
+    };
+    const buildUsernameBase = (fullName: string, cls: string) => {
+      const clsSlug = cls.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const nameSlug = normalizeName(fullName).replace(/\s+/g, '');
+      return `${clsSlug}.${nameSlug}`.slice(0, 40);
+    };
+    const generateTempPassword = () => {
+      const letters = 'abcdefghjkmnpqrstuvwxyz';
+      const uppers = 'ABCDEFGHJKMNPQRSTUVWXYZ';
+      const digits = '23456789';
+      let pw = uppers[randomInt(uppers.length)]!;
+      for (let i = 0; i < 3; i++) pw += letters[randomInt(letters.length)]!;
+      for (let i = 0; i < 4; i++) pw += digits[randomInt(digits.length)]!;
+      return pw;
+    };
+
+    // 1. Primary lookup: StudentRoster table (stores ONLY Tên + Lớp for lookup)
+    const rosterEntry = await this.db.studentRoster.findUnique({
+      where: {
+        normalizedName_normalizedClass: {
+          normalizedName: inputNameNorm,
+          normalizedClass: inputClassNorm,
+        },
+      },
+    });
+
+    const plainPassword = generateTempPassword();
+    const passwordHash = await hashPassword(plainPassword);
+
+    if (rosterEntry) {
+      if (rosterEntry.claimedUserId) {
+        const existingUser = await this.db.user.findUnique({
+          where: { id: rosterEntry.claimedUserId },
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            className: true,
+            grade: true,
+            active: true,
+            mustChangePassword: true,
+            googleAccountId: true,
+          },
+        });
+        if (!existingUser || !existingUser.active) {
+          throw new NotFoundException('Không tìm thấy tài khoản tương ứng. Vui lòng liên hệ giáo viên.');
+        }
+        if (!existingUser.mustChangePassword || existingUser.googleAccountId) {
+          throw new ConflictException(
+            'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
+          );
+        }
+        await this.db.$transaction(async (tx) => {
+          const updated = await tx.user.updateMany({
+            where: { id: existingUser.id, active: true, mustChangePassword: true, googleAccountId: null },
+            data: { passwordHash, mustChangePassword: true },
+          });
+          if (updated.count === 0) {
+            throw new ConflictException(
+              'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
+            );
+          }
+          const alreadyMember = await tx.onlineClassMember.findUnique({
+            where: { classId_userId: { classId: onlineClass.id, userId: existingUser.id } },
+            select: { id: true },
+          });
+          if (!alreadyMember) {
+            await tx.classEnrollmentRequest.upsert({
+              where: { userId_classId: { userId: existingUser.id, classId: onlineClass.id } },
+              create: { userId: existingUser.id, classId: onlineClass.id, status: 'PENDING' },
+              update: { status: 'PENDING', reviewedById: null, reviewedAt: null },
+            });
+          }
+          await tx.session.deleteMany({ where: { userId: existingUser.id } });
+          await tx.auditLog.create({
+            data: {
+              userId: existingUser.id,
+              event: 'TEMP_PASSWORD_ISSUED',
+              resourceId: onlineClass.id,
+              metadata: {
+                username: existingUser.username,
+                fullName: existingUser.fullName,
+                className: existingUser.className,
+                classTitle: onlineClass.title,
+              },
+            },
+          });
+        });
+        return {
+          username: existingUser.username,
+          password: plainPassword,
+          fullName: existingUser.fullName,
+          className: existingUser.className ?? inputClassNorm,
+          grade: existingUser.grade,
+          onlineClass,
+          enrollmentPending: true,
+        };
+      }
+
+      // Unclaimed roster entry -> auto-create username + password + PENDING enrollment request (requires Admin approval)
+      const baseUsername = buildUsernameBase(rosterEntry.fullName, rosterEntry.className);
+      let candidateUsername = baseUsername;
+      let suffix = 2;
+      while (
+        await this.db.user.findUnique({ where: { username: candidateUsername }, select: { id: true } })
+      ) {
+        candidateUsername = `${baseUsername}${suffix++}`;
+      }
+      const resolvedGrade = rosterEntry.grade ?? parseGradeFromClass(rosterEntry.className);
+
+      const created = await this.db.$transaction(async (tx) => {
+        const user = await tx.user.create({
+          data: {
+            username: candidateUsername,
+            fullName: rosterEntry.fullName,
+            passwordHash,
+            roles: ['STUDENT'],
+            active: true,
+            mustChangePassword: true,
+            examAccess: false,
+            className: rosterEntry.className,
+            grade: resolvedGrade,
+          },
+        });
+        const claimed = await tx.studentRoster.updateMany({
+          where: { id: rosterEntry.id, claimedUserId: null },
+          data: { claimedUserId: user.id },
+        });
+        if (claimed.count === 0) {
+          throw new ConflictException('Tài khoản của bạn đã được đăng ký trước đó.');
+        }
+        await tx.classEnrollmentRequest.create({
+          data: {
+            userId: user.id,
+            classId: onlineClass.id,
+            status: 'PENDING',
+          },
+        });
+        const admins = await tx.user.findMany({
+          where: { active: true, roles: { has: 'ADMIN' } },
+          select: { id: true },
+        });
+        if (admins.length > 0) {
+          await tx.notification.createMany({
+            data: admins.map((a) => ({
+              userId: a.id,
+              type: 'SYSTEM',
+              title: `Yêu cầu duyệt vào lớp: ${user.fullName} (${user.className ?? ''})`,
+              body: `Tài khoản ${user.username} vừa đăng ký vào ${onlineClass.title}. Chờ học sinh liên kết Google và quản trị viên duyệt.`,
+              href: '/admin',
+            })),
+          });
+        }
+        await tx.auditLog.create({
+          data: {
+            userId: user.id,
+            event: 'SELF_REGISTER_ROSTER',
+            resourceId: onlineClass.id,
+            metadata: {
+              username: user.username,
+              fullName: user.fullName,
+              className: user.className,
+              classTitle: onlineClass.title,
+            },
+          },
+        });
+        return user;
+      });
+
+      return {
+        username: created.username,
+        password: plainPassword,
+        fullName: created.fullName,
+        className: created.className ?? inputClassNorm,
+        grade: created.grade,
+        onlineClass,
+        enrollmentPending: true,
+      };
+    }
+
+    // 2. Fallback: existing unclaimed student already in User table (e.g., pre-enrolled class students)
     const students = await this.db.user.findMany({
       where: {
         active: true,
@@ -440,7 +624,7 @@ export class AuthService {
 
     if (matches.length === 0) {
       throw new NotFoundException(
-        `Không tìm thấy học sinh "${input.fullName.trim()}" lớp ${inputClassNorm} trong hệ thống. Vui lòng kiểm tra lại họ tên, lớp hoặc liên hệ giáo viên.`,
+        `Không tìm thấy học sinh "${input.fullName.trim()}" lớp ${inputClassNorm} trong danh sách tra cứu. Vui lòng kiểm tra lại họ tên, lớp hoặc liên hệ giáo viên.`,
       );
     }
 
@@ -458,16 +642,6 @@ export class AuthService {
       );
     }
 
-    // Issue a fresh readable 8-char temporary password for this existing student and attach to class
-    const letters = 'abcdefghjkmnpqrstuvwxyz';
-    const uppers = 'ABCDEFGHJKMNPQRSTUVWXYZ';
-    const digits = '23456789';
-    let plainPassword = uppers[randomInt(uppers.length)]!;
-    for (let i = 0; i < 3; i++) plainPassword += letters[randomInt(letters.length)]!;
-    for (let i = 0; i < 4; i++) plainPassword += digits[randomInt(digits.length)]!;
-
-    const passwordHash = await hashPassword(plainPassword);
-
     await this.db.$transaction(async (tx) => {
       const updated = await tx.user.updateMany({
         where: { id: target.id, active: true, mustChangePassword: true, googleAccountId: null },
@@ -478,11 +652,17 @@ export class AuthService {
           'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
         );
       }
-      await tx.onlineClassMember.upsert({
+      const alreadyMember = await tx.onlineClassMember.findUnique({
         where: { classId_userId: { classId: onlineClass.id, userId: target.id } },
-        create: { classId: onlineClass.id, userId: target.id },
-        update: {},
+        select: { id: true },
       });
+      if (!alreadyMember) {
+        await tx.classEnrollmentRequest.upsert({
+          where: { userId_classId: { userId: target.id, classId: onlineClass.id } },
+          create: { userId: target.id, classId: onlineClass.id, status: 'PENDING' },
+          update: { status: 'PENDING', reviewedById: null, reviewedAt: null },
+        });
+      }
       await tx.session.deleteMany({ where: { userId: target.id } });
       await tx.auditLog.create({
         data: {

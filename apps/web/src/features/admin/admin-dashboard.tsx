@@ -37,6 +37,7 @@ import { EssayGradingModal } from './essay-grading-modal';
 import { StudentProfileModal } from './student-profile-modal';
 import { LatexToolbar, LatexLivePreview } from './latex-toolbar';
 import { RowActionMenu } from './row-action-menu';
+import { EnrollmentRequestsPanel } from './enrollment-requests-panel';
 import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 import { Failure } from '@/components/common';
 import {
@@ -275,6 +276,14 @@ export function AdminDashboard() {
     refetchInterval: 30_000,
   });
   const openDiscussionsCount = discussionsBadgeQuery.data?.stats?.openCount ?? 0;
+
+  const enrollmentBadgeQuery = useQuery({
+    queryKey: ['admin-enrollment-badge'],
+    queryFn: () => api<{ pendingCount: number }>('/admin/enrollment-requests?status=PENDING'),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+  });
+  const pendingEnrollmentCount = enrollmentBadgeQuery.data?.pendingCount ?? 0;
 
   // Exams
   const [examSearch, setExamSearch] = useState('');
@@ -1225,6 +1234,9 @@ export function AdminDashboard() {
                           )}
                           {item.id === 'discussions' && openDiscussionsCount > 0 && (
                             <span className="admin-nav-badge">{openDiscussionsCount}</span>
+                          )}
+                          {item.id === 'users' && pendingEnrollmentCount > 0 && (
+                            <span className="admin-nav-badge">{pendingEnrollmentCount}</span>
                           )}
                         </>
                       )}
@@ -2794,6 +2806,7 @@ export function AdminDashboard() {
 
       {tab === 'users' && (
         <>
+          <EnrollmentRequestsPanel isSuperAdmin={isSuperAdmin} onChanged={refreshAll} />
           <section className="admin-panel">
             <h2>Phân quyền truy cập đề theo Khối & Lớp</h2>
             <p className="admin-lead">
