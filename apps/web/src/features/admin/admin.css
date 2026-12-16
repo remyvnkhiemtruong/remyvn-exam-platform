@@ -1293,3 +1293,147 @@
     padding: 6px 10px;
   }
 }
+
+/* ==========================================================================
+   Essay Rubric Grading Matrix
+   ========================================================================== */
+.portal-modal-card.rubric-modal-card {
+  max-width: 980px;
+  width: min(980px, calc(100vw - 24px));
+}
+
+.rubric-panel {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+
+.rubric-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.88rem;
+}
+
+.rubric-criteria-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rubric-criterion {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.rubric-criterion-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.rubric-criterion-group {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.rubric-criterion-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 2px;
+}
+
+.rubric-levels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.rubric-level-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.rubric-level-btn:hover {
+  border-color: var(--primary);
+  background: var(--surface-muted);
+}
+
+.rubric-level-btn.selected {
+  border-color: var(--primary);
+  background: var(--soft-blue);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.rubric-level-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.rubric-level-name {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.rubric-level-btn.selected .rubric-level-name,
+.rubric-level-btn.selected .rubric-level-pts {
+  color: var(--primary);
+}
+
+.rubric-level-pts {
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.rubric-level-desc {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.rubric-level-btn.selected .rubric-level-desc {
+  color: var(--text);
+}
+
+@media (max-width: 640px) {
+  .rubric-levels {
+    grid-template-columns: 1fr;
+  }
+}

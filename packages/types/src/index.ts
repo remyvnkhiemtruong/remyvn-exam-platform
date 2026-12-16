@@ -184,6 +184,22 @@ export interface Attempt {
   paper: Paper;
   candidate: User;
 }
+export interface EssayRubricItemScore {
+  criterionId: string;
+  criterionTitle: string;
+  level: 4 | 3 | 2 | 1 | 0;
+  levelLabel: string;
+  points: number;
+  maxPoints: number;
+}
+export interface EssayRubricRecord {
+  rubricId: string;
+  totalPoints: number;
+  maxPoints: number;
+  bandLevel: 4 | 3 | 2 | 1;
+  bandLabel: string;
+  items: EssayRubricItemScore[];
+}
 export interface QuestionScore {
   questionId: string;
   section: number;
@@ -192,6 +208,7 @@ export interface QuestionScore {
   correct: boolean | null;
   answered: boolean;
   comment?: string;
+  rubric?: EssayRubricRecord;
 }
 export interface EssayFeedbackItem {
   questionId: string;
@@ -199,6 +216,8 @@ export interface EssayFeedbackItem {
   maxPoints: number;
   points: number | null;
   comment: string;
+  studentAnswer?: string;
+  rubric?: EssayRubricRecord;
 }
 export interface Grade {
   autoPoints: number;

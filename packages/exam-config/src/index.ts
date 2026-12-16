@@ -1,6 +1,16 @@
 import type { ExamType, QuestionKind, ScoringRule, Subject } from '../../types/src/index.ts';
 export { examBlueprints, getExamBlueprint } from './blueprints.ts';
 export type { ExamBlueprint, ExamSectionBlueprint } from './blueprints.ts';
+export {
+  ESSAY_PARAGRAPH_RUBRIC,
+  getEssayRubricBand,
+  buildRubricComment,
+} from './essay-rubric.ts';
+export type {
+  EssayRubricCriterion,
+  EssayRubricDefinition,
+  EssayRubricLevel,
+} from './essay-rubric.ts';
 
 function makeSubjects(
   rows: [string, string, number, number, number, string][],

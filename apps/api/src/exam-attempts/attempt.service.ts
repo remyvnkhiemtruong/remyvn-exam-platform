@@ -884,12 +884,15 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       .filter((q) => q.kind === 'ESSAY')
       .map((q) => {
         const gq = rawGrade.questions.find((item) => item.questionId === q.id);
+        const ans = current.answers[q.id]?.value;
         return {
           questionId: q.id,
           number: q.number,
           maxPoints: q.maxPoints,
           points: gq?.points ?? null,
           comment: gq?.comment?.trim() ?? '',
+          studentAnswer: typeof ans === 'string' ? ans : '',
+          ...(gq?.rubric ? { rubric: gq.rubric } : {}),
         };
       });
 

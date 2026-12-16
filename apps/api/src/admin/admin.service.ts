@@ -2077,6 +2077,7 @@ export class AdminService {
           studentAnswer: typeof ans === 'string' ? ans : '',
           currentPoints: gq?.points ?? null,
           currentComment: gq?.comment ?? '',
+          currentRubric: gq?.rubric ?? null,
         };
       });
 
@@ -2107,6 +2108,7 @@ export class AdminService {
     attemptId: string,
     scores: Record<string, number>,
     comments: Record<string, string> = {},
+    rubrics: Record<string, import('../../../../packages/types/src/index.ts').EssayRubricRecord | null> = {},
   ) {
     if (!Object.keys(scores).length) {
       throw new BadRequestException('Cần nhập điểm cho ít nhất một câu tự luận.');
@@ -2154,11 +2156,17 @@ export class AdminService {
           throw new BadRequestException(`Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`);
         }
       }
+      for (const qId of Object.keys(rubrics)) {
+        if (!essayMap.has(qId)) {
+          throw new BadRequestException(`Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`);
+        }
+      }
 
       const nextQuestions = grade.questions.map((gq) => {
         const hasScore = Object.prototype.hasOwnProperty.call(scores, gq.questionId);
         const hasComment = Object.prototype.hasOwnProperty.call(comments, gq.questionId);
-        if (!hasScore && !hasComment) return gq;
+        const hasRubric = Object.prototype.hasOwnProperty.call(rubrics, gq.questionId);
+        if (!hasScore && !hasComment && !hasRubric) return gq;
         const nextItem = { ...gq };
         if (hasScore) {
           const pts = round2(scores[gq.questionId]!);
@@ -2171,6 +2179,14 @@ export class AdminService {
             nextItem.comment = trimmed;
           } else {
             delete nextItem.comment;
+          }
+        }
+        if (hasRubric) {
+          const rb = rubrics[gq.questionId];
+          if (rb) {
+            nextItem.rubric = rb;
+          } else {
+            delete nextItem.rubric;
           }
         }
         return nextItem;

@@ -15,7 +15,15 @@ import type {
   Result,
   Solution,
 } from '@/lib/types';
-import { QUESTION_KIND_LABELS } from '../../../../../packages/exam-config/src/index';
+import {
+  ESSAY_PARAGRAPH_RUBRIC,
+  QUESTION_KIND_LABELS,
+} from '../../../../../packages/exam-config/src/index';
+
+function getRubricDescriptor(criterionId: string, level: number): string {
+  const crit = ESSAY_PARAGRAPH_RUBRIC.criteria.find((c) => c.id === criterionId);
+  return crit?.levels.find((l) => l.level === level)?.description ?? '';
+}
 
 type ReviewFilter = 'ALL' | 'CORRECT' | 'WRONG' | 'UNANSWERED';
 
@@ -243,6 +251,34 @@ export function AttemptReview({
                         </div>
 
                         <ReviewQuestionBody q={q} answer={answer} solution={solution} />
+
+                        {score?.rubric && score.rubric.items.length > 0 && (
+                          <div className="student-rubric-breakdown" style={{ marginTop: '10px' }}>
+                            <div className="student-rubric-band">
+                              <span>Chi tiết chấm Rubric</span>
+                              <strong>{score.rubric.bandLabel}</strong>
+                            </div>
+                            <ul className="student-rubric-rows">
+                              {score.rubric.items.map((ri) => {
+                                const desc = getRubricDescriptor(ri.criterionId, ri.level);
+                                return (
+                                  <li key={ri.criterionId} className="student-rubric-row-item">
+                                    <div className="student-rubric-row-top">
+                                      <span>{ri.criterionTitle}</span>
+                                      <span>
+                                        {ri.levelLabel} ·{' '}
+                                        <strong>
+                                          {ri.points}/{ri.maxPoints}đ
+                                        </strong>
+                                      </span>
+                                    </div>
+                                    {desc && <div className="student-rubric-row-desc">{desc}</div>}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                        )}
 
                         {score?.comment?.trim() && (
                           <div className="review-teacher-comment">

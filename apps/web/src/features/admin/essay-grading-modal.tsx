@@ -2,9 +2,18 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, X } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, FileText, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
+import {
+  ESSAY_PARAGRAPH_RUBRIC,
+  buildRubricComment,
+  getEssayRubricBand,
+} from '../../../../../packages/exam-config/src/index';
+import type {
+  EssayRubricItemScore,
+  EssayRubricRecord,
+} from '../../../../../packages/types/src/index';
 
 type GradingDetail = {
   id: string;
@@ -28,8 +37,48 @@ type GradingDetail = {
     studentAnswer: string;
     currentPoints: number | null;
     currentComment?: string;
+    currentRubric?: EssayRubricRecord | null;
   }>;
 };
+
+type RubricSelections = Record<string, Record<string, 4 | 3 | 2 | 1 | 0>>;
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+function buildRubricRecordFromSelections(
+  selected: Record<string, 4 | 3 | 2 | 1 | 0> | undefined,
+): EssayRubricRecord | null {
+  if (!selected) return null;
+  const items: EssayRubricItemScore[] = [];
+  for (const crit of ESSAY_PARAGRAPH_RUBRIC.criteria) {
+    const pickedLevel = selected[crit.id];
+    if (pickedLevel === undefined) return null;
+    const lvl = crit.levels.find((l) => l.level === pickedLevel);
+    if (!lvl) return null;
+    items.push({
+      criterionId: crit.id,
+      criterionTitle: crit.title,
+      level: lvl.level,
+      levelLabel: lvl.label,
+      points: lvl.points,
+      maxPoints: crit.maxPoints,
+    });
+  }
+  const totalPoints = items.reduce((sum, i) => sum + i.points, 0);
+  const band = getEssayRubricBand(totalPoints);
+  return {
+    rubricId: ESSAY_PARAGRAPH_RUBRIC.id,
+    totalPoints,
+    maxPoints: ESSAY_PARAGRAPH_RUBRIC.maxPoints,
+    bandLevel: band.level,
+    bandLabel: band.label,
+    items,
+  };
+}
 
 export function EssayGradingModal({
   attemptId,
@@ -43,6 +92,8 @@ export function EssayGradingModal({
   const queryClient = useQueryClient();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [comments, setComments] = useState<Record<string, string>>({});
+  const [useRubricMap, setUseRubricMap] = useState<Record<string, boolean>>({});
+  const [rubricSelections, setRubricSelections] = useState<RubricSelections>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -54,14 +105,27 @@ export function EssayGradingModal({
 
   useEffect(() => {
     if (!detailQuery.data) return;
-    const init: Record<string, string> = {};
+    const initDrafts: Record<string, string> = {};
     const initComments: Record<string, string> = {};
+    const initMode: Record<string, boolean> = {};
+    const initSel: RubricSelections = {};
     for (const q of detailQuery.data.essayQuestions) {
-      init[q.questionId] = q.currentPoints !== null ? String(q.currentPoints) : '';
+      initDrafts[q.questionId] = q.currentPoints !== null ? String(q.currentPoints) : '';
       initComments[q.questionId] = q.currentComment ?? '';
+      const supportsRubric = q.maxPoints === ESSAY_PARAGRAPH_RUBRIC.maxPoints;
+      initMode[q.questionId] = Boolean(q.currentRubric) || supportsRubric;
+      if (q.currentRubric?.items?.length) {
+        const sel: Record<string, 4 | 3 | 2 | 1 | 0> = {};
+        for (const item of q.currentRubric.items) {
+          sel[item.criterionId] = item.level;
+        }
+        initSel[q.questionId] = sel;
+      }
     }
-    setDrafts(init);
+    setDrafts(initDrafts);
     setComments(initComments);
+    setUseRubricMap(initMode);
+    setRubricSelections(initSel);
     setError('');
   }, [detailQuery.data]);
 
@@ -76,15 +140,45 @@ export function EssayGradingModal({
 
   if (!attemptId) return null;
 
+  function handleSelectCriterionLevel(
+    questionId: string,
+    criterionId: string,
+    level: 4 | 3 | 2 | 1 | 0,
+  ) {
+    setRubricSelections((prev) => {
+      const nextForQ = { ...(prev[questionId] ?? {}), [criterionId]: level };
+      const sum = ESSAY_PARAGRAPH_RUBRIC.criteria.reduce((acc, c) => {
+        const picked = nextForQ[c.id];
+        if (picked === undefined) return acc;
+        const lvl = c.levels.find((l) => l.level === picked);
+        return acc + (lvl?.points ?? 0);
+      }, 0);
+      setDrafts((d) => ({ ...d, [questionId]: String(sum) }));
+      return { ...prev, [questionId]: nextForQ };
+    });
+  }
+
+  function handleFillCommentFromRubric(questionId: string) {
+    const rec = buildRubricRecordFromSelections(rubricSelections[questionId]);
+    if (!rec) {
+      setError('Vui lòng chọn đủ 4 tiêu chí trong Rubric trước khi tạo nhận xét tự động.');
+      return;
+    }
+    setError('');
+    setComments((prev) => ({ ...prev, [questionId]: buildRubricComment(rec) }));
+  }
+
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     if (!detailQuery.data) return;
     const scores: Record<string, number> = {};
     const trimmedComments: Record<string, string> = {};
+    const rubricsPayload: Record<string, EssayRubricRecord | null> = {};
+
     for (const q of detailQuery.data.essayQuestions) {
       const raw = (drafts[q.questionId] ?? '').trim();
       if (raw === '') {
-        setError(`Vui lòng nhập điểm cho Câu ${q.number}.`);
+        setError(`Vui lòng chọn mức Rubric hoặc nhập điểm cho Câu ${q.number}.`);
         return;
       }
       const num = Number(raw);
@@ -94,6 +188,22 @@ export function EssayGradingModal({
       }
       scores[q.questionId] = num;
       trimmedComments[q.questionId] = (comments[q.questionId] ?? '').trim();
+
+      if (useRubricMap[q.questionId] && q.maxPoints === ESSAY_PARAGRAPH_RUBRIC.maxPoints) {
+        const built = buildRubricRecordFromSelections(rubricSelections[q.questionId]);
+        if (built) {
+          rubricsPayload[q.questionId] = {
+            ...built,
+            totalPoints: num,
+            bandLevel: getEssayRubricBand(num).level,
+            bandLabel: getEssayRubricBand(num).label,
+          };
+        } else {
+          rubricsPayload[q.questionId] = null;
+        }
+      } else {
+        rubricsPayload[q.questionId] = null;
+      }
     }
 
     setBusy(true);
@@ -101,7 +211,11 @@ export function EssayGradingModal({
     try {
       await api(`/admin/attempts/${attemptId}/grade`, {
         method: 'PATCH',
-        body: JSON.stringify({ scores, comments: trimmedComments }),
+        body: JSON.stringify({
+          scores,
+          comments: trimmedComments,
+          rubrics: rubricsPayload,
+        }),
       });
       await queryClient.invalidateQueries({ queryKey: ['admin-attempt-grade', attemptId] });
       onGraded();
@@ -123,7 +237,10 @@ export function EssayGradingModal({
         if (!busy) onClose();
       }}
     >
-      <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="portal-modal-card rubric-modal-card"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="admin-modal-head">
           <div>
             <h2>
@@ -161,84 +278,218 @@ export function EssayGradingModal({
         ) : !detailQuery.data?.essayQuestions.length ? (
           <p className="admin-sub">Đề thi này không có câu hỏi tự luận.</p>
         ) : (
-          <form onSubmit={(e) => void handleSave(e)} style={{ display: 'grid', gap: '12px' }}>
-            {detailQuery.data.essayQuestions.map((q) => (
-              <div key={q.questionId} className="admin-essay-item">
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: '10px 12px',
-                    marginBottom: '8px',
-                  }}
-                >
-                  <strong>
-                    Câu {q.number} <span className="admin-sub">(tối đa {q.maxPoints} điểm)</span>
-                  </strong>
-                  <label
+          <form onSubmit={(e) => void handleSave(e)} style={{ display: 'grid', gap: '16px' }}>
+            {detailQuery.data.essayQuestions.map((q) => {
+              const words = countWords(q.studentAnswer);
+              const wordsInRange = words >= 150 && words <= 250;
+              const supportsRubric = q.maxPoints === ESSAY_PARAGRAPH_RUBRIC.maxPoints;
+              const rubricOn = supportsRubric && Boolean(useRubricMap[q.questionId]);
+              const qSel = rubricSelections[q.questionId] ?? {};
+              const selectedCount = ESSAY_PARAGRAPH_RUBRIC.criteria.filter(
+                (c) => qSel[c.id] !== undefined,
+              ).length;
+              const numericScore = Number(drafts[q.questionId] ?? '');
+              const hasValidScore =
+                (drafts[q.questionId] ?? '').trim() !== '' && Number.isFinite(numericScore);
+              const band = hasValidScore && supportsRubric ? getEssayRubricBand(numericScore) : null;
+
+              return (
+                <div key={q.questionId} className="admin-essay-item">
+                  <div
                     style={{
-                      display: 'inline-flex',
+                      display: 'flex',
+                      justifyContent: 'space-between',
                       alignItems: 'center',
-                      gap: '8px',
-                      fontSize: '0.85rem',
-                      fontWeight: 600,
+                      flexWrap: 'wrap',
+                      gap: '10px 12px',
+                      marginBottom: '10px',
                     }}
                   >
-                    Điểm:
-                    <input
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <strong>
+                        Câu {q.number}{' '}
+                        <span className="admin-sub">(tối đa {q.maxPoints} điểm)</span>
+                      </strong>
+                      <span
+                        className={`admin-tag ${
+                          words === 0
+                            ? 'admin-tag-muted'
+                            : wordsInRange
+                              ? 'admin-tag-success'
+                              : 'admin-tag-warning'
+                        }`}
+                        title="Yêu cầu dung lượng đoạn văn: 200 ± 50 chữ (150–250 chữ)"
+                      >
+                        {words} chữ{words > 0 ? (wordsInRange ? ' · Đạt dung lượng' : ' · Ngoài 150–250') : ''}
+                      </span>
+                      {band && (
+                        <span className="admin-tag admin-tag-info">{band.label}</span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                      {supportsRubric && (
+                        <div className="admin-seg-control" role="tablist" aria-label="Chế độ chấm">
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={rubricOn}
+                            onClick={() =>
+                              setUseRubricMap((prev) => ({ ...prev, [q.questionId]: true }))
+                            }
+                          >
+                            <ClipboardCheck size={13} aria-hidden="true" style={{ marginRight: 4 }} />
+                            Rubric (30đ)
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={!rubricOn}
+                            onClick={() =>
+                              setUseRubricMap((prev) => ({ ...prev, [q.questionId]: false }))
+                            }
+                          >
+                            Nhập tay
+                          </button>
+                        </div>
+                      )}
+                      <label
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          fontSize: '0.85rem',
+                          fontWeight: 600,
+                        }}
+                      >
+                        Tổng điểm:
+                        <input
+                          className="admin-input"
+                          type="number"
+                          step="0.25"
+                          min={0}
+                          max={q.maxPoints}
+                          required
+                          style={{ width: '92px', fontWeight: 700 }}
+                          value={drafts[q.questionId] ?? ''}
+                          onChange={(e) =>
+                            setDrafts((prev) => ({ ...prev, [q.questionId]: e.target.value }))
+                          }
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {q.promptText && (
+                    <div style={{ fontSize: '0.86rem', color: 'var(--muted)', margin: '0 0 10px' }}>
+                      <RichContent content={{ text: q.promptText }} />
+                    </div>
+                  )}
+
+                  <div className="admin-essay-answer">
+                    {q.studentAnswer.trim() ? (
+                      q.studentAnswer
+                    ) : (
+                      <span className="admin-sub">(Học sinh bỏ trống bài làm)</span>
+                    )}
+                  </div>
+
+                  {rubricOn && (
+                    <div className="rubric-panel">
+                      <div className="rubric-panel-head">
+                        <div>
+                          <strong>{ESSAY_PARAGRAPH_RUBRIC.title}</strong>
+                          <span className="admin-sub" style={{ marginLeft: '8px' }}>
+                            Đã chọn {selectedCount}/{ESSAY_PARAGRAPH_RUBRIC.criteria.length} tiêu chí
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => handleFillCommentFromRubric(q.questionId)}
+                        >
+                          <FileText size={13} aria-hidden="true" /> Tạo nhận xét từ Rubric
+                        </button>
+                      </div>
+
+                      <div className="rubric-criteria-list">
+                        {ESSAY_PARAGRAPH_RUBRIC.criteria.map((crit) => {
+                          const picked = qSel[crit.id];
+                          return (
+                            <div key={crit.id} className="rubric-criterion">
+                              <div className="rubric-criterion-head">
+                                <div>
+                                  <span className="rubric-criterion-group">{crit.group}</span>
+                                  <div className="rubric-criterion-title">
+                                    {crit.title} ({crit.maxPoints} điểm)
+                                  </div>
+                                </div>
+                                {picked !== undefined && (
+                                  <span className="admin-tag admin-tag-success">
+                                    {crit.levels.find((l) => l.level === picked)?.points ?? 0} /{' '}
+                                    {crit.maxPoints}đ
+                                  </span>
+                                )}
+                              </div>
+                              <div className="rubric-levels">
+                                {crit.levels.map((lvl) => {
+                                  const isSelected = picked === lvl.level;
+                                  return (
+                                    <button
+                                      key={lvl.level}
+                                      type="button"
+                                      className={`rubric-level-btn${isSelected ? ' selected' : ''}`}
+                                      aria-pressed={isSelected}
+                                      onClick={() =>
+                                        handleSelectCriterionLevel(
+                                          q.questionId,
+                                          crit.id,
+                                          lvl.level,
+                                        )
+                                      }
+                                    >
+                                      <div className="rubric-level-top">
+                                        <span className="rubric-level-name">{lvl.label}</span>
+                                        <span className="rubric-level-pts">{lvl.points}đ</span>
+                                      </div>
+                                      <div className="rubric-level-desc">{lvl.description}</div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <label
+                    style={{
+                      display: 'grid',
+                      gap: '5px',
+                      marginTop: '12px',
+                      fontSize: '0.83rem',
+                      fontWeight: 600,
+                      color: 'var(--muted)',
+                    }}
+                  >
+                    Nhận xét của giáo viên (học sinh sẽ xem được)
+                    <textarea
                       className="admin-input"
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={q.maxPoints}
-                      required
-                      style={{ width: '92px' }}
-                      value={drafts[q.questionId] ?? ''}
+                      rows={4}
+                      maxLength={4000}
+                      style={{ resize: 'vertical', fontWeight: 400, lineHeight: 1.5 }}
+                      placeholder="Nhận xét về nội dung, lập luận, hình thức, hoặc bấm 'Tạo nhận xét từ Rubric'..."
+                      value={comments[q.questionId] ?? ''}
                       onChange={(e) =>
-                        setDrafts((prev) => ({ ...prev, [q.questionId]: e.target.value }))
+                        setComments((prev) => ({ ...prev, [q.questionId]: e.target.value }))
                       }
                     />
                   </label>
                 </div>
-                {q.promptText && (
-                  <div style={{ fontSize: '0.86rem', color: 'var(--muted)', margin: '0 0 10px' }}>
-                    <RichContent content={{ text: q.promptText }} />
-                  </div>
-                )}
-                <div className="admin-essay-answer">
-                  {q.studentAnswer.trim() ? (
-                    q.studentAnswer
-                  ) : (
-                    <span className="admin-sub">(Học sinh bỏ trống bài làm)</span>
-                  )}
-                </div>
-                <label
-                  style={{
-                    display: 'grid',
-                    gap: '5px',
-                    marginTop: '10px',
-                    fontSize: '0.83rem',
-                    fontWeight: 600,
-                    color: 'var(--muted)',
-                  }}
-                >
-                  Nhận xét (tùy chọn)
-                  <textarea
-                    className="admin-input"
-                    rows={2}
-                    maxLength={4000}
-                    style={{ resize: 'vertical', fontWeight: 400, lineHeight: 1.5 }}
-                    placeholder="Nhận xét về bố cục, lập luận, diễn đạt..."
-                    value={comments[q.questionId] ?? ''}
-                    onChange={(e) =>
-                      setComments((prev) => ({ ...prev, [q.questionId]: e.target.value }))
-                    }
-                  />
-                </label>
-              </div>
-            ))}
+              );
+            })}
 
             {error && (
               <div role="alert" className="admin-notice admin-notice-error">
@@ -246,7 +497,10 @@ export function EssayGradingModal({
               </div>
             )}
 
-            <div className="admin-actions-inline" style={{ justifyContent: 'flex-end', marginTop: '4px' }}>
+            <div
+              className="admin-actions-inline"
+              style={{ justifyContent: 'flex-end', marginTop: '4px' }}
+            >
               <button
                 type="button"
                 className="button button-secondary"

@@ -10,7 +10,13 @@ import { Failure } from '@/components/common';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
 import { GoogleLinkModal } from '@/components/google-link-modal';
 import { AttemptReview } from './attempt-review';
+import { ESSAY_PARAGRAPH_RUBRIC } from '../../../../../packages/exam-config/src/index';
 import type { Result } from '@/lib/types';
+
+function getRubricDescriptor(criterionId: string, level: number): string {
+  const crit = ESSAY_PARAGRAPH_RUBRIC.criteria.find((c) => c.id === criterionId);
+  return crit?.levels.find((l) => l.level === level)?.description ?? '';
+}
 import '@/design-system/tokens.css';
 import '@/design-system/portal.css';
 
@@ -157,8 +163,38 @@ export function Results({ attemptId }: { attemptId: string }) {
                         : 'Chờ chấm'}
                     </strong>
                   </div>
+                  {item.rubric && item.rubric.items.length > 0 && (
+                    <div className="student-rubric-breakdown">
+                      <div className="student-rubric-band">
+                        <span>Chi tiết chấm Rubric</span>
+                        <strong>{item.rubric.bandLabel}</strong>
+                      </div>
+                      <ul className="student-rubric-rows">
+                        {item.rubric.items.map((ri) => {
+                          const desc = getRubricDescriptor(ri.criterionId, ri.level);
+                          return (
+                            <li key={ri.criterionId} className="student-rubric-row-item">
+                              <div className="student-rubric-row-top">
+                                <span>{ri.criterionTitle}</span>
+                                <span>
+                                  {ri.levelLabel} · <strong>{ri.points}/{ri.maxPoints}đ</strong>
+                                </span>
+                              </div>
+                              {desc && <div className="student-rubric-row-desc">{desc}</div>}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
                   {item.comment.trim() && (
                     <div className="vsat-essay-feedback-comment">{item.comment}</div>
+                  )}
+                  {item.studentAnswer && item.studentAnswer.trim().length > 0 && (
+                    <details className="student-rubric-answer-toggle">
+                      <summary>Xem lại bài viết của bạn</summary>
+                      <div className="student-rubric-answer-body">{item.studentAnswer}</div>
+                    </details>
                   )}
                 </div>
               ))}

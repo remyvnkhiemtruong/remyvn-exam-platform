@@ -547,6 +547,26 @@ export class AdminController {
 
   @Patch('attempts/:id/grade')
   gradeAttempt(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const rubricItemSchema = z
+      .object({
+        criterionId: z.string().min(1).max(60),
+        criterionTitle: z.string().min(1).max(200),
+        level: z.union([z.literal(4), z.literal(3), z.literal(2), z.literal(1), z.literal(0)]),
+        levelLabel: z.string().min(1).max(60),
+        points: z.number().finite().min(0).max(150),
+        maxPoints: z.number().finite().min(0).max(150),
+      })
+      .strict();
+    const rubricSchema = z
+      .object({
+        rubricId: z.string().min(1).max(80),
+        totalPoints: z.number().finite().min(0).max(150),
+        maxPoints: z.number().finite().min(0).max(150),
+        bandLevel: z.union([z.literal(4), z.literal(3), z.literal(2), z.literal(1)]),
+        bandLabel: z.string().min(1).max(120),
+        items: z.array(rubricItemSchema).min(1).max(20),
+      })
+      .strict();
     const input = z
       .object({
         scores: z
@@ -554,6 +574,9 @@ export class AdminController {
           .refine((s) => Object.keys(s).length > 0, 'Cần nhập điểm cho ít nhất một câu tự luận.'),
         comments: z
           .record(z.string().min(1).max(100), z.string().trim().max(4000))
+          .optional(),
+        rubrics: z
+          .record(z.string().min(1).max(100), rubricSchema.nullable())
           .optional(),
       })
       .strict()
@@ -564,6 +587,7 @@ export class AdminController {
       id,
       input.scores,
       input.comments ?? {},
+      input.rubrics ?? {},
     );
   }
 }

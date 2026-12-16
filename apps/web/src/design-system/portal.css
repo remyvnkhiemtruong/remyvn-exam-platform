@@ -3116,3 +3116,106 @@ body {
     padding: 20px 16px;
   }
 }
+
+/* Student Essay Rubric Breakdown (Result & Review pages) */
+.student-rubric-breakdown {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  text-align: left;
+  font-size: 0.82rem;
+}
+
+.student-rubric-band {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.student-rubric-band strong {
+  color: var(--primary);
+}
+
+.student-rubric-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.student-rubric-row-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.student-rubric-row-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.student-rubric-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.student-rubric-row-top span:first-child {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.student-rubric-row-top span:last-child {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.student-rubric-row-top strong {
+  color: var(--text);
+}
+
+.student-rubric-row-desc {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.student-rubric-answer-toggle {
+  margin-top: 8px;
+  text-align: left;
+  font-size: 0.82rem;
+}
+
+.student-rubric-answer-toggle summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-weight: 600;
+  user-select: none;
+}
+
+.student-rubric-answer-body {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  white-space: pre-wrap;
+  line-height: 1.6;
+  color: var(--text);
+  max-height: 240px;
+  overflow-y: auto;
+}
