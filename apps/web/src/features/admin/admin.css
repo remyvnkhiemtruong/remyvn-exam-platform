@@ -138,8 +138,8 @@
 .admin-main {
   flex: 1;
   min-width: 0;
-  padding: 24px clamp(16px, 3vw, 32px) 56px;
-  max-width: 1240px;
+  padding: 22px clamp(18px, 2.5vw, 32px) 48px;
+  max-width: 1560px;
   margin-inline: auto;
   width: 100%;
 }
@@ -650,12 +650,55 @@
   min-width: 620px;
 }
 
+.admin-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.admin-panel-head h2 {
+  margin: 0;
+}
+
+.admin-panel-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .admin-table th,
 .admin-table td {
-  padding: 12px 14px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: middle;
+}
+
+.admin-table .admin-cell-nowrap {
+  white-space: nowrap;
+}
+
+.admin-table .admin-cell-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.admin-table .admin-cell-actions {
+  text-align: right;
+  white-space: nowrap;
+  width: 1%;
+}
+
+.admin-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
 }
 
 .admin-table th {
@@ -865,6 +908,14 @@
   flex-wrap: wrap;
   gap: 6px 8px;
   align-items: center;
+}
+
+.admin-table .admin-actions-inline {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .admin-section .admin-actions-inline > :is(.admin-input, .admin-select) {

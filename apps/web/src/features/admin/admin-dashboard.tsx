@@ -363,6 +363,7 @@ export function AdminDashboard() {
   // Exams
   const [examSearch, setExamSearch] = useState('');
   const [examSubject, setExamSubject] = useState('');
+  const [examStatusFilter, setExamStatusFilter] = useState<'ALL' | 'PUBLISHED' | 'DRAFT' | 'ANSWERS'>('ALL');
   const examsQuery = useQuery({
     queryKey: ['admin-exams', examSearch, examSubject],
     queryFn: () => {
@@ -916,7 +917,7 @@ export function AdminDashboard() {
         'success',
         codes.length > 1
           ? `Đã sinh ${codes.length} mã đề (${codes.join(', ')}) cho "${res.title}" · ${res.questionCount} câu, ${res.maxPoints} điểm mỗi đề · dùng ${res.distinctQuestionCount ?? res.questionCount} câu khác nhau từ ngân hàng.`
-          : `Đã sinh đề "${res.title}" (${res.questionCount} câu, ${res.maxPoints} điểm). Bạn có thể xem và quản lý trong mục Quản lý đề thi.`,
+          : `Đã sinh đề "${res.title}" (${res.questionCount} câu, ${res.maxPoints} điểm). Bạn có thể xem và quản lý trong mục Ngân hàng đề thi.`,
       );
       refreshAll();
     } catch (err) {
@@ -1163,8 +1164,8 @@ export function AdminDashboard() {
       subtitle: 'Quản lý lịch thi, khung giờ, mã truy cập và bảng xếp hạng',
     },
     exams: {
-      title: 'Quản lý đề thi',
-      subtitle: 'Xuất bản, đặt mã truy cập và phân quyền đề thi',
+      title: 'Ngân hàng đề thi',
+      subtitle: 'Kho lưu trữ đề thi đã nhập và sinh ngẫu nhiên để gắn vào kỳ thi',
     },
     'online-classes': {
       title: isSuperAdmin ? 'Lớp học trực tuyến' : 'Lớp học của tôi',
@@ -1218,7 +1219,7 @@ export function AdminDashboard() {
         {
           label: 'KHO ĐỀ & NGÂN HÀNG',
           items: [
-            { id: 'exams', label: 'Quản lý đề thi', icon: FileText },
+            { id: 'exams', label: 'Ngân hàng đề thi', icon: FileText },
             { id: 'import', label: 'Nhập đề thi', icon: FileUp },
             { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
             { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
@@ -1248,7 +1249,7 @@ export function AdminDashboard() {
         {
           label: 'KHO ĐỀ & NGÂN HÀNG',
           items: [
-            { id: 'exams', label: 'Quản lý đề thi', icon: FileText },
+            { id: 'exams', label: 'Ngân hàng đề thi', icon: FileText },
             { id: 'import', label: 'Nhập đề thi', icon: FileUp },
             { id: 'bank', label: 'Ngân hàng câu hỏi', icon: Database },
             { id: 'generator', label: 'Sinh đề ngẫu nhiên', icon: Shuffle },
@@ -1460,14 +1461,46 @@ export function AdminDashboard() {
         </>
       )}
 
-      {/* TAB 2: EXAMS & ATTEMPTS */}
-      {tab === 'exams' && (
+      {/* TAB 2: EXAM BANK */}
+      {tab === 'exams' && (() => {
+        const allExams = examsQuery.data?.items ?? [];
+        const filteredExams = allExams.filter((ex) => {
+          if (examStatusFilter === 'PUBLISHED') return ex.published;
+          if (examStatusFilter === 'DRAFT') return !ex.published;
+          if (examStatusFilter === 'ANSWERS') return ex.answersPublished;
+          return true;
+        });
+        return (
         <>
           <section className="admin-panel">
-            <h2>Danh sách đề thi</h2>
+            <div className="admin-panel-head">
+              <h2>
+                Kho đề thi{' '}
+                {!examsQuery.isPending && (
+                  <span className="admin-tag admin-tag-muted">{filteredExams.length} đề</span>
+                )}
+              </h2>
+              <div className="admin-panel-head-actions">
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => setTab('generator')}
+                >
+                  <Shuffle size={14} aria-hidden="true" /> Sinh đề ngẫu nhiên
+                </button>
+                <button
+                  type="button"
+                  className="button button-primary button-small"
+                  onClick={() => setTab('import')}
+                >
+                  <FileUp size={14} aria-hidden="true" /> Nhập đề thi
+                </button>
+              </div>
+            </div>
             <div className="admin-toolbar">
               <input
                 className="admin-input"
+                style={{ minWidth: '240px', flex: '1 1 240px', maxWidth: '360px' }}
                 placeholder="Tìm theo tên đề..."
                 value={examSearch}
                 onChange={(e) => setExamSearch(e.target.value)}
@@ -1484,6 +1517,18 @@ export function AdminDashboard() {
                   </option>
                 ))}
               </select>
+              <select
+                className="admin-select"
+                value={examStatusFilter}
+                onChange={(e) =>
+                  setExamStatusFilter(e.target.value as 'ALL' | 'PUBLISHED' | 'DRAFT' | 'ANSWERS')
+                }
+              >
+                <option value="ALL">Tất cả trạng thái</option>
+                <option value="PUBLISHED">Đã xuất bản</option>
+                <option value="DRAFT">Bản nháp</option>
+                <option value="ANSWERS">Đã công bố đáp án</option>
+              </select>
             </div>
             <div className="admin-table-wrap">
               <table className="admin-table">
@@ -1492,9 +1537,9 @@ export function AdminDashboard() {
                     <th>Đề thi</th>
                     <th>Kỳ thi / Môn</th>
                     <th>Cấu trúc</th>
-                    <th>Lượt thi</th>
+                    <th className="admin-cell-num">Lượt thi</th>
                     <th>Trạng thái</th>
-                    <th>Thao tác</th>
+                    <th className="admin-cell-actions">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1519,41 +1564,43 @@ export function AdminDashboard() {
                       </td>
                     </tr>
                   )}
-                  {(examsQuery.data?.items ?? []).map((exam) => (
+                  {filteredExams.map((exam) => (
                     <tr key={exam.id}>
                       <td>
                         <strong>{exam.title}</strong>
                         <span className="admin-subtext">
                           Năm {exam.year} · {DIFFICULTY_LABELS[exam.difficulty] ?? exam.difficulty}
+                          {exam.accessCode ? ` · Mã: ${exam.accessCode}` : ''}
+                          {exam.accessMode === 'RESTRICTED'
+                            ? ` · Giới hạn (${exam.grantCount})`
+                            : ''}
                         </span>
                       </td>
-                      <td>
-                        {formatExamCode(exam.typeCode)} / {exam.subjectName}
+                      <td className="admin-cell-nowrap">
+                        {formatExamCode(exam.typeCode)} · {exam.subjectName}
                       </td>
-                      <td>
-                        {exam.questionCount} câu · {exam.minutes} phút · {exam.maxPoints} điểm
+                      <td className="admin-cell-nowrap">
+                        {exam.questionCount} câu · {exam.minutes} phút · {exam.maxPoints}đ
                       </td>
-                      <td>{exam.attemptCount}</td>
+                      <td className="admin-cell-num">{exam.attemptCount}</td>
                       <td>
-                        <span
-                          className={`admin-tag ${exam.published ? 'admin-tag-success' : 'admin-tag-muted'}`}
-                        >
-                          {exam.published ? 'Đã xuất bản' : 'Bản nháp'}
-                        </span>
-                        <span className="admin-subtext">
-                          {[
-                            exam.examEnded ? 'Luyện tập mở' : 'Đang thi',
-                            exam.answersPublished ? 'Đáp án: Công bố' : 'Đáp án: Đang ẩn',
-                            exam.accessCode ? `Mã: ${exam.accessCode}` : '',
-                            exam.accessMode === 'RESTRICTED'
-                              ? `Giới hạn (${exam.grantCount})`
-                              : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
+                        <div className="admin-tag-row">
+                          <span
+                            className={`admin-tag ${exam.published ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                          >
+                            {exam.published ? 'Đã xuất bản' : 'Bản nháp'}
+                          </span>
+                          <span
+                            className={`admin-tag ${exam.answersPublished ? 'admin-tag-info' : 'admin-tag-muted'}`}
+                          >
+                            {exam.answersPublished ? 'Đáp án: Công bố' : 'Đáp án: Ẩn'}
+                          </span>
+                          {exam.examEnded && (
+                            <span className="admin-tag admin-tag-warning">Luyện tập mở</span>
+                          )}
+                        </div>
                       </td>
-                      <td>
+                      <td className="admin-cell-actions">
                         <div className="admin-actions-inline">
                           <Link
                             className="button button-secondary button-small"
@@ -1601,10 +1648,10 @@ export function AdminDashboard() {
                   ))}
                   {!examsQuery.isPending &&
                     !examsQuery.error &&
-                    !(examsQuery.data?.items ?? []).length && (
+                    !filteredExams.length && (
                       <tr>
                         <td colSpan={6} className="admin-table-empty">
-                          Chưa có đề thi phù hợp trong kho đề.
+                          Chưa có đề thi phù hợp trong ngân hàng đề thi.
                         </td>
                       </tr>
                     )}
@@ -1798,7 +1845,8 @@ export function AdminDashboard() {
             </div>
           </section>
         </>
-      )}
+        );
+      })()}
 
       {/* TAB 3: IMPORT EXAM */}
       {tab === 'import' && (
