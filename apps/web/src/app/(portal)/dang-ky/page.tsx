@@ -180,9 +180,9 @@ export default function TempRegisterPage() {
         </div>
       ) : (
         <form className="login-panel" onSubmit={(e) => void handleSubmit(e)}>
-          <h1>Nhận tài khoản tạm thời</h1>
+          <h1>Tra cứu &amp; nhận tài khoản</h1>
           <label>
-            Họ và tên
+            Họ và tên đã đăng ký
             <input
               required
               minLength={2}
@@ -233,7 +233,7 @@ export default function TempRegisterPage() {
             style={{ width: '100%', justifyContent: 'center' }}
             disabled={busy || classesQuery.isPending || !onlineClassId}
           >
-            {busy ? 'Đang cấp tài khoản...' : 'Cấp tài khoản'}
+            {busy ? 'Đang tra cứu...' : 'Nhận tài khoản'}
           </button>
 
           <p className="login-note">

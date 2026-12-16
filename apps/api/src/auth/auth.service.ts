@@ -1,6 +1,7 @@
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -369,12 +370,27 @@ export class AuthService {
     className: string;
     onlineClassId: string;
   }) {
-    const fullName = input.fullName.trim().replace(/\s+/g, ' ');
-    const className = input.className.trim().toUpperCase().replace(/\s+/g, '');
-    if (fullName.length < 2) {
+    const normalizeName = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normalizeClass = (s: string) =>
+      s
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, '');
+
+    const inputNameNorm = normalizeName(input.fullName);
+    const inputClassNorm = normalizeClass(input.className);
+    if (inputNameNorm.length < 2) {
       throw new BadRequestException('Vui lòng nhập họ và tên hợp lệ.');
     }
-    if (className.length < 2) {
+    if (inputClassNorm.length < 2) {
       throw new BadRequestException('Vui lòng nhập tên lớp hợp lệ (VD: 12A1).');
     }
 
@@ -386,32 +402,52 @@ export class AuthService {
       throw new NotFoundException('Lớp học bạn chọn không tồn tại hoặc đang đóng.');
     }
 
-    const gradeMatch = /^(10|11|12)\b|^(10|11|12)[A-Z]/.exec(className);
-    const grade = gradeMatch ? Number(gradeMatch[1] ?? gradeMatch[2]) : null;
+    const members = await this.db.onlineClassMember.findMany({
+      where: { classId: onlineClass.id },
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            className: true,
+            grade: true,
+            active: true,
+            roles: true,
+            mustChangePassword: true,
+            googleAccountId: true,
+          },
+        },
+      },
+    });
 
-    const slugify = (s: string) =>
-      s
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/đ/gi, 'd')
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '');
-
-    const classSlug = slugify(className).slice(0, 12) || 'hs';
-    const nameSlug = slugify(fullName).slice(0, 24) || 'hocsinh';
-    const baseUsername = `${classSlug}.${nameSlug}`;
-
-    let username = baseUsername;
-    for (let suffix = 2; suffix <= 999; suffix++) {
-      const exists = await this.db.user.findUnique({
-        where: { username },
-        select: { id: true },
+    const matches = members
+      .map((m) => m.user)
+      .filter((u) => {
+        if (!u.active) return false;
+        if (u.roles.includes('ADMIN') || u.roles.includes('TEACHER')) return false;
+        const uName = normalizeName(u.fullName);
+        const uClass = normalizeClass(u.className ?? '');
+        return uName === inputNameNorm && uClass === inputClassNorm;
       });
-      if (!exists) break;
-      username = `${baseUsername}${suffix}`;
+
+    if (matches.length === 0) {
+      throw new NotFoundException(
+        `Không tìm thấy học sinh "${input.fullName.trim()}" lớp ${inputClassNorm} trong danh sách đã đăng ký của "${onlineClass.title}". Vui lòng kiểm tra lại họ tên, lớp hoặc liên hệ giáo viên.`,
+      );
     }
 
-    // Readable 8-char temporary password (4 letters + 4 digits, no ambiguous 0/O/1/l/I)
+    // Prefer an unclaimed account if duplicates ever exist
+    const target =
+      matches.find((u) => u.mustChangePassword && !u.googleAccountId) ?? matches[0]!;
+
+    if (!target.mustChangePassword || target.googleAccountId) {
+      throw new ConflictException(
+        `Tài khoản "${target.username}" đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.`,
+      );
+    }
+
+    // Issue a fresh readable 8-char temporary password for this existing pre-registered student
     const letters = 'abcdefghjkmnpqrstuvwxyz';
     const uppers = 'ABCDEFGHJKMNPQRSTUVWXYZ';
     const digits = '23456789';
@@ -422,43 +458,32 @@ export class AuthService {
     const passwordHash = await hashPassword(plainPassword);
 
     await this.db.$transaction(async (tx) => {
-      const created = await tx.user.create({
-        data: {
-          username,
-          fullName,
-          passwordHash,
-          roles: ['STUDENT'],
-          active: true,
-          grade,
-          className,
-          examAccess: false,
-          mustChangePassword: true,
-          note: 'Tài khoản tạm thời tự cấp',
-        },
-        select: { id: true },
+      await tx.user.update({
+        where: { id: target.id },
+        data: { passwordHash, mustChangePassword: true },
       });
-      await tx.onlineClassMember.create({
-        data: {
-          classId: onlineClass.id,
-          userId: created.id,
-        },
-      });
+      await tx.session.deleteMany({ where: { userId: target.id } });
       await tx.auditLog.create({
         data: {
-          userId: created.id,
-          event: 'SELF_REGISTER_TEMP',
+          userId: target.id,
+          event: 'TEMP_PASSWORD_ISSUED',
           resourceId: onlineClass.id,
-          metadata: { username, fullName, className, classTitle: onlineClass.title },
+          metadata: {
+            username: target.username,
+            fullName: target.fullName,
+            className: target.className,
+            classTitle: onlineClass.title,
+          },
         },
       });
     });
 
     return {
-      username,
+      username: target.username,
       password: plainPassword,
-      fullName,
-      className,
-      grade,
+      fullName: target.fullName,
+      className: target.className ?? inputClassNorm,
+      grade: target.grade,
       onlineClass,
     };
   }
