@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import { useUser } from '@/components/providers';
 import { Failure } from '@/components/common';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
 import { GoogleLinkModal } from '@/components/google-link-modal';
+import { AttemptReview } from './attempt-review';
 import type { Result } from '@/lib/types';
 import '@/design-system/tokens.css';
 import '@/design-system/portal.css';
@@ -16,6 +17,7 @@ import '@/design-system/portal.css';
 export function Results({ attemptId }: { attemptId: string }) {
   const user = useUser();
   const pathname = usePathname();
+  const [showReview, setShowReview] = useState(false);
 
   useEffect(() => {
     if (typeof document !== 'undefined' && document.fullscreenElement) {
@@ -87,6 +89,16 @@ export function Results({ attemptId }: { attemptId: string }) {
   }
 
   const r = result.data;
+  if (showReview && r.canReview) {
+    return (
+      <AttemptReview
+        attemptId={attemptId}
+        result={r}
+        onBack={() => setShowReview(false)}
+        exitHref={exitHref}
+      />
+    );
+  }
   const finalScore = r.grade.totalPoints ?? r.grade.autoPoints ?? 0;
   const gradedEssays = (r.essayFeedback ?? []).filter(
     (item) => item.points !== null || item.comment.trim().length > 0,
@@ -153,11 +165,38 @@ export function Results({ attemptId }: { attemptId: string }) {
             </div>
           )}
         </section>
-        <div className="vsat-result-exit-row" style={{ textAlign: 'center', marginTop: '20px' }}>
+        <div
+          className="vsat-result-exit-row"
+          style={{
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            gap: '10px',
+            flexWrap: 'wrap',
+            marginTop: '20px',
+          }}
+        >
+          {r.canReview && (
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => setShowReview(true)}
+            >
+              Xem lại bài làm
+            </button>
+          )}
           <Link className="button button-secondary" href={exitHref}>
             Thoát
           </Link>
         </div>
+        {!r.canReview && (
+          <p
+            className="vsat-result-note"
+            style={{ textAlign: 'center', marginTop: '8px' }}
+          >
+            Chi tiết đáp án và lời giải sẽ mở sau khi kỳ thi kết thúc.
+          </p>
+        )}
       </div>
     </div>
   );

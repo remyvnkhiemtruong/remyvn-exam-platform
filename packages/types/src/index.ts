@@ -201,3 +201,9 @@ export interface Result {
   unanswered: number;
   canReview: boolean;
 }
+export interface AttemptReview {
+  paper: Paper;
+  answers: AnswerMap;
+  solutions: AnswerKey;
+  grade: Grade;
+}

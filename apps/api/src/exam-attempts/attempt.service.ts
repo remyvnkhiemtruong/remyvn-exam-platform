@@ -671,16 +671,15 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     });
     if (nonEndedContest) return false;
 
-    const endedVirtualContest = await this.db.contest.findFirst({
+    const endedContest = await this.db.contest.findFirst({
       where: {
         examId: exam.id,
         published: true,
         endsAt: { lt: now },
-        allowVirtualAfterEnd: true,
       },
       select: { id: true },
     });
-    if (!exam.published && !endedVirtualContest) return false;
+    if (!exam.published && !endedContest) return false;
 
     if (exam.reviewPolicy === 'AT_TIME') {
       return exam.releaseAt !== null && exam.releaseAt.getTime() <= now.getTime();
@@ -688,7 +687,7 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     // AFTER_SUBMISSION: allowed once exam/contest has ended (or explicit practice exam with no releaseAt gate)
     if (exam.reviewPolicy === 'AFTER_SUBMISSION') {
       return (
-        Boolean(endedVirtualContest) ||
+        Boolean(endedContest) ||
         (exam.releaseAt !== null && exam.releaseAt.getTime() <= now.getTime()) ||
         (exam.kind === 'PRACTICE' && exam.releaseAt === null)
       );
@@ -937,7 +936,8 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     const solutions = Object.fromEntries(
       Object.entries(rawKey).filter(([qid]) => allowedIds.has(qid)),
     );
-    return { paper: a.paper, answers: a.answers, solutions };
+    const grade = stored.grade as unknown as Grade;
+    return { paper: a.paper, answers: a.answers, solutions, grade };
   }
 
   async event(id: string, userId: string, event: string) {
