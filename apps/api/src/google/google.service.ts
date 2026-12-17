@@ -13,13 +13,17 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
 import { decryptSecretToken, encryptSecretToken } from '../common/crypto.ts';
+import { redactLogText } from '../common/redact.ts';
+import { digest } from '../common/security.ts';
 import {
   computeAttendanceStatus,
   computeEffectiveSessionStatus,
   computeMergedDurationSeconds,
-  matchMeetParticipantToStudent,
+  matchMeetParticipantDetailed,
+  MAX_OVERTIME_MS,
   normalizeVietnameseName,
   type ClassStudentCandidate,
   type TimeInterval,
@@ -38,9 +42,10 @@ const GOOGLE_SCOPES = [
 
 const OAUTH_STATE_COOKIE = 'google_oauth_nonce';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const MAX_PENDING_STATES = 200;
+const MAX_PENDING_STATES = 2000;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_AUTO_MEET_ATTEMPTS = 6;
+const GOOGLE_CONCURRENCY = 4;
 const AUTO_ATTENDANCE_INTERVAL_MS = 5 * 60_000; // Sync Meet attendance every 5 minutes
 const AUTO_RECORDING_DELAY_AFTER_END_MS = 2 * 3600_000; // Start scanning recordings 2 hours after session ends
 const AUTO_RECORDING_POLL_INTERVAL_MS = 5 * 60_000; // Poll every 5 minutes until recording link is attached
@@ -175,6 +180,23 @@ async function sleep(ms: number) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIdx = 0;
+  const count = Math.min(Math.max(1, concurrency), items.length);
+  const runners = Array.from({ length: count }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      await worker(items[idx]!, idx);
+    }
+  });
+  await Promise.all(runners);
+}
+
 async function googleFetchJson<T>(
   url: string,
   init: RequestInit = {},
@@ -198,12 +220,17 @@ async function googleFetchJson<T>(
 
 @Injectable()
 export class GoogleService implements OnModuleInit, OnModuleDestroy {
-  private autoTimer: ReturnType<typeof setInterval> | null = null;
   private presenceTimer: ReturnType<typeof setInterval> | null = null;
+  private autoMeetTimer: ReturnType<typeof setInterval> | null = null;
+  private recordingTimer: ReturnType<typeof setInterval> | null = null;
+  private attendanceTimer: ReturnType<typeof setInterval> | null = null;
   private bootTimer: ReturnType<typeof setTimeout> | null = null;
-  private autoRunning = false;
   private presenceRunning = false;
+  private autoMeetRunning = false;
+  private recordingRunning = false;
+  private attendanceRunning = false;
   private refreshInFlight: Promise<string> | null = null;
+  private sessionLocks = new Map<string, Promise<unknown>>();
   private pendingStates = new Map<
     string,
     { actorId: string; purpose: OAuthPurpose; nextPath: string; exp: number }
@@ -214,26 +241,94 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
   constructor(@Inject(DbService) private db: DbService) {}
 
+  private computeSafeEffectiveEndMs(
+    session: { endsAt: Date; actualEndedAt: Date | null; teacherInMeet: boolean },
+    nowMs: number,
+  ): number {
+    const scheduledEndMs = session.endsAt.getTime();
+    if (session.actualEndedAt) {
+      return Math.max(scheduledEndMs, session.actualEndedAt.getTime());
+    }
+    if (session.teacherInMeet && nowMs <= scheduledEndMs + MAX_OVERTIME_MS) {
+      return Math.max(scheduledEndMs, nowMs);
+    }
+    return scheduledEndMs;
+  }
+
+  private async withSessionLock<T>(
+    lockKey: string,
+    coalesce: boolean,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const existing = this.sessionLocks.get(lockKey);
+    if (existing) {
+      if (coalesce) {
+        return existing as Promise<T>;
+      }
+      await existing.catch(() => undefined);
+      return this.withSessionLock(lockKey, false, fn);
+    }
+    const task = fn().finally(() => {
+      if (this.sessionLocks.get(lockKey) === task) {
+        this.sessionLocks.delete(lockKey);
+      }
+    });
+    this.sessionLocks.set(lockKey, task);
+    return task;
+  }
+
+  private async safeBindGoogleMeetUserId(userId: string, gUid: string): Promise<void> {
+    try {
+      const owner = await this.db.user.findFirst({
+        where: { googleMeetUserId: gUid, id: { not: userId } },
+        select: { id: true },
+      });
+      if (owner) return;
+      await this.db.user.updateMany({
+        where: { id: userId, googleMeetUserId: null },
+        data: { googleMeetUserId: gUid },
+      });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        return;
+      }
+      this.logger.warn(
+        `Failed to auto-bind googleMeetUserId for user ${userId}: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
+      );
+    }
+  }
+
   onModuleInit() {
     if (process.env.NODE_ENV === 'test') return;
-    // Lightweight Zero-RAM automation ticker every 1 minute:
+    // Decoupled Zero-RAM automation tickers (each runs under its own guard/timer so slow
+    // recording or attendance sweeps NEVER delay time-critical -30m Auto-Meet creation):
     // 0) Track live teacher presence in Google Meet (keeps overtime sessions LIVE until teacher leaves)
     // 1) Auto-create Google Meet 30 minutes before session start (for autoMeetEnabled sessions)
-    // 2) Auto-scan Google Meet REST v2 recordings every 5 minutes starting 2 hours after session ends until attached
+    // 2) Auto-scan Google Meet REST v2 recordings & reconcile Drive permissions
     // 3) Auto-sync Google Meet attendance continuously every 5 minutes while live and up to 15m post-end
     this.bootTimer = setTimeout(() => {
       void this.runPresenceCycle();
-      void this.runAutoSyncCycle();
+      void this.runAutoMeetCycle();
+      void this.runRecordingSyncCycle();
+      void this.runAttendanceSyncCycle();
     }, 10_000);
     this.bootTimer.unref?.();
     this.presenceTimer = setInterval(() => {
       void this.runPresenceCycle();
     }, 60_000);
     this.presenceTimer.unref?.();
-    this.autoTimer = setInterval(() => {
-      void this.runAutoSyncCycle();
+    this.autoMeetTimer = setInterval(() => {
+      void this.runAutoMeetCycle();
     }, 60_000);
-    this.autoTimer.unref?.();
+    this.autoMeetTimer.unref?.();
+    this.recordingTimer = setInterval(() => {
+      void this.runRecordingSyncCycle();
+    }, 60_000);
+    this.recordingTimer.unref?.();
+    this.attendanceTimer = setInterval(() => {
+      void this.runAttendanceSyncCycle();
+    }, 60_000);
+    this.attendanceTimer.unref?.();
   }
 
   onModuleDestroy() {
@@ -245,9 +340,32 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       clearInterval(this.presenceTimer);
       this.presenceTimer = null;
     }
-    if (this.autoTimer) {
-      clearInterval(this.autoTimer);
-      this.autoTimer = null;
+    if (this.autoMeetTimer) {
+      clearInterval(this.autoMeetTimer);
+      this.autoMeetTimer = null;
+    }
+    if (this.recordingTimer) {
+      clearInterval(this.recordingTimer);
+      this.recordingTimer = null;
+    }
+    if (this.attendanceTimer) {
+      clearInterval(this.attendanceTimer);
+      this.attendanceTimer = null;
+    }
+  }
+
+  private async ensureIntegrationAccessToken(): Promise<string | null> {
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) return null;
+    const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
+    if (!integration?.refreshToken) return null;
+    try {
+      return await this.getValidAccessToken();
+    } catch (err) {
+      this.logger.warn(
+        `Google auto-sync skipped (invalid token): ${redactLogText(err instanceof Error ? err.message : String(err))}`,
+      );
+      return null;
     }
   }
 
@@ -257,47 +375,29 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     if (!cfg.configured) return;
     this.presenceRunning = true;
     try {
-      const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
-      if (!integration?.refreshToken) return;
-      let accessToken: string;
-      try {
-        accessToken = await this.getValidAccessToken();
-      } catch {
-        return;
-      }
+      const accessToken = await this.ensureIntegrationAccessToken();
+      if (!accessToken) return;
       await this.checkLiveSessionsPresence(accessToken, Date.now());
     } catch (err) {
       this.logger.warn(
-        `Google presence cycle error: ${err instanceof Error ? err.message : String(err)}`,
+        `Google presence cycle error: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
       );
     } finally {
       this.presenceRunning = false;
     }
   }
 
-  private async runAutoSyncCycle() {
-    if (this.autoRunning) return;
+  private async runAutoMeetCycle() {
+    if (this.autoMeetRunning) return;
     const cfg = getGoogleConfig();
     if (!cfg.configured) return;
-    this.autoRunning = true;
+    this.autoMeetRunning = true;
     try {
-      const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
-      if (!integration?.refreshToken) return;
-
-      // Verify token once up front so revoked refresh tokens short-circuit immediately
-      try {
-        await this.getValidAccessToken();
-      } catch (err) {
-        this.logger.warn(
-          `Google auto-sync skipped (invalid token): ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return;
-      }
+      const accessToken = await this.ensureIntegrationAccessToken();
+      if (!accessToken) return;
 
       const now = Date.now();
       const nowDate = new Date(now);
-
-      // 1. Auto-create Google Meet + invite emails 30 minutes before session starts
       const thirtyMinAhead = new Date(now + 30 * 60_000);
       const upcomingSessions = await this.db.onlineClassSession.findMany({
         where: {
@@ -318,7 +418,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         } catch (err) {
           const nextAttempts = s.googleSyncAttempts + 1;
           const msg = err instanceof Error ? err.message : String(err);
-          this.logger.warn(`Auto Meet sync failed for session ${s.id}: ${msg}`);
+          this.logger.warn(`Auto Meet sync failed for session ${s.id}: ${redactLogText(msg)}`);
           await this.db.onlineClassSession
             .update({
               where: { id: s.id },
@@ -331,17 +431,39 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             .catch(() => {});
         }
       }
+    } catch (err) {
+      this.logger.error(
+        `Google auto-Meet cycle error: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
+      );
+    } finally {
+      this.autoMeetRunning = false;
+    }
+  }
 
-      // 2. Auto-scan Google Meet recordings starting 2 hours after session ACTUALLY ends,
-      //    polling every 5 minutes continuously until a recording link is found and attached (up to 7 days)
+  private async runRecordingSyncCycle() {
+    if (this.recordingRunning) return;
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) return;
+    this.recordingRunning = true;
+    try {
+      const accessToken = await this.ensureIntegrationAccessToken();
+      if (!accessToken) return;
+
+      const now = Date.now();
+      const nowDate = new Date(now);
       const twoHoursAgo = new Date(now - AUTO_RECORDING_DELAY_AFTER_END_MS);
       const sevenDaysAgo = new Date(now - AUTO_RECORDING_WINDOW_MS);
+
+      // 2a. Auto-scan Google Meet recordings starting 2 hours after session ACTUALLY ends
       const endedSessions = await this.db.onlineClassSession.findMany({
         where: {
           googleDriveFileId: null,
           youtubeUrl: null,
           teacherInMeet: false,
-          meetUrl: { contains: 'meet.google.com/' },
+          AND: [
+            { meetUrl: { contains: 'meet.google.com/' } },
+            { meetUrl: { not: 'https://meet.google.com/new' } },
+          ],
           endsAt: { lte: twoHoursAgo, gte: sevenDaysAgo },
           OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
         },
@@ -356,6 +478,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           meetUrl: true,
           teacherInMeet: true,
           actualEndedAt: true,
+          endedManually: true,
           meetCheckedAt: true,
           googleSyncAttempts: true,
         },
@@ -363,7 +486,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       for (const s of endedSessions) {
         if (!extractMeetCode(s.meetUrl)) continue;
         if (computeEffectiveSessionStatus(s, now).status !== 'ENDED') continue;
-        const effectiveEndMs = (s.actualEndedAt ?? s.endsAt).getTime();
+        const effectiveEndMs = this.computeSafeEffectiveEndMs(s, now);
         if (effectiveEndMs > twoHoursAgo.getTime()) {
           await this.db.onlineClassSession
             .update({
@@ -378,29 +501,108 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         try {
           await this.syncDriveRecordingForSession(null, ['ADMIN'], s.classId, s.id);
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (err instanceof NotFoundException) {
+            // Expected "recording not ready yet": do not increment attempts or write sync error;
+            // apply progressive backoff (5m for first 2h past endsAt + 2h, 30m up to 24h, 4h up to 7d)
+            const elapsedSinceEndMs = Math.max(0, Date.now() - effectiveEndMs);
+            const delayMs =
+              elapsedSinceEndMs <= 4 * 3600_000
+                ? AUTO_RECORDING_POLL_INTERVAL_MS
+                : elapsedSinceEndMs <= 24 * 3600_000
+                  ? 30 * 60_000
+                  : 4 * 3600_000;
+            this.logger.debug(
+              `Auto recording poll pending for session ${s.id}: ${redactLogText(msg)}`,
+            );
+            await this.db.onlineClassSession
+              .update({
+                where: { id: s.id },
+                data: {
+                  googleSyncNextAt: new Date(Date.now() + delayMs),
+                },
+              })
+              .catch(() => {});
+          } else {
+            const nextAttempts = s.googleSyncAttempts + 1;
+            const delayMs = backoffDelayMs(nextAttempts);
+            this.logger.warn(
+              `Auto recording sync failed for session ${s.id}: ${redactLogText(msg)}`,
+            );
+            await this.db.onlineClassSession
+              .update({
+                where: { id: s.id },
+                data: {
+                  googleSyncAttempts: nextAttempts,
+                  googleSyncNextAt: new Date(Date.now() + delayMs),
+                  googleSyncError: msg.slice(0, 400),
+                },
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      // 2b. Reconcile Drive permissions for sessions with existing googleDriveFileId
+      //     (scheduled retries on failed permission grants or member removals)
+      const reconcileSessions = await this.db.onlineClassSession.findMany({
+        where: {
+          googleDriveFileId: { not: null },
+          googleSyncNextAt: { not: null, lte: nowDate },
+          googleSyncAttempts: { lt: MAX_AUTO_MEET_ATTEMPTS },
+        },
+        orderBy: { googleSyncNextAt: 'asc' },
+        take: 10,
+        select: { id: true, classId: true, googleSyncAttempts: true },
+      });
+      for (const s of reconcileSessions) {
+        try {
+          await this.syncDriveRecordingForSession(null, ['ADMIN'], s.classId, s.id);
+        } catch (err) {
           const nextAttempts = s.googleSyncAttempts + 1;
           const msg = err instanceof Error ? err.message : String(err);
-          this.logger.debug(`Auto recording poll pending for session ${s.id}: ${msg}`);
+          this.logger.warn(
+            `Drive permission reconcile failed for session ${s.id}: ${redactLogText(msg)}`,
+          );
           await this.db.onlineClassSession
             .update({
               where: { id: s.id },
               data: {
                 googleSyncAttempts: nextAttempts,
-                googleSyncNextAt: new Date(Date.now() + AUTO_RECORDING_POLL_INTERVAL_MS),
+                googleSyncNextAt: new Date(Date.now() + backoffDelayMs(nextAttempts)),
                 googleSyncError: msg.slice(0, 400),
               },
             })
             .catch(() => {});
         }
       }
+    } catch (err) {
+      this.logger.error(
+        `Google recording sync cycle error: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
+      );
+    } finally {
+      this.recordingRunning = false;
+    }
+  }
 
-      // 3. Continuously sync Google Meet attendance every 5 minutes:
-      //    - While a session is LIVE (including overtime), refreshes every 5 minutes
-      //    - After a session ends, runs final 5-minute syncs until >= 15m past actual end (within 24h)
+  private async runAttendanceSyncCycle() {
+    if (this.attendanceRunning) return;
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) return;
+    this.attendanceRunning = true;
+    try {
+      const accessToken = await this.ensureIntegrationAccessToken();
+      if (!accessToken) return;
+
+      const now = Date.now();
+      const nowDate = new Date(now);
       const twentyFourHoursAgo = new Date(now - 24 * 3600_000);
       const attendanceCandidates = await this.db.onlineClassSession.findMany({
         where: {
-          meetUrl: { contains: 'meet.google.com/' },
+          AND: [
+            { meetUrl: { contains: 'meet.google.com/' } },
+            { meetUrl: { not: 'https://meet.google.com/new' } },
+          ],
           startsAt: { lte: nowDate },
           endsAt: { gte: twentyFourHoursAgo },
         },
@@ -415,8 +617,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           meetUrl: true,
           teacherInMeet: true,
           actualEndedAt: true,
+          endedManually: true,
           meetCheckedAt: true,
           attendanceSyncedAt: true,
+          googleSyncAttempts: true,
+          googleSyncNextAt: true,
+          googleSyncError: true,
         },
       });
       if (this.lastAutoAttendanceAttemptMs.size > 200) {
@@ -424,10 +630,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       }
       for (const s of attendanceCandidates) {
         if (!extractMeetCode(s.meetUrl)) continue;
+        if (s.googleSyncError && s.googleSyncNextAt && s.googleSyncNextAt.getTime() > now) {
+          continue;
+        }
         const { status } = computeEffectiveSessionStatus(s, now);
         if (status === 'UPCOMING') continue;
 
-        const effectiveEndMs = (s.actualEndedAt ?? s.endsAt).getTime();
+        const effectiveEndMs = this.computeSafeEffectiveEndMs(s, now);
         const syncedMs = s.attendanceSyncedAt?.getTime() ?? null;
 
         // If already ended and we already ran a final sync >= 15 min after actual end, stop polling
@@ -447,36 +656,56 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         try {
           await this.syncMeetAttendanceForSession(null, s.classId, s.id);
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           this.logger.debug(
-            `Auto attendance sync skipped for session ${s.id}: ${err instanceof Error ? err.message : String(err)}`,
+            `Auto attendance sync skipped for session ${s.id}: ${redactLogText(msg)}`,
           );
+          if (err instanceof BadRequestException || err instanceof ForbiddenException) {
+            const nextAttempts = s.googleSyncAttempts + 1;
+            const delayMs = backoffDelayMs(nextAttempts);
+            this.lastAutoAttendanceAttemptMs.set(s.id, now + delayMs);
+            await this.db.onlineClassSession
+              .update({
+                where: { id: s.id },
+                data: {
+                  googleSyncAttempts: nextAttempts,
+                  googleSyncNextAt: new Date(Date.now() + delayMs),
+                  googleSyncError: msg.slice(0, 400),
+                },
+              })
+              .catch(() => {});
+          }
         }
       }
     } catch (err) {
       this.logger.error(
-        `Google auto-sync cycle error: ${err instanceof Error ? err.message : String(err)}`,
+        `Google attendance sync cycle error: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
       );
     } finally {
-      this.autoRunning = false;
+      this.attendanceRunning = false;
     }
   }
 
   /**
    * Polls Google Meet REST API v2 for currently active or overtime sessions:
-   * - While at least one assigned teacher is still inside the Meet room, keeps `teacherInMeet = true`
-   *   so the session remains LIVE even past scheduled `endsAt`.
-   * - Once BOTH `now > endsAt` AND all teachers have left (for >= 2m if call still open, or immediately
-   *   when the call itself ends), marks `teacherInMeet = false` and records `actualEndedAt`.
+   * - While at least one assigned teacher (verified via email or pre-bound Gaia ID ONLY) is still
+   *   inside the Meet room, keeps `teacherInMeet = true` so the session remains LIVE even past `endsAt`.
+   * - If `endedManually === false` and a session was auto-ended within `MAX_OVERTIME_MS`, allows
+   *   re-opening if an assigned teacher rejoins the active Meet.
+   * - Never resurrects a manually ended session (`endedManually: false` guard on every status write).
    */
   private async checkLiveSessionsPresence(accessToken: string, now: number) {
     const nowDate = new Date(now);
     const windowStart = new Date(now + 10 * 60_000);
-    const windowOldestEnd = new Date(now - 6 * 3600_000);
+    const windowOldestEnd = new Date(now - MAX_OVERTIME_MS);
 
     const activeCandidates = await this.db.onlineClassSession.findMany({
       where: {
-        actualEndedAt: null,
-        meetUrl: { contains: 'meet.google.com/' },
+        endedManually: false,
+        AND: [
+          { meetUrl: { contains: 'meet.google.com/' } },
+          { meetUrl: { not: 'https://meet.google.com/new' } },
+        ],
         startsAt: { lte: windowStart },
         endsAt: { gte: windowOldestEnd },
       },
@@ -490,36 +719,63 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         endsAt: true,
         meetUrl: true,
         teacherInMeet: true,
+        actualEndedAt: true,
+        googleSyncAttempts: true,
+        googleSyncNextAt: true,
+        googleSyncError: true,
       },
     });
 
     for (const s of activeCandidates) {
       const meetingCode = extractMeetCode(s.meetUrl);
       if (!meetingCode) continue;
+      if (s.googleSyncError && s.googleSyncNextAt && s.googleSyncNextAt.getTime() > now) {
+        continue;
+      }
 
       try {
         const spaceRes = await googleFetchJson<{
           name?: string;
           activeConference?: { conferenceRecord?: string };
+          error?: { message?: string };
         }>(`https://meet.googleapis.com/v2/spaces/${encodeURIComponent(meetingCode)}`, {
           headers: { Authorization: `Bearer ${accessToken}` },
         });
-        if (!spaceRes.ok) continue;
+        if (!spaceRes.ok) {
+          if (spaceRes.status === 403 || spaceRes.status === 404) {
+            const nextAttempts = s.googleSyncAttempts + 1;
+            const errMsg = spaceRes.data.error?.message ?? `HTTP ${spaceRes.status}`;
+            await this.db.onlineClassSession
+              .update({
+                where: { id: s.id },
+                data: {
+                  googleSyncAttempts: nextAttempts,
+                  googleSyncNextAt: new Date(Date.now() + backoffDelayMs(nextAttempts)),
+                  googleSyncError: errMsg.slice(0, 400),
+                },
+              })
+              .catch(() => {});
+          }
+          continue;
+        }
 
         const activeConf = spaceRes.data.activeConference?.conferenceRecord;
         const pastScheduledEnd = now > s.endsAt.getTime();
 
         if (!activeConf || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(activeConf)) {
           // Meeting room has no active call right now -> nobody (no teacher) is in the room
-          await this.db.onlineClassSession.update({
-            where: { id: s.id },
+          if (s.actualEndedAt && !s.teacherInMeet) {
+            continue;
+          }
+          const updated = await this.db.onlineClassSession.updateMany({
+            where: { id: s.id, endedManually: false },
             data: {
               teacherInMeet: false,
               meetCheckedAt: nowDate,
               ...(pastScheduledEnd ? { actualEndedAt: nowDate } : {}),
             },
           });
-          if (pastScheduledEnd) {
+          if (pastScheduledEnd && !s.actualEndedAt && updated.count > 0) {
             await this.db.auditLog
               .create({
                 data: {
@@ -588,22 +844,21 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         const newBindings = new Map<string, string>();
 
         for (const p of participants) {
+          // SECURITY (A06-01): NEVER match anonymous/phone guests or display names for teacher presence!
           const gUid = p.signedinUser?.user?.trim() || null;
-          const displayName = (
-            p.signedinUser?.displayName ||
-            p.anonymousUser?.displayName ||
-            p.phoneUser?.displayName ||
-            ''
-          ).trim();
-          const resolvedEmails = gUid ? (emailsByGid.get(gUid) ?? []) : [];
-          const matched = matchMeetParticipantToStudent(
+          if (!gUid) continue;
+          const displayName = (p.signedinUser?.displayName || '').trim();
+          const resolvedEmails = emailsByGid.get(gUid) ?? [];
+          const matchResult = matchMeetParticipantDetailed(
             gUid,
             displayName,
             combinedRoster,
             resolvedEmails,
+            { allowDisplayNameFallback: false },
           );
-          if (matched && teacherIdSet.has(matched.id)) {
-            if (gUid && !matched.googleMeetUserId) {
+          if (matchResult && teacherIdSet.has(matchResult.candidate.id)) {
+            const matched = matchResult.candidate;
+            if (matchResult.source === 'EMAIL' && !matched.googleMeetUserId) {
               newBindings.set(matched.id, gUid);
             }
             if (!p.latestEndTime) {
@@ -619,14 +874,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }
 
         for (const [uid, gUid] of newBindings) {
-          await this.db.user
-            .update({ where: { id: uid }, data: { googleMeetUserId: gUid } })
-            .catch(() => {});
+          await this.safeBindGoogleMeetUserId(uid, gUid);
         }
 
-        if (teacherCurrentlyInRoom) {
-          await this.db.onlineClassSession.update({
-            where: { id: s.id },
+        const withinOvertimeWindow = now <= s.endsAt.getTime() + MAX_OVERTIME_MS;
+        if (teacherCurrentlyInRoom && withinOvertimeWindow) {
+          await this.db.onlineClassSession.updateMany({
+            where: { id: s.id, endedManually: false },
             data: {
               teacherInMeet: true,
               actualEndedAt: null,
@@ -636,25 +890,30 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         } else {
           // Allow 2-minute Wi-Fi reconnect grace while the conference itself is still open
           const withinReconnectGrace =
-            latestTeacherLeftMs !== null && now - latestTeacherLeftMs < 2 * 60_000;
+            !s.actualEndedAt &&
+            latestTeacherLeftMs !== null &&
+            now - latestTeacherLeftMs < 2 * 60_000;
           if (withinReconnectGrace) {
-            await this.db.onlineClassSession.update({
-              where: { id: s.id },
+            await this.db.onlineClassSession.updateMany({
+              where: { id: s.id, endedManually: false },
               data: { meetCheckedAt: nowDate },
             });
           } else {
+            if (s.actualEndedAt && !s.teacherInMeet) {
+              continue;
+            }
             const endedTimestamp = pastScheduledEnd
               ? new Date(Math.max(s.endsAt.getTime(), latestTeacherLeftMs ?? now))
               : null;
-            await this.db.onlineClassSession.update({
-              where: { id: s.id },
+            const updated = await this.db.onlineClassSession.updateMany({
+              where: { id: s.id, endedManually: false },
               data: {
                 teacherInMeet: false,
                 meetCheckedAt: nowDate,
                 ...(endedTimestamp ? { actualEndedAt: endedTimestamp } : {}),
               },
             });
-            if (endedTimestamp) {
+            if (endedTimestamp && !s.actualEndedAt && updated.count > 0) {
               await this.db.auditLog
                 .create({
                   data: {
@@ -674,7 +933,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }
       } catch (err) {
         this.logger.debug(
-          `Live presence check skipped for session ${s.id}: ${err instanceof Error ? err.message : String(err)}`,
+          `Live presence check skipped for session ${s.id}: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
         );
       }
     }
@@ -683,6 +942,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
   /**
    * Lightweight 15-minute cached email lookup for live 60-second Meet presence checks
    * (uses a single `people:batchGet` call only for uncached Gaia IDs).
+   * Never caches empty results on transient failures (!res.ok / timeout); caps empty cache TTL to 60s.
    */
   private async resolveMeetUserEmailsCached(
     accessToken: string,
@@ -715,44 +975,72 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     qs.append('sources', 'READ_SOURCE_TYPE_PROFILE');
     for (const item of numericIds) qs.append('resourceNames', `people/${item.num}`);
 
-    const res = await googleFetchJson<{
-      responses?: Array<{
-        requestedResourceName?: string;
-        httpStatusCode?: number;
-        person?: {
-          resourceName?: string;
-          emailAddresses?: Array<{ value?: string }>;
-        };
-      }>;
-    }>(`https://people.googleapis.com/v1/people:batchGet?${qs.toString()}`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    let res: {
+      ok: boolean;
+      status: number;
+      data: {
+        responses?: Array<{
+          requestedResourceName?: string;
+          httpStatusCode?: number;
+          person?: {
+            resourceName?: string;
+            emailAddresses?: Array<{ value?: string }>;
+          };
+        }>;
+      };
+    };
+    try {
+      res = await googleFetchJson(
+        `https://people.googleapis.com/v1/people:batchGet?${qs.toString()}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+      );
+    } catch {
+      return out;
+    }
+
+    // NEVER cache empty results when the upstream call failed (429/503/timeout/etc.)
+    if (!res.ok) {
+      return out;
+    }
 
     if (this.meetEmailCache.size > 500) {
       this.meetEmailCache.clear();
     }
 
     const foundByGid = new Map<string, string[]>();
-    if (res.ok && res.data.responses?.length) {
-      for (const item of res.data.responses) {
-        if (item.httpStatusCode !== 200 || !item.person) continue;
-        const rn = item.person.resourceName || item.requestedResourceName || '';
-        const num = rn.startsWith('people/') ? rn.slice('people/'.length) : '';
-        if (!/^\d{10,}$/.test(num)) continue;
-        const emails = (item.person.emailAddresses ?? [])
-          .map((e) => e.value?.trim().toLowerCase())
-          .filter((v): v is string => Boolean(v && v.includes('@')));
-        if (emails.length > 0) {
-          foundByGid.set(`users/${num}`, Array.from(new Set(emails)));
-        }
+    const itemStatusByGid = new Map<string, number>();
+    for (const item of res.data.responses ?? []) {
+      const rn = item.person?.resourceName || item.requestedResourceName || '';
+      const num = rn.startsWith('people/') ? rn.slice('people/'.length) : '';
+      if (!/^\d{10,}$/.test(num)) continue;
+      const gUid = `users/${num}`;
+      if (typeof item.httpStatusCode === 'number') {
+        itemStatusByGid.set(gUid, item.httpStatusCode);
+      }
+      if (item.httpStatusCode !== 200 || !item.person) continue;
+      const emails = (item.person.emailAddresses ?? [])
+        .map((e) => e.value?.trim().toLowerCase())
+        .filter((v): v is string => Boolean(v && v.includes('@')));
+      if (emails.length > 0) {
+        foundByGid.set(gUid, Array.from(new Set(emails)));
       }
     }
 
-    const exp = now + 15 * 60_000;
+    const hitExp = now + 15 * 60_000;
+    const emptyExp = now + 60_000; // Cap empty cache TTL to 60s
     for (const { gUid } of numericIds) {
       const emails = foundByGid.get(gUid) ?? [];
-      this.meetEmailCache.set(gUid, { emails, exp });
-      if (emails.length > 0) out.set(gUid, emails);
+      if (emails.length > 0) {
+        this.meetEmailCache.set(gUid, { emails, exp: hitExp });
+        out.set(gUid, emails);
+      } else {
+        const status = itemStatusByGid.get(gUid);
+        if (status === undefined || (status !== 429 && status < 500)) {
+          this.meetEmailCache.set(gUid, { emails: [], exp: emptyExp });
+        }
+      }
     }
     return out;
   }
@@ -851,12 +1139,25 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
   /**
    * Builds a Google OAuth URL for individual student/user account linking (uses only basic
    * non-sensitive `openid email profile` scopes and reuses the already-whitelisted callback URI).
+   * Rejects if the user already has a linked Google account (must be unlinked by admin first).
    */
-  buildUserLinkAuthUrl(actorId: string, nextPath: string | undefined, res: Response) {
+  async buildUserLinkAuthUrl(actorId: string, nextPath: string | undefined, res: Response) {
     const cfg = getGoogleConfig();
     if (!cfg.configured) {
       throw new BadRequestException(
         'Máy chủ chưa cấu hình kết nối Google OAuth. Vui lòng báo quản trị viên.',
+      );
+    }
+    const actor = await this.db.user.findUnique({
+      where: { id: actorId },
+      select: { active: true, googleAccountId: true },
+    });
+    if (!actor || !actor.active) {
+      throw new UnauthorizedException('Tài khoản không hợp lệ hoặc đã bị khóa.');
+    }
+    if (actor.googleAccountId) {
+      throw new ConflictException(
+        'Tài khoản đã được liên kết Google trước đó. Vui lòng liên hệ quản trị viên nếu cần thay đổi.',
       );
     }
     const safeNext = sanitizeNextPath(nextPath);
@@ -913,16 +1214,51 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       throw new UnauthorizedException('Phiên xác thực Google không hợp lệ hoặc đã được sử dụng.');
     }
 
+    // Verify browser's active exam_session cookie matches actorId (prevents cross-session OAuth fixation)
+    const sessionRaw =
+      typeof req.cookies?.exam_session === 'string' ? req.cookies.exam_session : '';
+    if (!sessionRaw) {
+      if (purpose === 'USER_LINK') {
+        return { redirectTo: `${cfg.webOrigin}/login` };
+      }
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
+    }
+    const activeSession = await this.db.session.findUnique({
+      where: { tokenHash: digest(sessionRaw) },
+      select: { userId: true, expiresAt: true },
+    });
+    if (
+      !activeSession ||
+      activeSession.expiresAt.getTime() <= Date.now() ||
+      activeSession.userId !== actorId
+    ) {
+      if (purpose === 'USER_LINK') {
+        return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
+      }
+      throw new UnauthorizedException('Phiên đăng nhập không khớp với yêu cầu kết nối Google.');
+    }
+
     if (purpose === 'USER_LINK') {
       const actor = await this.db.user.findUnique({
         where: { id: actorId },
-        select: { id: true, active: true, email: true, mustChangePassword: true },
+        select: {
+          id: true,
+          active: true,
+          email: true,
+          mustChangePassword: true,
+          googleAccountId: true,
+        },
       });
       if (!actor?.active) {
         return { redirectTo: `${cfg.webOrigin}/login` };
       }
       if (actor.mustChangePassword) {
         return { redirectTo: `${cfg.webOrigin}/contests` };
+      }
+      if (actor.googleAccountId) {
+        throw new ConflictException(
+          'Tài khoản đã được liên kết Google trước đó. Vui lòng liên hệ quản trị viên nếu cần thay đổi.',
+        );
       }
 
       const tokenRes = await googleFetchJson<{
@@ -952,12 +1288,16 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       });
       const googleId = userInfoRes.ok ? userInfoRes.data.id?.trim() : undefined;
       const email = userInfoRes.ok ? userInfoRes.data.email?.trim().toLowerCase() : undefined;
-      if (!googleId || !email || userInfoRes.data.verified_email === false) {
+      if (!googleId || !email || userInfoRes.data.verified_email !== true) {
         return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
       }
 
+      const meetUserId = `users/${googleId}`;
       const conflict = await this.db.user.findFirst({
-        where: { googleAccountId: googleId, NOT: { id: actorId } },
+        where: {
+          OR: [{ googleAccountId: googleId }, { googleMeetUserId: meetUserId }],
+          NOT: { id: actorId },
+        },
         select: { id: true },
       });
       if (conflict) {
@@ -967,51 +1307,75 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       }
 
       const now = new Date();
-      await this.db.$transaction(async (tx) => {
-        await tx.user.update({
-          where: { id: actorId },
-          data: {
-            googleAccountId: googleId,
-            googleEmail: email,
-            googleLinkedAt: now,
-            googleMeetUserId: `users/${googleId}`,
-            ...(actor.email?.trim() ? {} : { email }),
-          },
-        });
-        await tx.auditLog.create({
-          data: {
-            userId: actorId,
-            event: 'USER_GOOGLE_LINKED',
-            resourceId: actorId,
-            metadata: { googleEmail: email },
-          },
-        });
-        const pendingReqs = await tx.classEnrollmentRequest.findMany({
-          where: { userId: actorId, status: 'PENDING' },
-          include: {
-            user: { select: { fullName: true, className: true, username: true } },
-            onlineClass: { select: { title: true } },
-          },
-        });
-        if (pendingReqs.length > 0) {
-          const admins = await tx.user.findMany({
-            where: { active: true, roles: { has: 'ADMIN' } },
-            select: { id: true },
+      try {
+        await this.db.$transaction(async (tx) => {
+          const updated = await tx.user.updateMany({
+            where: { id: actorId, googleAccountId: null },
+            data: {
+              googleAccountId: googleId,
+              googleEmail: email,
+              googleLinkedAt: now,
+              googleMeetUserId: meetUserId,
+              ...(actor.email?.trim() ? {} : { email }),
+            },
           });
-          if (admins.length > 0) {
-            const first = pendingReqs[0]!;
-            await tx.notification.createMany({
-              data: admins.map((a) => ({
-                userId: a.id,
-                type: 'SYSTEM',
-                title: `Sẵn sàng duyệt vào lớp: ${first.user.fullName} (${first.user.className ?? ''})`,
-                body: `Đã đổi mật khẩu & liên kết Google (${email}). Yêu cầu vào ${first.onlineClass.title}.`,
-                href: '/admin',
-              })),
-            });
+          if (updated.count === 0) {
+            throw new ConflictException('Tài khoản đã được liên kết Google trước đó.');
           }
+          await tx.auditLog.create({
+            data: {
+              userId: actorId,
+              event: 'USER_GOOGLE_LINKED',
+              resourceId: actorId,
+              metadata: { googleEmail: email },
+            },
+          });
+          const pendingReqs = await tx.classEnrollmentRequest.findMany({
+            where: { userId: actorId, status: 'PENDING' },
+            include: {
+              user: { select: { fullName: true, className: true, username: true } },
+              onlineClass: {
+                select: {
+                  title: true,
+                  teachers: {
+                    where: { user: { active: true } },
+                    select: { userId: true },
+                  },
+                },
+              },
+            },
+          });
+          if (pendingReqs.length > 0) {
+            const admins = await tx.user.findMany({
+              where: { active: true, roles: { has: 'ADMIN' } },
+              select: { id: true },
+            });
+            const teacherIds = pendingReqs.flatMap((r) =>
+              r.onlineClass.teachers.map((t) => t.userId),
+            );
+            const recipientIds = Array.from(new Set([...admins.map((a) => a.id), ...teacherIds]));
+            if (recipientIds.length > 0) {
+              const first = pendingReqs[0]!;
+              await tx.notification.createMany({
+                data: recipientIds.map((uid) => ({
+                  userId: uid,
+                  type: 'SYSTEM',
+                  title: `Sẵn sàng duyệt vào lớp: ${first.user.fullName} (${first.user.className ?? ''})`.slice(0, 200),
+                  body: `Đã đổi mật khẩu & liên kết Google (${email}). Yêu cầu vào ${first.onlineClass.title}.`.slice(0, 500),
+                  href: '/admin?tab=users',
+                })),
+              });
+            }
+          }
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          return {
+            redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'already_used'),
+          };
         }
-      });
+        throw err;
+      }
 
       return {
         redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'linked'),
@@ -1047,12 +1411,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       return { redirectTo: `${cfg.webOrigin}/admin?google=error` };
     }
 
-    const userInfoRes = await googleFetchJson<{ email?: string }>(
+    const userInfoRes = await googleFetchJson<{ email?: string; verified_email?: boolean }>(
       'https://www.googleapis.com/oauth2/v2/userinfo',
       { headers: { Authorization: `Bearer ${tokenRes.data.access_token}` } },
     );
     const email = userInfoRes.ok ? userInfoRes.data.email?.trim().toLowerCase() : undefined;
-    if (!email) {
+    if (!email || userInfoRes.data.verified_email !== true) {
       return { redirectTo: `${cfg.webOrigin}/admin?google=error` };
     }
 
@@ -1103,17 +1467,23 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
   async disconnect(actorId: string) {
     const existing = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
     if (existing?.refreshToken) {
-      // Best-effort revoke at Google before deleting locally
-      const plainRefresh = decryptSecretToken(existing.refreshToken);
-      await googleFetchJson(
-        'https://oauth2.googleapis.com/revoke',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: plainRefresh }),
-        },
-        8_000,
-      ).catch(() => {});
+      // Best-effort decrypt & revoke at Google before deleting locally (never block disconnect if key rotated)
+      try {
+        const plainRefresh = decryptSecretToken(existing.refreshToken);
+        await googleFetchJson(
+          'https://oauth2.googleapis.com/revoke',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: plainRefresh }),
+          },
+          8_000,
+        ).catch(() => {});
+      } catch (err) {
+        this.logger.warn(
+          `Could not decrypt Google refresh token during disconnect (deleting local integration anyway): ${redactLogText(err instanceof Error ? err.message : String(err))}`,
+        );
+      }
     }
     await this.db.$transaction(async (tx) => {
       await tx.googleIntegration.deleteMany({ where: { id: 'default' } });
@@ -1146,12 +1516,26 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       row.tokenExpiresAt &&
       row.tokenExpiresAt.getTime() > Date.now() + 60_000
     ) {
-      return decryptSecretToken(row.accessToken);
+      try {
+        return decryptSecretToken(row.accessToken);
+      } catch {
+        throw new BadRequestException(
+          'Không thể giải mã token Google đã lưu. Vui lòng ngắt kết nối và kết nối lại tài khoản Google.',
+        );
+      }
     }
 
     if (this.refreshInFlight) return this.refreshInFlight;
 
-    const plainRefresh = decryptSecretToken(row.refreshToken);
+    let plainRefresh: string;
+    try {
+      plainRefresh = decryptSecretToken(row.refreshToken);
+    } catch {
+      throw new BadRequestException(
+        'Không thể giải mã token Google đã lưu. Vui lòng ngắt kết nối và kết nối lại tài khoản Google.',
+      );
+    }
+    const rowEmail = row.email;
     this.refreshInFlight = (async () => {
       const res = await googleFetchJson<{
         access_token?: string;
@@ -1173,7 +1557,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         );
       }
       await this.db.googleIntegration.updateMany({
-        where: { id: 'default' },
+        where: { id: 'default', email: rowEmail },
         data: {
           accessToken: encryptSecretToken(res.data.access_token),
           ...(res.data.refresh_token
@@ -1275,51 +1659,78 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
   async createOrSyncMeetForSession(actorId: string | null, classId: string, sessionId: string) {
     await this.assertCanManageClass(actorId, classId);
-    const session = await this.db.onlineClassSession.findFirst({
+    const owns = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
-      include: { onlineClass: { select: { title: true, subjectName: true, teacherName: true } } },
+      select: { id: true },
     });
-    if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+    if (!owns) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+    return this.withSessionLock(`meet:${classId}:${sessionId}`, true, async () => {
+      const session = await this.db.onlineClassSession.findFirst({
+        where: { id: sessionId, classId },
+        include: { onlineClass: { select: { title: true, subjectName: true, teacherName: true } } },
+      });
+      if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
 
-    const accessToken = await this.getValidAccessToken();
-    const { emails, missingEmailCount } = await this.getClassMemberEmails(classId);
+      const accessToken = await this.getValidAccessToken();
+      const { emails, missingEmailCount } = await this.getClassMemberEmails(classId);
 
-    const summary = `[${session.onlineClass.title}] ${session.title}`;
-    const baseEventBody = {
-      summary,
-      description:
-        session.description ||
-        `Buổi học môn ${session.onlineClass.subjectName} — Giáo viên: ${session.onlineClass.teacherName}`,
-      start: { dateTime: session.startsAt.toISOString(), timeZone: 'Asia/Ho_Chi_Minh' },
-      end: { dateTime: session.endsAt.toISOString(), timeZone: 'Asia/Ho_Chi_Minh' },
-      attendees: emails.map((email) => ({ email })),
-      guestsCanInviteOthers: false,
-      guestsCanModify: false,
-      guestsCanSeeOtherGuests: false,
-    };
+      const summary = `[${session.onlineClass.title}] ${session.title}`;
+      const baseEventBody = {
+        summary,
+        description:
+          session.description ||
+          `Buổi học môn ${session.onlineClass.subjectName} — Giáo viên: ${session.onlineClass.teacherName}`,
+        start: { dateTime: session.startsAt.toISOString(), timeZone: 'Asia/Ho_Chi_Minh' },
+        end: { dateTime: session.endsAt.toISOString(), timeZone: 'Asia/Ho_Chi_Minh' },
+        attendees: emails.map((email) => ({ email })),
+        guestsCanInviteOthers: false,
+        guestsCanModify: false,
+        guestsCanSeeOtherGuests: false,
+      };
 
-    type CalRes = {
-      id?: string;
-      hangoutLink?: string;
-      conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
-      error?: { message?: string };
-    };
+      type CalRes = {
+        id?: string;
+        hangoutLink?: string;
+        conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
+        error?: { message?: string };
+      };
 
-    let res: { ok: boolean; status: number; data: CalRes };
-    if (session.googleEventId) {
-      res = await googleFetchJson<CalRes>(
-        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(session.googleEventId)}?sendUpdates=all`,
-        {
-          method: 'PATCH',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
+      let res: { ok: boolean; status: number; data: CalRes };
+      if (session.googleEventId) {
+        res = await googleFetchJson<CalRes>(
+          `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(session.googleEventId)}?sendUpdates=all`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(baseEventBody),
           },
-          body: JSON.stringify(baseEventBody),
-        },
-      );
-      // If event was deleted externally (404/410), recreate cleanly via POST
-      if (res.status === 404 || res.status === 410) {
+        );
+        // If event was deleted externally (404/410), recreate cleanly via POST
+        if (res.status === 404 || res.status === 410) {
+          res = await googleFetchJson<CalRes>(
+            `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                ...baseEventBody,
+                conferenceData: {
+                  createRequest: {
+                    requestId: randomUUID(),
+                    conferenceSolutionKey: { type: 'hangoutsMeet' },
+                  },
+                },
+              }),
+            },
+          );
+        }
+      } else {
         res = await googleFetchJson<CalRes>(
           `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`,
           {
@@ -1340,76 +1751,56 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           },
         );
       }
-    } else {
-      res = await googleFetchJson<CalRes>(
-        `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
+
+      if (!res.ok || !res.data.id) {
+        throw new BadRequestException(
+          `Không tạo/đồng bộ được Google Meet: ${res.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
+        );
+      }
+
+      const meetUrl =
+        res.data.hangoutLink ||
+        res.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
+        session.meetUrl;
+
+      // Best-effort: try enabling auto-recording via Google Meet REST API v2
+      const autoRecordingEnabled = await this.tryEnableMeetAutoRecording(accessToken, meetUrl);
+
+      await this.db.$transaction(async (tx) => {
+        await tx.onlineClassSession.update({
+          where: { id: sessionId },
+          data: {
+            meetUrl,
+            googleEventId: res.data.id!,
+            googleSyncAttempts: 0,
+            googleSyncNextAt: null,
+            googleSyncError: null,
           },
-          body: JSON.stringify({
-            ...baseEventBody,
-            conferenceData: {
-              createRequest: {
-                requestId: randomUUID(),
-                conferenceSolutionKey: { type: 'hangoutsMeet' },
-              },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId: actorId,
+            event: 'ADMIN_GOOGLE_MEET_SYNCED',
+            resourceId: sessionId,
+            metadata: {
+              classId,
+              googleEventId: res.data.id,
+              invitedCount: emails.length,
+              autoRecordingEnabled,
+              automated: actorId === null,
             },
-          }),
-        },
-      );
-    }
-
-    if (!res.ok || !res.data.id) {
-      throw new BadRequestException(
-        `Không tạo/đồng bộ được Google Meet: ${res.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
-      );
-    }
-
-    const meetUrl =
-      res.data.hangoutLink ||
-      res.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
-      session.meetUrl;
-
-    // Best-effort: try enabling auto-recording via Google Meet REST API v2
-    const autoRecordingEnabled = await this.tryEnableMeetAutoRecording(accessToken, meetUrl);
-
-    await this.db.$transaction(async (tx) => {
-      await tx.onlineClassSession.update({
-        where: { id: sessionId },
-        data: {
-          meetUrl,
-          googleEventId: res.data.id!,
-          googleSyncAttempts: 0,
-          googleSyncNextAt: null,
-          googleSyncError: null,
-        },
-      });
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          event: 'ADMIN_GOOGLE_MEET_SYNCED',
-          resourceId: sessionId,
-          metadata: {
-            classId,
-            googleEventId: res.data.id,
-            invitedCount: emails.length,
-            autoRecordingEnabled,
-            automated: actorId === null,
           },
-        },
+        });
       });
-    });
 
-    return {
-      meetUrl,
-      googleEventId: res.data.id,
-      invitedCount: emails.length,
-      missingEmailCount,
-      autoRecordingEnabled,
-    };
+      return {
+        meetUrl,
+        googleEventId: res.data.id,
+        invitedCount: emails.length,
+        missingEmailCount,
+        autoRecordingEnabled,
+      };
+    });
   }
 
   private async tryEnableMeetAutoRecording(accessToken: string, meetUrl: string): Promise<boolean> {
@@ -1451,23 +1842,53 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
   private async findMeetRecordingDriveFileId(
     accessToken: string,
     meetUrl: string,
+    windowStartMs: number,
+    windowEndMs: number,
   ): Promise<string | null> {
     const meetingCode = extractMeetCode(meetUrl);
     if (!meetingCode) return null;
+    type ConfRecord = { name?: string; startTime?: string; endTime?: string };
+    const allRecords: ConfRecord[] = [];
+    let pageToken = '';
     const filter = `space.meeting_code="${meetingCode}"`;
-    const recordsRes = await googleFetchJson<{
-      conferenceRecords?: Array<{ name?: string; startTime?: string }>;
-    }>(
-      `https://meet.googleapis.com/v2/conferenceRecords?filter=${encodeURIComponent(filter)}`,
-      { headers: { Authorization: `Bearer ${accessToken}` } },
-    );
-    if (!recordsRes.ok || !recordsRes.data.conferenceRecords?.length) {
-      return null;
+    for (let page = 0; page < 5; page++) {
+      const qs = new URLSearchParams({ filter, pageSize: '50' });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const recordsRes = await googleFetchJson<{
+        conferenceRecords?: ConfRecord[];
+        nextPageToken?: string;
+        error?: { message?: string };
+      }>(`https://meet.googleapis.com/v2/conferenceRecords?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!recordsRes.ok) {
+        if (recordsRes.status === 403 || recordsRes.status === 404) {
+          throw new BadRequestException(
+            `Không thể truy vấn bản ghi Google Meet (HTTP ${recordsRes.status}): ${recordsRes.data.error?.message ?? 'Lỗi Google Meet API.'}`,
+          );
+        }
+        return null;
+      }
+      if (recordsRes.data.conferenceRecords?.length) {
+        allRecords.push(...recordsRes.data.conferenceRecords);
+      }
+      if (!recordsRes.data.nextPageToken) break;
+      pageToken = recordsRes.data.nextPageToken;
     }
-    const sortedRecords = [...recordsRes.data.conferenceRecords].sort((a, b) =>
-      (b.startTime ?? '').localeCompare(a.startTime ?? ''),
-    );
-    for (const rec of sortedRecords) {
+
+    if (allRecords.length === 0) return null;
+
+    // Filter conferenceRecords strictly to the session's [startsAt - 2h, effectiveEnd + 4h] window
+    const nowMs = Date.now();
+    const matchingRecords = allRecords
+      .filter((rec) => {
+        const st = rec.startTime ? Date.parse(rec.startTime) : NaN;
+        const en = rec.endTime ? Date.parse(rec.endTime) : nowMs;
+        return Number.isFinite(st) && st <= windowEndMs && en >= windowStartMs;
+      })
+      .sort((a, b) => (b.startTime ?? '').localeCompare(a.startTime ?? ''));
+
+    for (const rec of matchingRecords) {
       if (!rec.name || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(rec.name)) continue;
       const recRes = await googleFetchJson<{
         recordings?: Array<{
@@ -1503,192 +1924,287 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const session = await this.db.onlineClassSession.findFirst({
+    const owns = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
+      select: { id: true },
     });
-    if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+    if (!owns) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
 
-    const accessToken = await this.getValidAccessToken();
-    const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
-    const ownerEmail = integration?.email?.toLowerCase() ?? '';
-    const { emails, missingEmailCount } = await this.getClassMemberEmails(classId);
+    return this.withSessionLock(
+      `rec:${classId}:${sessionId}`,
+      !manualDriveLinkOrId?.trim(),
+      async () => {
+        const session = await this.db.onlineClassSession.findFirst({
+          where: { id: sessionId, classId },
+        });
+        if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
 
-    let fileId = extractDriveFileId(manualDriveLinkOrId) || session.googleDriveFileId || null;
-    if (manualDriveLinkOrId?.trim() && !fileId) {
-      throw new BadRequestException('Link hoặc ID tệp Google Drive không hợp lệ.');
-    }
+        const accessToken = await this.getValidAccessToken();
+        const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
+        const ownerEmail = integration?.email?.toLowerCase() ?? '';
+        const { emails, missingEmailCount } = await this.getClassMemberEmails(classId);
 
-    if (!fileId) {
-      // Strictly resolve recording from THIS session's own Google Meet conferenceRecords (never blind Drive search)
-      fileId = await this.findMeetRecordingDriveFileId(accessToken, session.meetUrl);
-      if (!fileId) {
-        throw new NotFoundException(
-          'Chưa tìm thấy bản ghi hình tương ứng với phòng Google Meet của buổi học này. Hãy chờ Google hoàn tất xử lý video hoặc quản trị viên dán trực tiếp link Google Drive.',
+        let fileId = extractDriveFileId(manualDriveLinkOrId) || session.googleDriveFileId || null;
+        if (manualDriveLinkOrId?.trim() && !fileId) {
+          throw new BadRequestException('Link hoặc ID tệp Google Drive không hợp lệ.');
+        }
+
+        if (!fileId) {
+          // Strictly resolve recording from THIS session's own Google Meet conferenceRecords
+          // within [startsAt - 2h, effectiveEnd + 4h] (never blind Drive search or other sessions!)
+          const nowMs = Date.now();
+          const effectiveEndMs = this.computeSafeEffectiveEndMs(session, nowMs);
+          const windowStartMs = session.startsAt.getTime() - 2 * 3600_000;
+          const windowEndMs = effectiveEndMs + 4 * 3600_000;
+          fileId = await this.findMeetRecordingDriveFileId(
+            accessToken,
+            session.meetUrl,
+            windowStartMs,
+            windowEndMs,
+          );
+          if (!fileId) {
+            throw new NotFoundException(
+              'Chưa tìm thấy bản ghi hình tương ứng với phòng Google Meet của buổi học này. Hãy chờ Google hoàn tất xử lý video hoặc quản trị viên dán trực tiếp link Google Drive.',
+            );
+          }
+        }
+
+        // Ensure the recording isn't already bound to a different session
+        const duplicate = await this.db.onlineClassSession.findFirst({
+          where: { googleDriveFileId: fileId, id: { not: sessionId } },
+          select: { id: true, title: true },
+        });
+        if (duplicate) {
+          throw new ConflictException(
+            `Tệp Google Drive này đã được gắn cho buổi học khác ("${duplicate.title}").`,
+          );
+        }
+
+        // Verify metadata: must be a non-trashed video file
+        const metaRes = await googleFetchJson<{
+          id?: string;
+          name?: string;
+          mimeType?: string;
+          trashed?: boolean;
+          error?: { message?: string };
+        }>(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,trashed&supportsAllDrives=true`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
         );
-      }
-    }
+        if (!metaRes.ok || !metaRes.data.id || metaRes.data.trashed) {
+          throw new BadRequestException(
+            `Không tìm thấy hoặc không có quyền truy cập tệp Google Drive (${metaRes.data.error?.message ?? '404'}).`,
+          );
+        }
+        if (!metaRes.data.mimeType?.startsWith('video/')) {
+          throw new BadRequestException(
+            'Tệp Google Drive được chọn không phải định dạng video hợp lệ.',
+          );
+        }
+        const fileName = metaRes.data.name ?? '';
 
-    // Ensure the recording isn't already bound to a different session
-    const duplicate = await this.db.onlineClassSession.findFirst({
-      where: { googleDriveFileId: fileId, id: { not: sessionId } },
-      select: { id: true, title: true },
-    });
-    if (duplicate) {
-      throw new ConflictException(
-        `Tệp Google Drive này đã được gắn cho buổi học khác ("${duplicate.title}").`,
-      );
-    }
-
-    // Verify metadata: must be a non-trashed video file
-    const metaRes = await googleFetchJson<{
-      id?: string;
-      name?: string;
-      mimeType?: string;
-      trashed?: boolean;
-      error?: { message?: string };
-    }>(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,trashed&supportsAllDrives=true`,
-      { headers: { Authorization: `Bearer ${accessToken}` } },
-    );
-    if (!metaRes.ok || !metaRes.data.id || metaRes.data.trashed) {
-      throw new BadRequestException(
-        `Không tìm thấy hoặc không có quyền truy cập tệp Google Drive (${metaRes.data.error?.message ?? '404'}).`,
-      );
-    }
-    if (!metaRes.data.mimeType?.startsWith('video/')) {
-      throw new BadRequestException(
-        'Tệp Google Drive được chọn không phải định dạng video hợp lệ.',
-      );
-    }
-    const fileName = metaRes.data.name ?? '';
-
-    // 1. Lock file against downloading/copying by viewers BEFORE sharing — fail closed if lock fails!
-    const lockRes = await googleFetchJson<{ error?: { message?: string } }>(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
-      {
-        method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ copyRequiresWriterPermission: true }),
-      },
-    );
-    if (!lockRes.ok) {
-      throw new BadRequestException(
-        `Không thể khóa quyền tải xuống/sao chép trên tệp Drive: ${lockRes.data.error?.message ?? 'Lỗi Drive API.'}`,
-      );
-    }
-
-    // 2. Reconcile Drive permissions: fetch existing, add missing readers, revoke removed/inactive emails
-    const existingPermsRes = await googleFetchJson<{
-      permissions?: Array<{ id?: string; emailAddress?: string; role?: string; type?: string }>;
-    }>(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?fields=permissions(id,emailAddress,role,type)&supportsAllDrives=true`,
-      { headers: { Authorization: `Bearer ${accessToken}` } },
-    );
-    const existingPerms = existingPermsRes.ok ? (existingPermsRes.data.permissions ?? []) : [];
-    const desiredSet = new Set(emails.map((e) => e.toLowerCase()));
-    const existingByEmail = new Map<string, { id: string; role: string }>();
-    for (const p of existingPerms) {
-      if (p.id && p.emailAddress) {
-        existingByEmail.set(p.emailAddress.toLowerCase(), { id: p.id, role: p.role ?? '' });
-      }
-    }
-
-    // Revoke reader permissions for users no longer in the class (never touch owner or central admin email)
-    let revokedCount = 0;
-    for (const [email, perm] of existingByEmail) {
-      if (perm.role === 'owner' || email === ownerEmail) continue;
-      if (!desiredSet.has(email) && perm.role === 'reader') {
-        const delRes = await googleFetchJson(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(perm.id)}?supportsAllDrives=true`,
+        // 1. Lock file against downloading/copying by viewers BEFORE sharing — fail closed if lock fails!
+        const lockRes = await googleFetchJson<{ error?: { message?: string } }>(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
           {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${accessToken}` },
-          },
-        );
-        if (delRes.ok) revokedCount++;
-        await sleep(150);
-      }
-    }
-
-    // Grant viewer ('reader') access to every missing email with gentle pacing + 1 retry on 429
-    let grantedEmailsCount = 0;
-    const failedEmails: string[] = [];
-    for (const email of emails) {
-      if (email === ownerEmail || existingByEmail.has(email)) {
-        grantedEmailsCount++;
-        continue;
-      }
-      let ok = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const permRes = await googleFetchJson(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
-          {
-            method: 'POST',
+            method: 'PATCH',
             headers: {
               Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
+            body: JSON.stringify({ copyRequiresWriterPermission: true }),
           },
         );
-        if (permRes.ok) {
-          ok = true;
-          break;
+        if (!lockRes.ok) {
+          throw new BadRequestException(
+            `Không thể khóa quyền tải xuống/sao chép trên tệp Drive: ${lockRes.data.error?.message ?? 'Lỗi Drive API.'}`,
+          );
         }
-        if (permRes.status === 429 || permRes.status === 403) {
-          await sleep(800);
-        } else {
-          break;
+
+        // 2. Paginate existing Drive permissions completely — FAIL CLOSED if listing fails!
+        type DrivePerm = { id?: string; emailAddress?: string; role?: string; type?: string };
+        const existingPerms: DrivePerm[] = [];
+        let permPageToken = '';
+        for (let page = 0; page < 20; page++) {
+          const pqs = new URLSearchParams({
+            fields: 'nextPageToken,permissions(id,emailAddress,role,type)',
+            pageSize: '100',
+            supportsAllDrives: 'true',
+          });
+          if (permPageToken) pqs.set('pageToken', permPageToken);
+          const existingPermsRes = await googleFetchJson<{
+            permissions?: DrivePerm[];
+            nextPageToken?: string;
+            error?: { message?: string };
+          }>(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?${pqs.toString()}`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          );
+          if (!existingPermsRes.ok) {
+            throw new BadRequestException(
+              `Không thể đọc danh sách quyền truy cập tệp Google Drive: ${existingPermsRes.data.error?.message ?? 'Lỗi Drive API.'}`,
+            );
+          }
+          if (existingPermsRes.data.permissions?.length) {
+            existingPerms.push(...existingPermsRes.data.permissions);
+          }
+          if (!existingPermsRes.data.nextPageToken) break;
+          permPageToken = existingPermsRes.data.nextPageToken;
         }
-      }
-      if (ok) grantedEmailsCount++;
-      else failedEmails.push(email);
-      await sleep(200);
-    }
 
-    const previewUrl = `https://drive.google.com/file/d/${fileId}/preview`;
-    await this.db.$transaction(async (tx) => {
-      await tx.onlineClassSession.update({
-        where: { id: sessionId },
-        data: {
-          googleDriveFileId: fileId,
-          youtubeUrl: previewUrl,
-          googleSyncAttempts: 0,
-          googleSyncNextAt: null,
-          googleSyncError: failedEmails.length
-            ? `Chưa cấp quyền được cho ${failedEmails.length} email.`
-            : null,
-        },
-      });
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          event: 'ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED',
-          resourceId: sessionId,
-          metadata: {
-            classId,
-            fileId,
-            grantedEmailsCount,
-            revokedCount,
-            failedCount: failedEmails.length,
-            automated: actorId === null,
-          },
-        },
-      });
-    });
+        const desiredSet = new Set(emails.map((e) => e.toLowerCase()));
+        const existingByEmail = new Map<string, { id: string; role: string }>();
+        const permIdsToRevoke: string[] = [];
 
-    return {
-      fileId,
-      fileName,
-      previewUrl,
-      grantedEmailsCount,
-      revokedCount,
-      failedCount: failedEmails.length,
-      missingEmailCount,
-    };
+        for (const p of existingPerms) {
+          if (!p.id) continue;
+          if (p.role === 'owner') continue;
+          // Always revoke public ('anyone') or org-wide ('domain') shares!
+          if (p.type === 'anyone' || p.type === 'domain') {
+            permIdsToRevoke.push(p.id);
+            continue;
+          }
+          if (p.emailAddress) {
+            const lowerEmail = p.emailAddress.toLowerCase();
+            existingByEmail.set(lowerEmail, { id: p.id, role: p.role ?? '' });
+            if (
+              lowerEmail !== ownerEmail &&
+              !desiredSet.has(lowerEmail) &&
+              (p.role === 'reader' || p.role === 'commenter')
+            ) {
+              permIdsToRevoke.push(p.id);
+            }
+          }
+        }
+
+        // Revoke unauthorized / public / domain shares with bounded concurrency (4)
+        let revokedCount = 0;
+        let revokeFailedCount = 0;
+        await runWithConcurrency(permIdsToRevoke, GOOGLE_CONCURRENCY, async (permId) => {
+          let ok = false;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const delRes = await googleFetchJson(
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(permId)}?supportsAllDrives=true`,
+              {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${accessToken}` },
+              },
+            );
+            if (delRes.ok || delRes.status === 404) {
+              ok = true;
+              break;
+            }
+            if (delRes.status === 429 || delRes.status === 403) {
+              await sleep(800);
+            } else {
+              break;
+            }
+          }
+          if (ok) revokedCount++;
+          else revokeFailedCount++;
+        });
+
+        // Grant viewer ('reader') access to every missing email with bounded concurrency (4)
+        let grantedEmailsCount = 0;
+        const missingEmailsToGrant: string[] = [];
+        for (const email of emails) {
+          if (email === ownerEmail || existingByEmail.has(email)) {
+            grantedEmailsCount++;
+          } else {
+            missingEmailsToGrant.push(email);
+          }
+        }
+        const failedEmails: string[] = [];
+        await runWithConcurrency(missingEmailsToGrant, GOOGLE_CONCURRENCY, async (email) => {
+          let ok = false;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const permRes = await googleFetchJson(
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
+              },
+            );
+            if (permRes.ok) {
+              ok = true;
+              break;
+            }
+            if (permRes.status === 429 || permRes.status === 403) {
+              await sleep(800);
+            } else {
+              break;
+            }
+          }
+          if (ok) grantedEmailsCount++;
+          else failedEmails.push(email);
+        });
+
+        const hasPartialFailure = failedEmails.length > 0 || revokeFailedCount > 0;
+        const isNewlyAttached = session.googleDriveFileId === null;
+        const nextRetryAttempts = hasPartialFailure
+          ? isNewlyAttached
+            ? 1
+            : session.googleSyncAttempts + 1
+          : 0;
+        const nextSyncAt = hasPartialFailure
+          ? new Date(Date.now() + backoffDelayMs(nextRetryAttempts))
+          : null;
+        const syncErrorMsg = hasPartialFailure
+          ? [
+              failedEmails.length > 0 ? `Chưa cấp quyền được cho ${failedEmails.length} email.` : '',
+              revokeFailedCount > 0 ? `Chưa thu hồi được ${revokeFailedCount} quyền cũ.` : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+          : null;
+
+        const previewUrl = `https://drive.google.com/file/d/${fileId}/preview`;
+        await this.db.$transaction(async (tx) => {
+          await tx.onlineClassSession.update({
+            where: { id: sessionId },
+            data: {
+              googleDriveFileId: fileId,
+              youtubeUrl: previewUrl,
+              googleSyncAttempts: nextRetryAttempts,
+              googleSyncNextAt: nextSyncAt,
+              googleSyncError: syncErrorMsg,
+            },
+          });
+          await tx.auditLog.create({
+            data: {
+              userId: actorId,
+              event: 'ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED',
+              resourceId: sessionId,
+              metadata: {
+                classId,
+                fileId,
+                grantedEmailsCount,
+                revokedCount,
+                revokeFailedCount,
+                failedCount: failedEmails.length,
+                automated: actorId === null,
+              },
+            },
+          });
+        });
+
+        return {
+          fileId,
+          fileName,
+          previewUrl,
+          grantedEmailsCount,
+          revokedCount,
+          revokeFailedCount,
+          failedCount: failedEmails.length,
+          missingEmailCount,
+          googleSyncError: syncErrorMsg,
+        };
+      },
+    );
   }
 
   private async getClassRosterForAttendance(classId: string): Promise<{
@@ -1825,433 +2341,576 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     overrideMinMinutes?: number,
   ) {
     await this.assertCanManageClass(actorId, classId);
-    const session = await this.db.onlineClassSession.findFirst({
+    const owns = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
+      select: { id: true },
     });
-    if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
-
-    const meetingCode = extractMeetCode(session.meetUrl);
-    if (!meetingCode) {
-      throw new BadRequestException(
-        'Buổi học chưa có liên kết Google Meet hợp lệ (dạng meet.google.com/xxx-xxxx-xxx).',
-      );
-    }
-
-    const minMinutes = overrideMinMinutes ?? session.minAttendanceMinutes ?? 30;
-    const accessToken = await this.getValidAccessToken();
-
-    // 1. Fetch conferenceRecords for this session's Meet room (paginated up to 5 pages)
-    type ConfRecord = { name?: string; startTime?: string; endTime?: string };
-    const allRecords: ConfRecord[] = [];
-    let recToken = '';
-    const filter = `space.meeting_code="${meetingCode}"`;
-    for (let page = 0; page < 5; page++) {
-      const qs = new URLSearchParams({ filter, pageSize: '50' });
-      if (recToken) qs.set('pageToken', recToken);
-      const recRes = await googleFetchJson<{
-        conferenceRecords?: ConfRecord[];
-        nextPageToken?: string;
-        error?: { message?: string };
-      }>(`https://meet.googleapis.com/v2/conferenceRecords?${qs.toString()}`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (!recRes.ok) {
-        const msg = recRes.data.error?.message ?? 'Lỗi Google Meet REST API.';
-        if (recRes.status === 403) {
-          throw new BadRequestException(
-            `Tài khoản Google chưa cấp đủ quyền đọc danh sách người tham gia Meet (meetings.space.readonly). Vui lòng ngắt kết nối và kết nối lại tài khoản Google. (${msg})`,
-          );
-        }
-        throw new BadRequestException(`Không truy vấn được dữ liệu Google Meet: ${msg}`);
-      }
-      if (recRes.data.conferenceRecords?.length) {
-        allRecords.push(...recRes.data.conferenceRecords);
-      }
-      if (!recRes.data.nextPageToken) break;
-      recToken = recRes.data.nextPageToken;
-    }
-
-    if (allRecords.length === 0) {
-      throw new NotFoundException(
-        'Chưa có phiên cuộc họp Google Meet nào cho phòng học này. Hãy thử đồng bộ lại khi buổi học đang diễn ra hoặc sau khi kết thúc.',
-      );
-    }
-
-    // Prefer records overlapping [startsAt - 2h, effectiveEnd + 4h]; if none overlap, use all records of this room
-    const nowMs = Date.now();
-    const effectiveEndMs = Math.max(
-      session.endsAt.getTime(),
-      session.actualEndedAt?.getTime() ?? nowMs,
-    );
-    const windowStart = session.startsAt.getTime() - 2 * 3600_000;
-    const windowEnd = effectiveEndMs + 4 * 3600_000;
-    const overlappingRecords = allRecords.filter((r) => {
-      const st = r.startTime ? Date.parse(r.startTime) : NaN;
-      const en = r.endTime ? Date.parse(r.endTime) : nowMs;
-      return Number.isFinite(st) && st <= windowEnd && en >= windowStart;
-    });
-    const targetRecords = overlappingRecords.length > 0 ? overlappingRecords : allRecords;
-
-    // 2. Collect all participants & their granular participantSessions across target conferenceRecords
-    type MeetParticipant = {
-      name?: string;
-      earliestStartTime?: string;
-      latestEndTime?: string;
-      signedinUser?: { user?: string; displayName?: string };
-      anonymousUser?: { displayName?: string };
-      phoneUser?: { displayName?: string };
-    };
-    type ParticipantSession = { startTime?: string; endTime?: string };
-
-    const aggregated = new Map<
-      string,
-      {
-        googleUserId: string | null;
-        displayName: string;
-        intervals: TimeInterval[];
-        joinCount: number;
-        stillActive: boolean;
-        latestEndMs: number | null;
-      }
-    >();
-
-    const fallbackOpenEndMs = Math.min(nowMs, effectiveEndMs + 30 * 60_000);
-
-    for (const rec of targetRecords) {
-      if (!rec.name || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(rec.name)) continue;
-      const recEndMs = rec.endTime ? Date.parse(rec.endTime) : NaN;
-      const recFallbackOpenEndMs = Number.isFinite(recEndMs)
-        ? Math.min(fallbackOpenEndMs, recEndMs)
-        : fallbackOpenEndMs;
-      let pToken = '';
-      for (let page = 0; page < 10; page++) {
-        const qs = new URLSearchParams({ pageSize: '100' });
-        if (pToken) qs.set('pageToken', pToken);
-        const pRes = await googleFetchJson<{
-          participants?: MeetParticipant[];
-          nextPageToken?: string;
-        }>(`https://meet.googleapis.com/v2/${rec.name}/participants?${qs.toString()}`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
+    if (!owns) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+    return this.withSessionLock(
+      `att:${classId}:${sessionId}`,
+      overrideMinMinutes === undefined,
+      async () => {
+        const session = await this.db.onlineClassSession.findFirst({
+          where: { id: sessionId, classId },
         });
-        if (!pRes.ok) {
-          throw new BadGatewayException(
-            'Google Meet API tạm thời không phản hồi danh sách người tham gia. Vui lòng thử lại sau.',
+        if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+
+        const meetingCode = extractMeetCode(session.meetUrl);
+        if (!meetingCode) {
+          throw new BadRequestException(
+            'Buổi học chưa có liên kết Google Meet hợp lệ (dạng meet.google.com/xxx-xxxx-xxx).',
           );
         }
-        if (!pRes.data.participants?.length) break;
 
-        for (const p of pRes.data.participants) {
-          const googleUserId = p.signedinUser?.user?.trim() || null;
-          const displayName = (
-            p.signedinUser?.displayName ||
-            p.anonymousUser?.displayName ||
-            p.phoneUser?.displayName ||
-            'Người tham gia ẩn danh'
-          ).trim();
-          const key = googleUserId
-            ? `uid:${googleUserId}`
-            : `anon:${normalizeVietnameseName(displayName) || p.name || randomUUID()}`;
+        const minMinutes = overrideMinMinutes ?? session.minAttendanceMinutes ?? 30;
+        const accessToken = await this.getValidAccessToken();
 
-          const pIntervals: TimeInterval[] = [];
-          if (
-            p.name &&
-            /^conferenceRecords\/[a-zA-Z0-9_-]+\/participants\/[a-zA-Z0-9_-]+$/.test(p.name)
-          ) {
-            let sToken = '';
-            for (let sp = 0; sp < 5; sp++) {
-              const sqs = new URLSearchParams({ pageSize: '100' });
-              if (sToken) sqs.set('pageToken', sToken);
-              const sRes = await googleFetchJson<{
-                participantSessions?: ParticipantSession[];
-                nextPageToken?: string;
-              }>(`https://meet.googleapis.com/v2/${p.name}/participantSessions?${sqs.toString()}`, {
-                headers: { Authorization: `Bearer ${accessToken}` },
-              });
-              if (!sRes.ok || !sRes.data.participantSessions?.length) break;
-              for (const ps of sRes.data.participantSessions) {
-                const startMs = ps.startTime ? Date.parse(ps.startTime) : NaN;
-                const endMs = ps.endTime
-                  ? Date.parse(ps.endTime)
-                  : Number.isFinite(startMs)
-                    ? Math.max(startMs, recFallbackOpenEndMs)
-                    : NaN;
+        // 1. Fetch conferenceRecords for this session's Meet room (paginated up to 5 pages)
+        type ConfRecord = { name?: string; startTime?: string; endTime?: string };
+        const allRecords: ConfRecord[] = [];
+        let recToken = '';
+        const filter = `space.meeting_code="${meetingCode}"`;
+        for (let page = 0; page < 5; page++) {
+          const qs = new URLSearchParams({ filter, pageSize: '50' });
+          if (recToken) qs.set('pageToken', recToken);
+          const recRes = await googleFetchJson<{
+            conferenceRecords?: ConfRecord[];
+            nextPageToken?: string;
+            error?: { message?: string };
+          }>(`https://meet.googleapis.com/v2/conferenceRecords?${qs.toString()}`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (!recRes.ok) {
+            const msg = recRes.data.error?.message ?? 'Lỗi Google Meet REST API.';
+            if (recRes.status === 403) {
+              throw new BadRequestException(
+                `Tài khoản Google chưa cấp đủ quyền đọc danh sách người tham gia Meet (meetings.space.readonly). Vui lòng ngắt kết nối và kết nối lại tài khoản Google. (${msg})`,
+              );
+            }
+            throw new BadRequestException(`Không truy vấn được dữ liệu Google Meet: ${msg}`);
+          }
+          if (recRes.data.conferenceRecords?.length) {
+            allRecords.push(...recRes.data.conferenceRecords);
+          }
+          if (!recRes.data.nextPageToken) break;
+          recToken = recRes.data.nextPageToken;
+        }
+
+        if (allRecords.length === 0) {
+          throw new NotFoundException(
+            'Chưa có phiên cuộc họp Google Meet nào cho phòng học này. Hãy thử đồng bộ lại khi buổi học đang diễn ra hoặc sau khi kết thúc.',
+          );
+        }
+
+        // Strictly require records overlapping [startsAt - 2h, effectiveEnd + 4h] (NO allRecords fallback -> zero ghost attendance!)
+        const nowMs = Date.now();
+        const effectiveEndMs = this.computeSafeEffectiveEndMs(session, nowMs);
+        const windowStart = session.startsAt.getTime() - 2 * 3600_000;
+        const windowEnd = effectiveEndMs + 4 * 3600_000;
+        const overlappingRecords = allRecords.filter((r) => {
+          const st = r.startTime ? Date.parse(r.startTime) : NaN;
+          const en = r.endTime ? Date.parse(r.endTime) : nowMs;
+          return Number.isFinite(st) && st <= windowEnd && en >= windowStart;
+        });
+        if (overlappingRecords.length === 0) {
+          throw new NotFoundException(
+            'Chưa có phiên cuộc họp trong khung giờ buổi học này.',
+          );
+        }
+        const targetRecords = overlappingRecords;
+
+        // 2. Collect all participants & their granular participantSessions across target conferenceRecords
+        type MeetParticipant = {
+          name?: string;
+          earliestStartTime?: string;
+          latestEndTime?: string;
+          signedinUser?: { user?: string; displayName?: string };
+          anonymousUser?: { displayName?: string };
+          phoneUser?: { displayName?: string };
+        };
+        type ParticipantSession = { startTime?: string; endTime?: string };
+
+        const aggregated = new Map<
+          string,
+          {
+            googleUserId: string | null;
+            displayName: string;
+            intervals: TimeInterval[];
+            joinCount: number;
+            stillActive: boolean;
+            latestEndMs: number | null;
+          }
+        >();
+
+        const fallbackOpenEndMs = Math.min(nowMs, effectiveEndMs + 30 * 60_000);
+
+        for (const rec of targetRecords) {
+          if (!rec.name || !/^conferenceRecords\/[a-zA-Z0-9_-]+$/.test(rec.name)) continue;
+          const recEndMs = rec.endTime ? Date.parse(rec.endTime) : NaN;
+          const recFallbackOpenEndMs = Number.isFinite(recEndMs)
+            ? Math.min(fallbackOpenEndMs, recEndMs)
+            : fallbackOpenEndMs;
+          let pToken = '';
+          for (let page = 0; page < 10; page++) {
+            const qs = new URLSearchParams({ pageSize: '100' });
+            if (pToken) qs.set('pageToken', pToken);
+            const pRes = await googleFetchJson<{
+              participants?: MeetParticipant[];
+              nextPageToken?: string;
+            }>(`https://meet.googleapis.com/v2/${rec.name}/participants?${qs.toString()}`, {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            });
+            if (!pRes.ok) {
+              throw new BadGatewayException(
+                'Google Meet API tạm thời không phản hồi danh sách người tham gia. Vui lòng thử lại sau.',
+              );
+            }
+            const pageParticipants = pRes.data.participants ?? [];
+            if (!pageParticipants.length) break;
+
+            // Fetch participantSessions with bounded concurrency (4)
+            const intervalsPerParticipant: TimeInterval[][] = pageParticipants.map(() => []);
+            await runWithConcurrency(pageParticipants, GOOGLE_CONCURRENCY, async (p, idx) => {
+              const pIntervals: TimeInterval[] = [];
+              if (
+                p.name &&
+                /^conferenceRecords\/[a-zA-Z0-9_-]+\/participants\/[a-zA-Z0-9_-]+$/.test(p.name)
+              ) {
+                let sToken = '';
+                for (let sp = 0; sp < 5; sp++) {
+                  const sqs = new URLSearchParams({ pageSize: '100' });
+                  if (sToken) sqs.set('pageToken', sToken);
+                  const sRes = await googleFetchJson<{
+                    participantSessions?: ParticipantSession[];
+                    nextPageToken?: string;
+                  }>(
+                    `https://meet.googleapis.com/v2/${p.name}/participantSessions?${sqs.toString()}`,
+                    {
+                      headers: { Authorization: `Bearer ${accessToken}` },
+                    },
+                  );
+                  if (!sRes.ok || !sRes.data.participantSessions?.length) break;
+                  for (const ps of sRes.data.participantSessions) {
+                    const startMs = ps.startTime ? Date.parse(ps.startTime) : NaN;
+                    const endMs = ps.endTime
+                      ? Date.parse(ps.endTime)
+                      : Number.isFinite(startMs)
+                        ? Math.max(startMs, recFallbackOpenEndMs)
+                        : NaN;
+                    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+                      pIntervals.push({ startMs, endMs });
+                    }
+                  }
+                  if (!sRes.data.nextPageToken) break;
+                  sToken = sRes.data.nextPageToken;
+                }
+              }
+
+              // Fallback to participant earliestStartTime / latestEndTime when participantSessions is empty
+              if (pIntervals.length === 0 && p.earliestStartTime) {
+                const startMs = Date.parse(p.earliestStartTime);
+                const endMs = p.latestEndTime
+                  ? Date.parse(p.latestEndTime)
+                  : Math.max(startMs, recFallbackOpenEndMs);
                 if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
                   pIntervals.push({ startMs, endMs });
                 }
               }
-              if (!sRes.data.nextPageToken) break;
-              sToken = sRes.data.nextPageToken;
+              intervalsPerParticipant[idx] = pIntervals;
+            });
+
+            for (let idx = 0; idx < pageParticipants.length; idx++) {
+              const p = pageParticipants[idx]!;
+              const pIntervals = intervalsPerParticipant[idx] ?? [];
+              const googleUserId = p.signedinUser?.user?.trim() || null;
+              const displayName = (
+                p.signedinUser?.displayName ||
+                p.anonymousUser?.displayName ||
+                p.phoneUser?.displayName ||
+                'Người tham gia ẩn danh'
+              ).trim();
+              const key = googleUserId
+                ? `uid:${googleUserId}`
+                : `anon:${normalizeVietnameseName(displayName) || p.name || randomUUID()}`;
+
+              const participantStillActive = !rec.endTime && !p.latestEndTime;
+              const parsedLatestEnd = p.latestEndTime ? Date.parse(p.latestEndTime) : NaN;
+              const existing = aggregated.get(key);
+              if (existing) {
+                existing.intervals.push(...pIntervals);
+                existing.joinCount += Math.max(1, pIntervals.length);
+                if (!existing.displayName && displayName) existing.displayName = displayName;
+                if (participantStillActive) existing.stillActive = true;
+                if (Number.isFinite(parsedLatestEnd)) {
+                  existing.latestEndMs =
+                    existing.latestEndMs === null
+                      ? parsedLatestEnd
+                      : Math.max(existing.latestEndMs, parsedLatestEnd);
+                }
+              } else {
+                aggregated.set(key, {
+                  googleUserId,
+                  displayName,
+                  intervals: pIntervals,
+                  joinCount: Math.max(1, pIntervals.length),
+                  stillActive: participantStillActive,
+                  latestEndMs: Number.isFinite(parsedLatestEnd) ? parsedLatestEnd : null,
+                });
+              }
             }
+
+            if (!pRes.data.nextPageToken) break;
+            pToken = pRes.data.nextPageToken;
+          }
+        }
+
+        // 3. Match Meet participants STRICTLY by verified email or pre-bound googleMeetUserId
+        //    (display-name-only / unknown participants remain in `unmatched` for manual teacher review!)
+        const { students, teachers } = await this.getClassRosterForAttendance(classId);
+        const teacherIdSet = new Set(teachers.map((t) => t.id));
+        const combinedRoster: ClassStudentCandidate[] = [
+          ...teachers,
+          ...students.filter((s) => !teacherIdSet.has(s.id)),
+        ];
+
+        const knownBoundIds = new Set(
+          combinedRoster.map((c) => c.googleMeetUserId).filter((v): v is string => Boolean(v)),
+        );
+        const allGoogleUserIds = Array.from(
+          new Set(
+            Array.from(aggregated.values())
+              .map((e) => e.googleUserId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        const hasUnboundGoogleUser = allGoogleUserIds.some((id) => !knownBoundIds.has(id));
+        const { emailsByGoogleUserId, peopleApiAvailable } =
+          actorId === null && !hasUnboundGoogleUser
+            ? { emailsByGoogleUserId: new Map<string, string[]>(), peopleApiAvailable: true }
+            : await this.resolveMeetUserEmails(accessToken, allGoogleUserIds, combinedRoster);
+
+        const matchedByStudentId = new Map<
+          string,
+          {
+            googleUserId: string | null;
+            displayName: string;
+            intervals: TimeInterval[];
+            joinCount: number;
+          }
+        >();
+        const unmatchedList: Array<{
+          googleUserId: string | null;
+          displayName: string;
+          intervals: TimeInterval[];
+          joinCount: number;
+        }> = [];
+        const newGoogleUserBindings = new Map<string, string>();
+        let teachersJoinedCount = 0;
+        let teacherStillInMeet = false;
+        let latestTeacherLeftMs: number | null = null;
+
+        for (const entry of aggregated.values()) {
+          const resolvedEmails = entry.googleUserId
+            ? (emailsByGoogleUserId.get(entry.googleUserId) ?? [])
+            : [];
+          const matchResult = matchMeetParticipantDetailed(
+            entry.googleUserId,
+            entry.displayName,
+            combinedRoster,
+            resolvedEmails,
+            { allowDisplayNameFallback: false },
+          );
+          const matched = matchResult?.candidate ?? null;
+          if (matched && teacherIdSet.has(matched.id)) {
+            teachersJoinedCount++;
+            if (entry.stillActive) teacherStillInMeet = true;
+            if (entry.latestEndMs !== null) {
+              latestTeacherLeftMs =
+                latestTeacherLeftMs === null
+                  ? entry.latestEndMs
+                  : Math.max(latestTeacherLeftMs, entry.latestEndMs);
+            }
+            // ONLY auto-bind googleMeetUserId when matched via verified email (Step 1)
+            if (matchResult?.source === 'EMAIL' && entry.googleUserId && !matched.googleMeetUserId) {
+              newGoogleUserBindings.set(matched.id, entry.googleUserId);
+            }
+            continue;
           }
 
-          // Fallback to participant earliestStartTime / latestEndTime when participantSessions is empty
-          if (pIntervals.length === 0 && p.earliestStartTime) {
-            const startMs = Date.parse(p.earliestStartTime);
-            const endMs = p.latestEndTime
-              ? Date.parse(p.latestEndTime)
-              : Math.max(startMs, recFallbackOpenEndMs);
-            if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
-              pIntervals.push({ startMs, endMs });
+          if (matched) {
+            // ONLY auto-bind googleMeetUserId when matched via verified email (Step 1)
+            if (matchResult?.source === 'EMAIL' && entry.googleUserId && !matched.googleMeetUserId) {
+              newGoogleUserBindings.set(matched.id, entry.googleUserId);
             }
-          }
-
-          const participantStillActive = !rec.endTime && !p.latestEndTime;
-          const parsedLatestEnd = p.latestEndTime ? Date.parse(p.latestEndTime) : NaN;
-          const existing = aggregated.get(key);
-          if (existing) {
-            existing.intervals.push(...pIntervals);
-            existing.joinCount += Math.max(1, pIntervals.length);
-            if (!existing.displayName && displayName) existing.displayName = displayName;
-            if (participantStillActive) existing.stillActive = true;
-            if (Number.isFinite(parsedLatestEnd)) {
-              existing.latestEndMs =
-                existing.latestEndMs === null
-                  ? parsedLatestEnd
-                  : Math.max(existing.latestEndMs, parsedLatestEnd);
+            const prev = matchedByStudentId.get(matched.id);
+            if (prev) {
+              prev.intervals.push(...entry.intervals);
+              prev.joinCount += entry.joinCount;
+              if (!prev.googleUserId && entry.googleUserId) prev.googleUserId = entry.googleUserId;
+            } else {
+              matchedByStudentId.set(matched.id, {
+                googleUserId: entry.googleUserId,
+                displayName: entry.displayName,
+                intervals: [...entry.intervals],
+                joinCount: entry.joinCount,
+              });
             }
           } else {
-            aggregated.set(key, {
-              googleUserId,
-              displayName,
-              intervals: pIntervals,
-              joinCount: Math.max(1, pIntervals.length),
-              stillActive: participantStillActive,
-              latestEndMs: Number.isFinite(parsedLatestEnd) ? parsedLatestEnd : null,
+            const displayWithEmail =
+              resolvedEmails.length > 0 &&
+              !entry.displayName.toLowerCase().includes(resolvedEmails[0]!.toLowerCase())
+                ? `${entry.displayName} (${resolvedEmails[0]!})`
+                : entry.displayName;
+            unmatchedList.push({
+              ...entry,
+              displayName: displayWithEmail,
             });
           }
         }
 
-        if (!pRes.data.nextPageToken) break;
-        pToken = pRes.data.nextPageToken;
-      }
-    }
-
-    // 3. Match Meet participants across combined roster (teachers + students) so
-    //    ambiguous partial names never falsely match a teacher and skip a student.
-    const { students, teachers } = await this.getClassRosterForAttendance(classId);
-    const teacherIdSet = new Set(teachers.map((t) => t.id));
-    const combinedRoster: ClassStudentCandidate[] = [
-      ...teachers,
-      ...students.filter((s) => !teacherIdSet.has(s.id)),
-    ];
-
-    const knownBoundIds = new Set(
-      combinedRoster.map((c) => c.googleMeetUserId).filter((v): v is string => Boolean(v)),
-    );
-    const allGoogleUserIds = Array.from(
-      new Set(
-        Array.from(aggregated.values())
-          .map((e) => e.googleUserId)
-          .filter((id): id is string => Boolean(id)),
-      ),
-    );
-    const hasUnboundGoogleUser = allGoogleUserIds.some((id) => !knownBoundIds.has(id));
-    const { emailsByGoogleUserId, peopleApiAvailable } =
-      actorId === null && !hasUnboundGoogleUser
-        ? { emailsByGoogleUserId: new Map<string, string[]>(), peopleApiAvailable: true }
-        : await this.resolveMeetUserEmails(accessToken, allGoogleUserIds, combinedRoster);
-
-    const matchedByStudentId = new Map<
-      string,
-      {
-        googleUserId: string | null;
-        displayName: string;
-        intervals: TimeInterval[];
-        joinCount: number;
-      }
-    >();
-    const unmatchedList: Array<{
-      googleUserId: string | null;
-      displayName: string;
-      intervals: TimeInterval[];
-      joinCount: number;
-    }> = [];
-    const newGoogleUserBindings = new Map<string, string>();
-    let teachersJoinedCount = 0;
-    let teacherStillInMeet = false;
-    let latestTeacherLeftMs: number | null = null;
-
-    for (const entry of aggregated.values()) {
-      const resolvedEmails = entry.googleUserId
-        ? (emailsByGoogleUserId.get(entry.googleUserId) ?? [])
-        : [];
-      const matched = matchMeetParticipantToStudent(
-        entry.googleUserId,
-        entry.displayName,
-        combinedRoster,
-        resolvedEmails,
-      );
-      if (matched && teacherIdSet.has(matched.id)) {
-        teachersJoinedCount++;
-        if (entry.stillActive) teacherStillInMeet = true;
-        if (entry.latestEndMs !== null) {
-          latestTeacherLeftMs =
-            latestTeacherLeftMs === null
-              ? entry.latestEndMs
-              : Math.max(latestTeacherLeftMs, entry.latestEndMs);
+        // Safely persist email-verified googleMeetUserId bindings outside the attendance tx
+        // (checks uniqueness + catches P2002 safely so attendance transaction can never be aborted)
+        for (const [uid, gUid] of newGoogleUserBindings) {
+          await this.safeBindGoogleMeetUserId(uid, gUid);
         }
-        if (entry.googleUserId && !matched.googleMeetUserId) {
-          newGoogleUserBindings.set(matched.id, entry.googleUserId);
-        }
-        continue;
-      }
 
-      if (matched) {
-        if (entry.googleUserId && !matched.googleMeetUserId) {
-          newGoogleUserBindings.set(matched.id, entry.googleUserId);
-        }
-        const prev = matchedByStudentId.get(matched.id);
-        if (prev) {
-          prev.intervals.push(...entry.intervals);
-          prev.joinCount += entry.joinCount;
-          if (!prev.googleUserId && entry.googleUserId) prev.googleUserId = entry.googleUserId;
-        } else {
-          matchedByStudentId.set(matched.id, {
-            googleUserId: entry.googleUserId,
-            displayName: entry.displayName,
-            intervals: [...entry.intervals],
-            joinCount: entry.joinCount,
-          });
-        }
-      } else {
-        const displayWithEmail =
-          resolvedEmails.length > 0 &&
-          !entry.displayName.toLowerCase().includes(resolvedEmails[0]!.toLowerCase())
-            ? `${entry.displayName} (${resolvedEmails[0]!})`
-            : entry.displayName;
-        unmatchedList.push({
-          ...entry,
-          displayName: displayWithEmail,
-        });
-      }
-    }
+        // 4. Persist attendance records transactionally (row-locked, batched createMany, 20s timeout)
+        const syncedAt = new Date();
+        const stats = await this.db.$transaction(
+          async (tx) => {
+            await tx.$queryRaw`SELECT "id" FROM "OnlineClassSession" WHERE "id" = ${sessionId} FOR NO KEY UPDATE`;
 
-    // 4. Persist attendance records transactionally (preserving teacher MANUAL overrides)
-    const syncedAt = new Date();
-    const stats = await this.db.$transaction(async (tx) => {
-      for (const [uid, gUid] of newGoogleUserBindings) {
-        await tx.user.update({
-          where: { id: uid },
-          data: { googleMeetUserId: gUid },
-        });
-      }
+            const freshSession = await tx.onlineClassSession.findUnique({
+              where: { id: sessionId },
+              select: {
+                endsAt: true,
+                actualEndedAt: true,
+                endedManually: true,
+                attendanceSyncedAt: true,
+              },
+            });
+            if (!freshSession) {
+              throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+            }
 
-      const existingRows = await tx.onlineClassAttendance.findMany({
-        where: { sessionId },
-      });
-      const existingByUserId = new Map(
-        existingRows.filter((r) => r.userId).map((r) => [r.userId!, r]),
-      );
+            const existingRows = await tx.onlineClassAttendance.findMany({
+              where: { sessionId },
+            });
+            const existingByUserId = new Map(
+              existingRows.filter((r) => r.userId).map((r) => [r.userId!, r]),
+            );
 
-      // Clear old unmatched placeholders before re-inserting latest unmatched participants
-      await tx.onlineClassAttendance.deleteMany({
-        where: { sessionId, userId: null },
-      });
+            // Clear old unmatched placeholders before re-inserting latest unmatched participants
+            await tx.onlineClassAttendance.deleteMany({
+              where: { sessionId, userId: null },
+            });
 
-      let presentCount = 0;
-      let partialCount = 0;
-      let absentCount = 0;
-      let excusedCount = 0;
+            let presentCount = 0;
+            let partialCount = 0;
+            let absentCount = 0;
+            let excusedCount = 0;
 
-      for (const st of students) {
-        const meet = matchedByStudentId.get(st.id);
-        const computed = meet
-          ? computeMergedDurationSeconds(meet.intervals)
-          : { durationSeconds: 0, firstJoinedMs: null, lastLeftMs: null };
-        const autoStatus = computeAttendanceStatus(computed.durationSeconds, minMinutes);
-        const prev = existingByUserId.get(st.id);
-        const keepManual = prev?.source === 'MANUAL';
-        const finalStatus = keepManual ? prev!.status : autoStatus;
+            const studentRowsToCreate: Prisma.OnlineClassAttendanceCreateManyInput[] = [];
+            const studentRowsToUpdate: Array<{
+              id: string;
+              data: Prisma.OnlineClassAttendanceUpdateInput;
+            }> = [];
 
-        if (finalStatus === 'PRESENT') presentCount++;
-        else if (finalStatus === 'PARTIAL') partialCount++;
-        else if (finalStatus === 'EXCUSED') excusedCount++;
-        else absentCount++;
+            for (const st of students) {
+              const meet = matchedByStudentId.get(st.id);
+              const computed = meet
+                ? computeMergedDurationSeconds(meet.intervals)
+                : { durationSeconds: 0, firstJoinedMs: null, lastLeftMs: null };
+              const autoStatus = computeAttendanceStatus(computed.durationSeconds, minMinutes);
+              const prev = existingByUserId.get(st.id);
+              const keepManual = prev?.source === 'MANUAL';
+              const finalStatus = keepManual ? prev!.status : autoStatus;
 
-        const payload = {
-          googleUserId: meet?.googleUserId ?? prev?.googleUserId ?? st.googleMeetUserId ?? null,
-          meetDisplayName: meet?.displayName ?? prev?.meetDisplayName ?? '',
-          durationSeconds: computed.durationSeconds,
-          firstJoinedAt: computed.firstJoinedMs ? new Date(computed.firstJoinedMs) : null,
-          lastLeftAt: computed.lastLeftMs ? new Date(computed.lastLeftMs) : null,
-          joinCount: meet?.joinCount ?? 0,
-          status: finalStatus,
-          source: keepManual ? 'MANUAL' : 'GOOGLE_MEET',
-        };
+              if (finalStatus === 'PRESENT') presentCount++;
+              else if (finalStatus === 'PARTIAL') partialCount++;
+              else if (finalStatus === 'EXCUSED') excusedCount++;
+              else absentCount++;
 
-        if (prev) {
-          await tx.onlineClassAttendance.update({
-            where: { id: prev.id },
-            data: payload,
-          });
-        } else {
-          await tx.onlineClassAttendance.create({
-            data: {
-              sessionId,
-              userId: st.id,
-              ...payload,
-            },
-          });
-        }
-      }
+              const preserveManualTelemetry = !meet && keepManual && Boolean(prev);
+              const nextGoogleUserId =
+                meet?.googleUserId ?? prev?.googleUserId ?? st.googleMeetUserId ?? null;
+              const nextMeetDisplayName = meet?.displayName ?? prev?.meetDisplayName ?? '';
+              const nextDurationSeconds = preserveManualTelemetry
+                ? prev!.durationSeconds
+                : computed.durationSeconds;
+              const nextFirstJoinedAt = preserveManualTelemetry
+                ? prev!.firstJoinedAt
+                : computed.firstJoinedMs
+                  ? new Date(computed.firstJoinedMs)
+                  : null;
+              const nextLastLeftAt = preserveManualTelemetry
+                ? prev!.lastLeftAt
+                : computed.lastLeftMs
+                  ? new Date(computed.lastLeftMs)
+                  : null;
+              const nextJoinCount = preserveManualTelemetry
+                ? prev!.joinCount
+                : (meet?.joinCount ?? 0);
+              const nextSource = keepManual ? 'MANUAL' : 'GOOGLE_MEET';
 
-      for (const un of unmatchedList) {
-        const computed = computeMergedDurationSeconds(un.intervals);
-        const status = computeAttendanceStatus(computed.durationSeconds, minMinutes);
-        await tx.onlineClassAttendance.create({
-          data: {
-            sessionId,
-            userId: null,
-            googleUserId: un.googleUserId,
-            meetDisplayName: un.displayName,
-            durationSeconds: computed.durationSeconds,
-            firstJoinedAt: computed.firstJoinedMs ? new Date(computed.firstJoinedMs) : null,
-            lastLeftAt: computed.lastLeftMs ? new Date(computed.lastLeftMs) : null,
-            joinCount: un.joinCount,
-            status,
-            source: 'GOOGLE_MEET',
-          },
-        });
-      }
+              if (prev) {
+                const unchanged =
+                  prev.googleUserId === nextGoogleUserId &&
+                  prev.meetDisplayName === nextMeetDisplayName &&
+                  prev.durationSeconds === nextDurationSeconds &&
+                  (prev.firstJoinedAt?.getTime() ?? null) ===
+                    (nextFirstJoinedAt?.getTime() ?? null) &&
+                  (prev.lastLeftAt?.getTime() ?? null) === (nextLastLeftAt?.getTime() ?? null) &&
+                  prev.joinCount === nextJoinCount &&
+                  prev.status === finalStatus &&
+                  prev.source === nextSource;
+                if (!unchanged) {
+                  studentRowsToUpdate.push({
+                    id: prev.id,
+                    data: {
+                      googleUserId: nextGoogleUserId,
+                      meetDisplayName: nextMeetDisplayName,
+                      durationSeconds: nextDurationSeconds,
+                      firstJoinedAt: nextFirstJoinedAt,
+                      lastLeftAt: nextLastLeftAt,
+                      joinCount: nextJoinCount,
+                      status: finalStatus,
+                      source: nextSource,
+                    },
+                  });
+                }
+              } else {
+                studentRowsToCreate.push({
+                  sessionId,
+                  userId: st.id,
+                  googleUserId: nextGoogleUserId,
+                  meetDisplayName: nextMeetDisplayName,
+                  durationSeconds: nextDurationSeconds,
+                  firstJoinedAt: nextFirstJoinedAt,
+                  lastLeftAt: nextLastLeftAt,
+                  joinCount: nextJoinCount,
+                  status: finalStatus,
+                  source: nextSource,
+                });
+              }
+            }
 
-      const pastScheduledEnd = nowMs > session.endsAt.getTime();
-      const anyRecordStillOpen = targetRecords.some((r) => !r.endTime);
-      const withinTeacherReconnectGrace =
-        anyRecordStillOpen &&
-        latestTeacherLeftMs !== null &&
-        nowMs - latestTeacherLeftMs < 2 * 60_000;
-      const computedActualEnd = session.actualEndedAt
-        ? session.actualEndedAt
-        : !teacherStillInMeet && pastScheduledEnd && !withinTeacherReconnectGrace
-          ? new Date(Math.max(session.endsAt.getTime(), latestTeacherLeftMs ?? nowMs))
-          : null;
+            if (studentRowsToCreate.length > 0) {
+              await tx.onlineClassAttendance.createMany({
+                data: studentRowsToCreate,
+                skipDuplicates: true,
+              });
+            }
 
-      await tx.onlineClassSession.update({
-        where: { id: sessionId },
-        data: {
-          minAttendanceMinutes: minMinutes,
-          attendanceSyncedAt: syncedAt,
-          ...(withinTeacherReconnectGrace || session.actualEndedAt
-            ? {}
-            : { teacherInMeet: teacherStillInMeet }),
-          meetCheckedAt: syncedAt,
-          actualEndedAt: computedActualEnd,
-        },
-      });
+            for (const u of studentRowsToUpdate) {
+              await tx.onlineClassAttendance.update({
+                where: { id: u.id },
+                data: u.data,
+              });
+            }
 
-      // Avoid flooding AuditLog on routine 5-minute automated live ticks; always log manual clicks,
-      // the initial automated sync, and the final post-end sync.
-      const shouldAuditSync =
-        actorId !== null || !session.attendanceSyncedAt || computedActualEnd !== null;
-      if (shouldAuditSync) {
-        await tx.auditLog.create({
-          data: {
-            userId: actorId,
-            event: 'ADMIN_GOOGLE_MEET_ATTENDANCE_SYNCED',
-            resourceId: sessionId,
-            metadata: {
-              classId,
-              minAttendanceMinutes: minMinutes,
+            if (unmatchedList.length > 0) {
+              const unmatchedCreateData: Prisma.OnlineClassAttendanceCreateManyInput[] =
+                unmatchedList.map((un) => {
+                  const computed = computeMergedDurationSeconds(un.intervals);
+                  const status = computeAttendanceStatus(computed.durationSeconds, minMinutes);
+                  return {
+                    sessionId,
+                    userId: null,
+                    googleUserId: un.googleUserId,
+                    meetDisplayName: un.displayName,
+                    durationSeconds: computed.durationSeconds,
+                    firstJoinedAt: computed.firstJoinedMs ? new Date(computed.firstJoinedMs) : null,
+                    lastLeftAt: computed.lastLeftMs ? new Date(computed.lastLeftMs) : null,
+                    joinCount: un.joinCount,
+                    status,
+                    source: 'GOOGLE_MEET',
+                  };
+                });
+              await tx.onlineClassAttendance.createMany({ data: unmatchedCreateData });
+            }
+
+            // Always persist attendance metadata
+            await tx.onlineClassSession.update({
+              where: { id: sessionId },
+              data: {
+                minAttendanceMinutes: minMinutes,
+                attendanceSyncedAt: syncedAt,
+              },
+            });
+
+            // Guard live presence / actualEndedAt updates with endedManually: false
+            // so background syncs can NEVER resurrect a manually ended session!
+            const pastScheduledEnd = nowMs > freshSession.endsAt.getTime();
+            const withinOvertimeWindow = nowMs <= freshSession.endsAt.getTime() + MAX_OVERTIME_MS;
+            const anyRecordStillOpen = targetRecords.some((r) => !r.endTime);
+            const withinTeacherReconnectGrace =
+              !freshSession.actualEndedAt &&
+              anyRecordStillOpen &&
+              latestTeacherLeftMs !== null &&
+              nowMs - latestTeacherLeftMs < 2 * 60_000;
+
+            let computedActualEnd: Date | null = freshSession.actualEndedAt;
+            if (!freshSession.endedManually) {
+              if (teacherStillInMeet && withinOvertimeWindow) {
+                computedActualEnd = null;
+                await tx.onlineClassSession.updateMany({
+                  where: { id: sessionId, endedManually: false },
+                  data: {
+                    teacherInMeet: true,
+                    actualEndedAt: null,
+                    meetCheckedAt: syncedAt,
+                  },
+                });
+              } else if (withinTeacherReconnectGrace) {
+                await tx.onlineClassSession.updateMany({
+                  where: { id: sessionId, endedManually: false },
+                  data: { meetCheckedAt: syncedAt },
+                });
+              } else {
+                computedActualEnd = freshSession.actualEndedAt
+                  ? freshSession.actualEndedAt
+                  : pastScheduledEnd
+                    ? new Date(Math.max(freshSession.endsAt.getTime(), latestTeacherLeftMs ?? nowMs))
+                    : null;
+                await tx.onlineClassSession.updateMany({
+                  where: { id: sessionId, endedManually: false },
+                  data: {
+                    teacherInMeet: false,
+                    meetCheckedAt: syncedAt,
+                    actualEndedAt: computedActualEnd,
+                  },
+                });
+              }
+            }
+
+            // Avoid flooding AuditLog on routine 5-minute automated live ticks; always log manual clicks,
+            // the initial automated sync, and the final post-end sync.
+            const shouldAuditSync =
+              actorId !== null || !freshSession.attendanceSyncedAt || computedActualEnd !== null;
+            if (shouldAuditSync) {
+              await tx.auditLog.create({
+                data: {
+                  userId: actorId,
+                  event: 'ADMIN_GOOGLE_MEET_ATTENDANCE_SYNCED',
+                  resourceId: sessionId,
+                  metadata: {
+                    classId,
+                    minAttendanceMinutes: minMinutes,
+                    totalStudents: students.length,
+                    presentCount,
+                    partialCount,
+                    absentCount,
+                    excusedCount,
+                    unmatchedCount: unmatchedList.length,
+                    teachersJoinedCount,
+                    automated: actorId === null,
+                  },
+                },
+              });
+            }
+
+            return {
               totalStudents: students.length,
               presentCount,
               partialCount,
@@ -2259,30 +2918,20 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
               excusedCount,
               unmatchedCount: unmatchedList.length,
               teachersJoinedCount,
-              automated: actorId === null,
-            },
+            };
           },
-        });
-      }
+          { timeout: 20_000 },
+        );
 
-      return {
-        totalStudents: students.length,
-        presentCount,
-        partialCount,
-        absentCount,
-        excusedCount,
-        unmatchedCount: unmatchedList.length,
-        teachersJoinedCount,
-      };
-    });
-
-    return {
-      sessionId,
-      minAttendanceMinutes: minMinutes,
-      attendanceSyncedAt: syncedAt.toISOString(),
-      peopleApiAvailable,
-      ...stats,
-    };
+        return {
+          sessionId,
+          minAttendanceMinutes: minMinutes,
+          attendanceSyncedAt: syncedAt.toISOString(),
+          peopleApiAvailable,
+          ...stats,
+        };
+      },
+    );
   }
 
   /**
@@ -2415,11 +3064,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }
 
     // Step 3: If Contacts write scope is active and any roster email is neither in Contacts
-    // nor yet linked to a Gaia ID, batch-create contacts so Google resolves their Gmail PROFILE Gaia ID
+    // nor yet linked to a Gaia ID, batch-create contacts so Google resolves their Gmail PROFILE Gaia ID.
+    // Skip students/teachers who already have a permanent googleMeetUserId!
     if (contactsApiOk) {
       const missingContacts: Array<{ fullName: string; email: string }> = [];
       const queuedEmails = new Set<string>();
       for (const person of roster) {
+        if (person.googleMeetUserId) continue;
         const emails = (person.email ?? '')
           .split(/[,;\s]+/)
           .map((e) => e.trim().toLowerCase())

@@ -9,12 +9,13 @@ export function initialPhase(
   rules: SectionedRules,
   now: number,
   hardDeadlineMs?: number,
+  fallbackBranch?: string,
 ): SectionPhase {
   if (hardDeadlineMs !== undefined && now >= hardDeadlineMs) {
     return {
       section: 3,
       stage: 'DONE',
-      branch: null,
+      branch: fallbackBranch ?? rules.branches[0]?.id ?? null,
       deadline: new Date(hardDeadlineMs).toISOString(),
     };
   }
@@ -31,11 +32,13 @@ export function stepPhase(
   now: number,
   choice?: string,
   hardDeadlineMs?: number,
+  fallbackBranch?: string,
 ): SectionPhase {
   if (phase.stage === 'DONE') return phase;
   if (hardDeadlineMs !== undefined && now >= hardDeadlineMs) {
     return {
       ...phase,
+      branch: phase.branch ?? fallbackBranch ?? rules.branches[0]?.id ?? null,
       stage: 'DONE',
       deadline: new Date(hardDeadlineMs).toISOString(),
     };

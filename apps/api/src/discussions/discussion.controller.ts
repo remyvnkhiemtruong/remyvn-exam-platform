@@ -113,6 +113,12 @@ export class DiscussionController {
   }
 
   @UseGuards(AdminGuard)
+  @Get('admin/discussions/stats')
+  statsForAdmin(@Req() req: AuthRequest) {
+    return this.service.statsForAdmin(req.user.id, req.user.roles);
+  }
+
+  @UseGuards(AdminGuard)
   @Get('admin/discussions/:id')
   getThreadForAdmin(@Req() req: AuthRequest, @Param('id') id: string) {
     return this.service.getThreadForAdmin(req.user.id, req.user.roles, id);

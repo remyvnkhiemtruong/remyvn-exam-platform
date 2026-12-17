@@ -43,21 +43,37 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
     exam.serverTime ? Date.parse(exam.serverTime) : Date.now(),
   );
   const refreshedOnUnlockRef = useRef(false);
+  const refreshedOnEndRef = useRef(false);
+
+  useEffect(() => {
+    if (!exam.serverTime) return;
+    const parsed = Date.parse(exam.serverTime);
+    if (!Number.isNaN(parsed)) {
+      offsetRef.current = parsed - Date.now();
+      setNowMs(parsed);
+    }
+  }, [exam.serverTime]);
 
   const contest = exam.contest ?? null;
   const startsMs = contest ? Date.parse(contest.startsAt) : null;
   const endsMs = contest ? Date.parse(contest.endsAt) : null;
+  const alwaysOpen = Boolean(contest && isAlwaysOpenIso(contest.endsAt));
 
   const liveStatus: 'UPCOMING' | 'RUNNING' | 'ENDED' | null = contest
     ? startsMs !== null && nowMs < startsMs
       ? 'UPCOMING'
-      : endsMs !== null && nowMs <= endsMs
+      : alwaysOpen || (endsMs !== null && nowMs <= endsMs)
         ? 'RUNNING'
         : 'ENDED'
     : null;
 
+  const shouldTick = Boolean(
+    contest &&
+      (liveStatus === 'UPCOMING' || (liveStatus === 'RUNNING' && !alwaysOpen)),
+  );
+
   useEffect(() => {
-    if (!contest || liveStatus === 'ENDED') return;
+    if (!contest || !shouldTick) return;
     const id = window.setInterval(() => {
       const nextNow = Date.now() + offsetRef.current;
       setNowMs(nextNow);
@@ -70,9 +86,19 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
         refreshedOnUnlockRef.current = true;
         router.refresh();
       }
+      if (
+        endsMs !== null &&
+        !alwaysOpen &&
+        contest.status !== 'ENDED' &&
+        nextNow > endsMs &&
+        !refreshedOnEndRef.current
+      ) {
+        refreshedOnEndRef.current = true;
+        router.refresh();
+      }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [contest, liveStatus, startsMs, router]);
+  }, [alwaysOpen, contest, endsMs, router, shouldTick, startsMs]);
 
   const myAttempts = exam.myAttempts ?? [];
   const inProgressAttempt = myAttempts.find((a) => a.status === 'IN_PROGRESS') ?? null;
@@ -86,6 +112,10 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
     isStaff ||
     (liveStatus !== 'UPCOMING' &&
       !(liveStatus === 'ENDED' && contest && contest.allowVirtualAfterEnd === false));
+
+  const instructionsParams = new URLSearchParams({ mode: sectioned ? 'SIMULATION' : mode });
+  if (contest?.id) instructionsParams.set('contestId', contest.id);
+  const instructionsHref = `/${slug}/instructions/${exam.id}?${instructionsParams.toString()}`;
 
   return (
     <div className="container section">
@@ -109,7 +139,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
           {exam.description?.trim() && (
             <p className="detail-description">
               {exam.description.trim()}
-              {exam.subjectSlug === 'ngu-van' &&
+              {exam.subjectSlug.endsWith('ngu-van') &&
                 !exam.description.includes('tự luận') &&
                 ' Phần tự luận chờ chấm.'}
             </p>
@@ -163,9 +193,9 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
                   <tbody>
                     {myAttempts.map((a) => (
                       <tr key={a.id}>
-                        <td>{MODE_LABELS[a.mode] ?? a.mode}</td>
-                        <td>{formatDateTimeShort(a.startedAt)}</td>
-                        <td>
+                        <td data-label="Chế độ">{MODE_LABELS[a.mode] ?? a.mode}</td>
+                        <td data-label="Thời gian">{formatDateTimeShort(a.startedAt)}</td>
+                        <td data-label="Trạng thái">
                           {a.pendingManual ? (
                             <span className="status-badge status-badge-warning">
                               Chờ chấm tự luận
@@ -182,12 +212,12 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
                             </span>
                           )}
                         </td>
-                        <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        <td data-label="Điểm" style={{ fontVariantNumeric: 'tabular-nums' }}>
                           <strong>
                             {a.score !== null ? `${a.score} / ${a.maxPoints}` : '—'}
                           </strong>
                         </td>
-                        <td style={{ textAlign: 'right' }}>
+                        <td data-label="Thao tác" style={{ textAlign: 'right' }}>
                           <Link
                             className="button button-secondary button-small"
                             href={`/${slug}/${a.status === 'IN_PROGRESS' ? 'exam-room' : 'results'}/${a.id}`}
@@ -215,7 +245,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
 
           {contest && liveStatus === 'RUNNING' && endsMs !== null && (
             <div className="exam-countdown-box">
-              {isAlwaysOpenIso(contest.endsAt) ? (
+              {alwaysOpen ? (
                 <>
                   <div className="exam-countdown-label">Mở tự do</div>
                   <div className="portal-table-sub" style={{ marginTop: '4px' }}>
@@ -302,7 +332,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
             <Link
               className={`button ${inProgressAttempt ? 'button-secondary' : 'button-primary'}`}
               style={{ width: '100%', justifyContent: 'center' }}
-              href={`/${slug}/instructions/${exam.id}?mode=${sectioned ? 'SIMULATION' : mode}`}
+              href={instructionsHref}
             >
               {isStaff ? 'Xem thử đề' : 'Vào thi'}{' '}
               <ArrowRight size={16} aria-hidden="true" />
@@ -314,7 +344,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
               style={{ width: '100%', justifyContent: 'center' }}
               disabled
             >
-              Chờ đến giờ mở phòng thi
+              {liveStatus === 'ENDED' ? 'Kỳ thi đã kết thúc' : 'Chờ đến giờ mở phòng thi'}
             </button>
           )}
         </aside>

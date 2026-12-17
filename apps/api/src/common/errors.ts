@@ -2,6 +2,7 @@ import { Catch, HttpException, type ArgumentsHost, type ExceptionFilter } from '
 import { ZodError } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithId } from './request-logger.middleware.ts';
+import { redactLogText } from './redact.ts';
 
 function prismaCode(error: unknown): string | null {
   if (
@@ -26,6 +27,24 @@ function sanitizeZodMessage(issueMsg: string | undefined): string {
   // Preserve explicit Vietnamese messages; replace default English Zod schema leaks
   if (/[\u00C0-\u1EF9]/.test(issueMsg)) return issueMsg;
   return 'Dữ liệu gửi lên không đúng định dạng hoặc thiếu trường bắt buộc.';
+}
+
+function normalizeHttpDetailMessage(status: number, detail: unknown): string {
+  let raw = '';
+  if (typeof detail === 'string') {
+    raw = detail;
+  } else if (detail && typeof detail === 'object' && 'message' in detail) {
+    const m = (detail as { message?: unknown }).message;
+    if (Array.isArray(m)) {
+      raw = m.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).join('; ');
+    } else if (typeof m === 'string') {
+      raw = m;
+    }
+  }
+  if (status === 429 && (!raw || /throttler|too many requests/i.test(raw))) {
+    return 'Bạn thao tác quá nhanh. Vui lòng chờ giây lát rồi thử lại.';
+  }
+  return raw.trim() || 'Có lỗi máy chủ. Vui lòng thử lại.';
 }
 
 @Catch()
@@ -74,22 +93,22 @@ export class ApiErrorFilter implements ExceptionFilter {
                     ? 'Không tìm thấy bản ghi tương ứng.'
                     : pCode === 'P2024'
                       ? 'Hệ thống cơ sở dữ liệu đang bận. Vui lòng thử lại sau giây lát.'
-                      : typeof detail === 'string'
-                        ? detail
-                        : detail && typeof detail === 'object' && 'message' in detail
-                          ? detail.message
-                          : 'Có lỗi máy chủ. Vui lòng thử lại.';
+                      : normalizeHttpDetailMessage(status, detail);
 
     if (status >= 500) {
       const errObj = {
+        ts: new Date().toISOString(),
+        level: 'error',
+        component: 'ApiErrorFilter',
+        status,
         requestId: request?.requestId,
         method: request?.method,
         path: request?.originalUrl?.split('?')[0],
         ...(error instanceof Error
-          ? { name: error.name, message: error.message }
+          ? { name: error.name, message: redactLogText(error.message) }
           : { code: pCode }),
       };
-      console.error('[ApiErrorFilter 500]', JSON.stringify(errObj));
+      console.error(JSON.stringify(errObj));
     }
     response
       .status(status)

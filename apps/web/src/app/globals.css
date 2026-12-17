@@ -9,6 +9,7 @@
   --text: #111827;
   --muted: #4b5563;
   --border: #e5e7eb;
+  --border-control: #76859b;
   --primary: #1e3a5f;
   --primary-hover: #162d4a;
   --on-primary: #ffffff;
@@ -43,6 +44,7 @@
   --text: #f1f5f9;
   --muted: #94a3b8;
   --border: #273244;
+  --border-control: #64748b;
   --primary: #38bdf8;
   --primary-hover: #7dd3fc;
   --on-primary: #0b1120;
@@ -102,6 +104,11 @@ button {
 button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--primary);
+  border-color: var(--border-control);
 }
 a {
   color: inherit;
@@ -214,7 +221,7 @@ textarea:focus-visible {
   background: var(--primary-hover);
 }
 .button-secondary {
-  border-color: var(--border);
+  border-color: var(--border-control);
   background: var(--background);
   color: var(--text);
 }
@@ -812,7 +819,7 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   gap: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   padding: 8px 8px 8px 16px;
   border-radius: 7px;
 }
@@ -854,7 +861,7 @@ textarea:focus-visible {
   min-width: 120px;
 }
 .filter-row select {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 5px;
   padding: 9px 10px;
   background: var(--background);
@@ -876,7 +883,7 @@ textarea:focus-visible {
   font-size: 12px;
 }
 .pagination button {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   background: var(--background);
   color: var(--text);
   padding: 10px;
@@ -1025,6 +1032,7 @@ textarea:focus-visible {
   margin-bottom: 5px;
 }
 .instructions-list {
+  list-style: decimal;
   padding-left: 22px;
   font-size: 12px;
   line-height: 1.9;
@@ -1089,7 +1097,7 @@ textarea:focus-visible {
   margin: 22px 0;
 }
 .login-panel input {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 5px;
   padding: 11px;
   background: var(--background);
@@ -1121,13 +1129,28 @@ textarea:focus-visible {
   transform: translate(-50%, -50%);
   background: var(--surface);
   color: var(--text);
-  border-radius: 9px;
+  border-radius: 12px;
   border: 1px solid var(--border);
   padding: 28px;
-  width: min(520px, 92vw);
-  box-shadow: 0 24px 70px #0003;
-  max-height: 85vh;
+  width: min(520px, calc(100vw - 24px));
+  box-shadow: var(--shadow-modal);
+  max-height: 90dvh;
   overflow: auto;
+}
+.dialog-content.dialog-size-md {
+  width: min(520px, calc(100vw - 24px));
+}
+.dialog-content.dialog-size-lg {
+  width: min(760px, calc(100vw - 24px));
+}
+.dialog-content.dialog-size-xl {
+  width: min(980px, calc(100vw - 24px));
+}
+.dialog-content.dialog-size-video {
+  width: min(920px, calc(100vw - 24px));
+  padding: 0;
+  max-height: 92dvh;
+  overflow-y: auto;
 }
 .dialog-content h2 {
   font-size: 22px;
@@ -1148,6 +1171,16 @@ textarea:focus-visible {
 .prose h2 {
   font-size: 21px;
   margin: 35px 0 14px;
+}
+.prose ol {
+  list-style: decimal;
+  padding-left: 24px;
+  margin: 0 0 16px;
+}
+.prose ul {
+  list-style: disc;
+  padding-left: 24px;
+  margin: 0 0 16px;
 }
 .prose li {
   margin-bottom: 10px;
@@ -1277,7 +1310,9 @@ textarea:focus-visible {
 @media (max-width: 800px) {
   .mobile-menu {
     display: grid;
-    margin-left: auto;
+    margin-left: 0;
+    order: -1;
+    flex-shrink: 0;
   }
   .header-inner {
     height: 72px;
@@ -1654,7 +1689,7 @@ textarea:focus-visible {
   margin: 24px 0;
 }
 .subject-picker button {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 24px;
   background: var(--background);
   padding: 9px 16px;
@@ -1749,5 +1784,195 @@ textarea:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .vsat-hub .subject:hover {
     transform: none;
+  }
+}
+
+/* Global Skeleton Loaders (shared by root app/loading.tsx and portal routes) */
+.skeleton-list {
+  display: grid;
+  gap: 12px;
+}
+.skeleton-row {
+  height: 84px;
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+.skeleton-row-sm {
+  height: 42px;
+  max-width: 320px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes portal-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.55;
+    }
+  }
+  .skeleton-row {
+    animation: portal-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+/* Standalone Error / Not Found Pages */
+.standalone-status-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--background);
+  color: var(--text);
+}
+.standalone-status-card {
+  width: min(480px, 100%);
+  padding: 32px 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  text-align: center;
+  display: grid;
+  gap: 12px;
+}
+.standalone-status-card .eyebrow {
+  margin-bottom: 0;
+}
+.standalone-status-card h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.3;
+}
+.standalone-status-card p {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+.standalone-status-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* Global Onboarding & Password Modals (works across both (portal) and (exam) routes) */
+.first-login-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(15, 23, 42, 0.52);
+}
+.first-login-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 28px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-modal);
+}
+.first-login-modal form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.first-login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.first-login-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: var(--soft-blue);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.first-login-modal h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.first-login-desc {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.first-login-modal label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.first-login-modal .password-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.first-login-modal input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 48px 10px 12px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+.first-login-modal .password-toggle {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.first-login-modal .notice.error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--portal-error-bg);
+  border: 1px solid var(--portal-error-border);
+  color: var(--portal-error);
+  border-radius: var(--radius-md);
+}
+.first-login-modal .notice.error p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.first-login-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+@media (max-width: 640px) {
+  .first-login-modal {
+    width: calc(100vw - 24px);
+    padding: 20px 16px;
+  }
+  .first-login-modal input {
+    font-size: 16px;
   }
 }

@@ -24,12 +24,17 @@ import {
   type BankQuestionInput,
   type GenerateExamInput,
   type ImportExamInput,
+  type ManualRubricInput,
+  type UpdateBankQuestionInput,
 } from './admin.service.ts';
 
 const kindEnum = z.enum(['TRUE_FALSE', 'SINGLE_CHOICE', 'MATCHING', 'SHORT_ANSWER', 'ESSAY']);
 
 const SAFE_IMAGE_SRC =
   /^(?:\/images\/[a-zA-Z0-9._/-]+|\/api\/v1\/uploads\/[0-9a-f-]{36}\.(?:png|jpg|jpeg|webp|gif))$/i;
+
+const SAFE_AUDIO_SRC =
+  /^\/(?:audio\/[a-zA-Z0-9._/-]+|api\/v1\/uploads\/[0-9a-f-]{36}\.(?:mp3|wav|ogg|webm|m4a))$/i;
 
 const richContentSchema = z.object({
   text: z.string().min(1).max(20000),
@@ -44,6 +49,20 @@ const richContentSchema = z.object({
           'Đường dẫn ảnh phải bắt đầu bằng /images/ hoặc /api/v1/uploads/ và không chứa ký tự không hợp lệ.',
         ),
       alt: z.string().max(500),
+    })
+    .optional(),
+  audio: z
+    .object({
+      src: z
+        .string()
+        .max(1000)
+        .refine(
+          (s) => !s.includes('..') && SAFE_AUDIO_SRC.test(s),
+          'Đường dẫn tệp âm thanh phải bắt đầu bằng /audio/ hoặc /api/v1/uploads/ và có định dạng hợp lệ (mp3, wav, ogg, webm, m4a).',
+        ),
+      title: z.string().trim().max(300).optional(),
+      maxPlays: z.number().int().min(1).max(20).optional(),
+      durationSec: z.number().finite().positive().max(7200).optional(),
     })
     .optional(),
   table: z.array(z.array(z.string().max(500))).max(30).optional(),
@@ -79,7 +98,7 @@ const sectionSchema = z.object({
   id: z.number().int().min(1).max(10),
   title: z.string().min(1).max(200),
   instruction: z.string().max(1000).default(''),
-  maxPoints: z.number().finite().nonnegative().max(1000).default(0),
+  maxPoints: z.number().finite().nonnegative().max(2000).default(0),
 });
 
 const paperQuestionSchema = z.object({
@@ -96,7 +115,10 @@ const paperQuestionSchema = z.object({
     .optional(),
   items: z.array(richContentSchema).max(10).optional(),
   input: z
-    .object({ kind: z.enum(['TEXT', 'NUMBER']), maxLength: z.number().int().min(1).max(20000) })
+    .object({
+      kind: z.enum(['TEXT', 'NUMBER', 'AUDIO']),
+      maxLength: z.number().int().min(1).max(20000),
+    })
     .optional(),
   maxPoints: z.number().finite().nonnegative().max(150),
   isPilot: z.boolean().optional(),
@@ -146,11 +168,42 @@ const bankQuestionSchema = z.object({
     .optional(),
   items: z.array(richContentSchema).max(10).optional(),
   input: z
-    .object({ kind: z.enum(['TEXT', 'NUMBER']), maxLength: z.number().int().min(1).max(20000) })
+    .object({
+      kind: z.enum(['TEXT', 'NUMBER', 'AUDIO']),
+      maxLength: z.number().int().min(1).max(20000),
+    })
     .optional(),
   maxPoints: z.number().finite().positive().max(150).optional(),
   solution: solutionSchema,
 });
+
+const updateBankQuestionSchema = z
+  .object({
+    typeCode: z.string().min(2).max(20).optional(),
+    subjectSlug: z.string().min(2).max(60).optional(),
+    kind: kindEnum.optional(),
+    difficulty: difficultyEnum.optional(),
+    topic: z.string().max(200).optional(),
+    tags: z.array(z.string().max(60)).max(20).optional(),
+    prompt: richContentSchema.optional(),
+    statements: z.array(richContentSchema).max(10).nullable().optional(),
+    options: z
+      .array(z.object({ id: z.string().min(1).max(20), content: richContentSchema }))
+      .max(12)
+      .nullable()
+      .optional(),
+    items: z.array(richContentSchema).max(10).nullable().optional(),
+    input: z
+      .object({
+        kind: z.enum(['TEXT', 'NUMBER', 'AUDIO']),
+        maxLength: z.number().int().min(1).max(20000),
+      })
+      .nullable()
+      .optional(),
+    maxPoints: z.number().finite().positive().max(150).optional(),
+    solution: solutionSchema.optional(),
+  })
+  .strict();
 
 const multiEmailSchema = z
   .string()
@@ -241,6 +294,9 @@ export class AdminController {
 
   @Delete('users/:id/google-link')
   unlinkUserGoogle(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền gỡ liên kết tài khoản Google.');
+    }
     return this.admin.unlinkUserGoogle(req.user.id, req.user.roles, id);
   }
 
@@ -256,6 +312,11 @@ export class AdminController {
         fullName: z.string().trim().min(2).max(120),
         password: z.string().min(8).max(128),
         roles: z.array(z.enum(['STUDENT', 'TEACHER', 'ADMIN'])).min(1).max(3),
+        onlineClassId: z
+          .union([z.string().uuid(), z.literal('')])
+          .nullable()
+          .optional()
+          .transform((v) => (v ? v : null)),
         grade: z.number().int().min(10).max(12).nullable().optional(),
         className: z.string().trim().max(30).nullable().optional(),
         dateOfBirth: z.string().trim().max(30).nullable().optional(),
@@ -273,24 +334,30 @@ export class AdminController {
     ) {
       throw new ForbiddenException('Chỉ quản trị viên mới có quyền tạo tài khoản quản trị hoặc giáo viên.');
     }
-    return this.admin.createUser(req.user.id, input);
+    return this.admin.createUser(req.user.id, req.user.roles, input);
   }
 
   @Post('users/bulk-access')
   bulkSetExamAccess(@Req() req: AuthRequest, @Body() body: unknown) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền phân quyền thi hàng loạt.');
+    }
     const input = z
       .object({
         examAccess: z.boolean(),
         grade: z.number().int().min(10).max(12).optional(),
-        className: z.string().trim().min(2).max(20).optional(),
+        className: z
+          .string()
+          .trim()
+          .min(2)
+          .max(30)
+          .transform((s) => s.toUpperCase())
+          .optional(),
         userIds: z.array(z.string().uuid()).max(200).optional(),
         allStudents: z.boolean().optional(),
       })
       .strict()
       .parse(body);
-    if ((input.allStudents || input.grade !== undefined) && !req.user.roles.includes('ADMIN')) {
-      throw new ForbiddenException('Chỉ quản trị viên mới có quyền áp dụng phân quyền theo khối hoặc toàn trường.');
-    }
     return this.admin.bulkSetExamAccess(req.user.id, req.user.roles, input);
   }
 
@@ -337,7 +404,17 @@ export class AdminController {
       .object({
         accessMode: z.enum(['OPEN_TO_ALLOWED', 'RESTRICTED']),
         grades: z.array(z.number().int().min(10).max(12)).max(3).default([]),
-        classNames: z.array(z.string().trim().min(2).max(20)).max(100).default([]),
+        classNames: z
+          .array(
+            z
+              .string()
+              .trim()
+              .min(2)
+              .max(30)
+              .transform((s) => s.toUpperCase()),
+          )
+          .max(100)
+          .default([]),
         userIds: z.array(z.string().uuid()).max(500).default([]),
       })
       .strict()
@@ -352,6 +429,7 @@ export class AdminController {
         type: z.string().max(20).optional(),
         subject: z.string().max(60).optional(),
         published: z.enum(['true', 'false', '']).optional(),
+        lifecycleStatus: z.enum(['DRAFT', 'REVIEW', 'APPROVED', 'PUBLISHED', 'ARCHIVED', '']).optional(),
         q: z.string().max(120).optional(),
       })
       .parse(rawQuery);
@@ -360,6 +438,7 @@ export class AdminController {
         type: query.type || undefined,
         subject: query.subject || undefined,
         published: query.published || undefined,
+        lifecycleStatus: query.lifecycleStatus || undefined,
         q: query.q || undefined,
       },
       req.user.roles,
@@ -399,17 +478,17 @@ export class AdminController {
 
   @Post('exams/:id/clone')
   cloneExam(@Req() req: AuthRequest, @Param('id') id: string) {
-    return this.admin.cloneExam(req.user.id, id);
+    return this.admin.cloneExam(req.user.id, req.user.roles, id);
   }
 
   @Get('exams/:id/export')
-  exportExam(@Param('id') id: string) {
-    return this.admin.exportExamJson(id);
+  exportExam(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.admin.exportExamJson(req.user.id, req.user.roles, id);
   }
 
   @Get('exams/:id/analytics')
-  examAnalytics(@Param('id') id: string) {
-    return this.admin.getExamAnalytics(id);
+  examAnalytics(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.admin.getExamAnalytics(req.user.id, req.user.roles, id);
   }
 
   @Post('exams/import')
@@ -424,11 +503,12 @@ export class AdminController {
         kind: examKindEnum.default('PRACTICE'),
         difficulty: difficultyEnum.default('STANDARD'),
         minutes: z.number().int().min(5).max(300).default(90),
+        maxPoints: z.number().finite().positive().max(2000).optional(),
         published: z.boolean().default(false),
         source: z.string().max(500).optional(),
         description: z.string().max(2000).optional(),
         reviewPolicy: reviewPolicyEnum.optional(),
-        alsoSaveToBank: z.boolean().default(true),
+        alsoSaveToBank: z.boolean().default(false),
         paper: paperSchema.optional(),
         answerKey: z.record(z.string(), solutionSchema).optional(),
         questions: z
@@ -448,7 +528,7 @@ export class AdminController {
               items: z.array(richContentSchema).max(10).optional(),
               input: z
                 .object({
-                  kind: z.enum(['TEXT', 'NUMBER']),
+                  kind: z.enum(['TEXT', 'NUMBER', 'AUDIO']),
                   maxLength: z.number().int().min(1).max(20000),
                 })
                 .optional(),
@@ -466,7 +546,7 @@ export class AdminController {
     if ((input.kind === 'OFFICIAL' || input.kind === 'INTERNAL') && !req.user.roles.includes('ADMIN')) {
       throw new ForbiddenException('Chỉ quản trị viên mới có quyền tạo đề thi chính thức hoặc nội bộ.');
     }
-    return this.admin.importExam(req.user.id, input as ImportExamInput);
+    return this.admin.importExam(req.user.id, req.user.roles, input as ImportExamInput);
   }
 
   @Post('exams/generate')
@@ -490,7 +570,7 @@ export class AdminController {
           .array(
             z.object({
               kind: kindEnum,
-              count: z.number().int().min(0).max(100),
+              count: z.number().int().min(0).max(200),
               difficulty: z
                 .enum(['ALL', 'BASIC', 'STANDARD', 'MEDIUM', 'ADVANCED'])
                 .transform((v) => (v === 'MEDIUM' ? 'STANDARD' : v))
@@ -502,11 +582,18 @@ export class AdminController {
             }),
           )
           .min(1)
-          .max(10),
+          .max(10)
+          .refine(
+            (bp) => {
+              const total = bp.reduce((sum, rule) => sum + rule.count, 0);
+              return total >= 1 && total <= 200;
+            },
+            'Tổng số câu hỏi của ma trận sinh đề phải từ 1 đến 200 câu.',
+          ),
       })
       .strict()
       .parse(body);
-    return this.admin.generateRandomExam(req.user.id, input as GenerateExamInput);
+    return this.admin.generateRandomExam(req.user.id, req.user.roles, input as GenerateExamInput);
   }
 
   @Post('questions/sync-from-exams')
@@ -559,6 +646,17 @@ export class AdminController {
     return this.admin.bulkImportQuestions(req.user.id, input.items as BankQuestionInput[]);
   }
 
+  @Patch('questions/:id')
+  updateQuestion(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const input = updateBankQuestionSchema.parse(body);
+    return this.admin.updateQuestion(
+      req.user.id,
+      req.user.roles,
+      id,
+      input as UpdateBankQuestionInput,
+    );
+  }
+
   @Delete('questions/:id')
   deleteQuestion(@Req() req: AuthRequest, @Param('id') id: string) {
     return this.admin.deleteQuestion(req.user.id, req.user.roles, id);
@@ -571,21 +669,48 @@ export class AdminController {
 
   @Post('questions/:id/restore')
   restoreQuestion(@Req() req: AuthRequest, @Param('id') id: string) {
-    return this.admin.restoreQuestion(req.user.id, id);
+    return this.admin.restoreQuestion(req.user.id, req.user.roles, id);
+  }
+
+  @Get('attempts/stats')
+  getAttemptStats(@Req() req: AuthRequest) {
+    return this.admin.getAttemptStats(req.user.id, req.user.roles);
   }
 
   @Get('attempts')
   listAttempts(@Req() req: AuthRequest, @Query() rawQuery: unknown) {
     const query = z
       .object({
-        limit: z.coerce.number().int().min(1).max(200).default(100),
+        page: z.coerce.number().int().min(1).max(10000).default(1),
+        pageSize: z.coerce.number().int().min(1).max(100).optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
         filter: z.enum(['ALL', 'PENDING', 'GRADED', 'IN_PROGRESS']).default('ALL'),
+        examId: z
+          .string()
+          .trim()
+          .max(120)
+          .regex(/^[a-zA-Z0-9._-]*$/)
+          .optional()
+          .transform((v) => v || undefined),
+        q: z.string().trim().max(120).optional(),
       })
       .parse(rawQuery);
-    return this.admin.listAttempts(query.limit, req.user.id, req.user.roles, query.filter);
+    const effectivePageSize = query.pageSize ?? query.limit ?? 50;
+    return this.admin.listAttempts(
+      {
+        page: query.page,
+        pageSize: effectivePageSize,
+        filter: query.filter,
+        examId: query.examId,
+        q: query.q || undefined,
+      },
+      req.user.id,
+      req.user.roles,
+    );
   }
 
   @Get('attempts/export')
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
   async exportAttempts(
     @Req() req: AuthRequest,
     @Query() rawQuery: unknown,
@@ -594,9 +719,23 @@ export class AdminController {
     const query = z
       .object({
         filter: z.enum(['ALL', 'PENDING', 'GRADED', 'IN_PROGRESS']).default('ALL'),
+        examId: z
+          .string()
+          .trim()
+          .max(120)
+          .regex(/^[a-zA-Z0-9._-]*$/)
+          .optional()
+          .transform((v) => v || undefined),
+        q: z.string().trim().max(120).optional(),
       })
       .parse(rawQuery);
-    const csv = await this.admin.exportAttemptsCsv(req.user.id, req.user.roles, query.filter);
+    const csv = await this.admin.exportAttemptsCsv(
+      req.user.id,
+      req.user.roles,
+      query.filter,
+      query.examId,
+      query.q || undefined,
+    );
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="bang-diem-cham-bai.csv"');
     res.send(csv);
@@ -607,7 +746,7 @@ export class AdminController {
     const query = z
       .object({
         event: z.string().max(80).optional(),
-        page: z.coerce.number().int().min(1).default(1),
+        page: z.coerce.number().int().min(1).max(10000).default(1),
         pageSize: z.coerce.number().int().min(1).max(100).default(30),
       })
       .parse(rawQuery);
@@ -615,11 +754,14 @@ export class AdminController {
   }
 
   @Get('roster')
-  listRoster(@Query() rawQuery: unknown) {
+  listRoster(@Req() req: AuthRequest, @Query() rawQuery: unknown) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ quản trị viên mới có quyền xem danh sách tra cứu học sinh.');
+    }
     const query = z
       .object({
         q: z.string().max(120).optional(),
-        page: z.coerce.number().int().min(1).default(1),
+        page: z.coerce.number().int().min(1).max(10000).default(1),
         pageSize: z.coerce.number().int().min(1).max(100).default(30),
       })
       .parse(rawQuery);
@@ -627,6 +769,7 @@ export class AdminController {
   }
 
   @Post('roster/bulk')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   bulkUpsertRoster(@Req() req: AuthRequest, @Body() body: unknown) {
     if (!req.user.roles.includes('ADMIN')) {
       throw new ForbiddenException('Chỉ quản trị viên mới có quyền nhập danh sách tra cứu học sinh.');
@@ -653,7 +796,7 @@ export class AdminController {
     if (!req.user.roles.includes('ADMIN')) {
       throw new ForbiddenException('Chỉ quản trị viên mới có quyền xóa danh sách tra cứu học sinh.');
     }
-    return this.admin.deleteRosterItem(id);
+    return this.admin.deleteRosterItem(req.user.id, id);
   }
 
   @Get('enrollment-requests')
@@ -664,6 +807,25 @@ export class AdminController {
       })
       .parse(rawQuery);
     return this.admin.listEnrollmentRequests(req.user.id, req.user.roles, query.status);
+  }
+
+  @Post('enrollment-requests/bulk-review')
+  bulkReviewEnrollments(@Req() req: AuthRequest, @Body() body: unknown) {
+    const input = z
+      .object({
+        ids: z.array(z.string().uuid()).min(1).max(100),
+        action: z.enum(['APPROVE', 'REJECT']),
+        note: z.string().trim().max(400).optional(),
+      })
+      .strict()
+      .parse(body);
+    return this.admin.bulkReviewEnrollmentRequests(
+      req.user.id,
+      req.user.roles,
+      input.ids,
+      input.action,
+      input.note,
+    );
   }
 
   @Post('enrollment-requests/:id/approve')
@@ -690,20 +852,20 @@ export class AdminController {
     const rubricItemSchema = z
       .object({
         criterionId: z.string().min(1).max(60),
-        criterionTitle: z.string().min(1).max(200),
+        criterionTitle: z.string().min(1).max(200).optional(),
         level: z.union([z.literal(4), z.literal(3), z.literal(2), z.literal(1), z.literal(0)]),
-        levelLabel: z.string().min(1).max(60),
+        levelLabel: z.string().min(1).max(60).optional(),
         points: z.number().finite().min(0).max(150),
-        maxPoints: z.number().finite().min(0).max(150),
+        maxPoints: z.number().finite().min(0).max(150).optional(),
       })
       .strict();
     const rubricSchema = z
       .object({
         rubricId: z.string().min(1).max(80),
-        totalPoints: z.number().finite().min(0).max(150),
-        maxPoints: z.number().finite().min(0).max(150),
-        bandLevel: z.union([z.literal(4), z.literal(3), z.literal(2), z.literal(1)]),
-        bandLabel: z.string().min(1).max(120),
+        totalPoints: z.number().finite().min(0).max(150).optional(),
+        maxPoints: z.number().finite().min(0).max(150).optional(),
+        bandLevel: z.union([z.literal(4), z.literal(3), z.literal(2), z.literal(1)]).optional(),
+        bandLabel: z.string().min(1).max(120).optional(),
         items: z.array(rubricItemSchema).min(1).max(20),
       })
       .strict();
@@ -719,6 +881,7 @@ export class AdminController {
           .record(z.string().min(1).max(100), rubricSchema.nullable())
           .optional(),
         reason: z.string().trim().max(500).optional(),
+        expectedRevision: z.number().int().min(0).optional(),
       })
       .strict()
       .parse(body);
@@ -728,8 +891,9 @@ export class AdminController {
       id,
       input.scores,
       input.comments ?? {},
-      input.rubrics ?? {},
+      (input.rubrics ?? {}) as Record<string, ManualRubricInput | null>,
       input.reason,
+      input.expectedRevision,
     );
   }
 }

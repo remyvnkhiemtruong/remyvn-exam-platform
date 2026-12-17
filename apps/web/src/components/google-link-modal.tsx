@@ -54,6 +54,10 @@ export function GoogleLinkModal({ user }: { user: User }) {
           : '/contests';
       const res = await api<{ url: string }>(
         `/auth/google/link-url?next=${encodeURIComponent(next)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ next }),
+        },
       );
       window.location.assign(res.url);
     } catch (err) {
@@ -83,14 +87,14 @@ export function GoogleLinkModal({ user }: { user: User }) {
       <Dialog.Portal>
         <Dialog.Overlay className="first-login-overlay" />
         <Dialog.Content
-          className="first-login-modal"
+          className="portal-shell first-login-modal"
           onEscapeKeyDown={(e) => e.preventDefault()}
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
         >
           <div style={{ display: 'grid', gap: '12px' }}>
             <Dialog.Title asChild>
-              <h2 id="google-link-title">Liên kết tài khoản Google</h2>
+              <h2>Liên kết tài khoản Google</h2>
             </Dialog.Title>
             <Dialog.Description asChild>
               <p className="first-login-desc">

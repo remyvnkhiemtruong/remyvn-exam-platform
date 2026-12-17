@@ -10,7 +10,7 @@ import { AuthGuard } from './auth.guard.ts';
 export class AuthController {
   constructor(@Inject(AuthService) private auth: AuthService) {}
   @Post('login')
-  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   login(@Req() req: Request, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
     const input = z
       .object({ username: z.string().trim().min(1).max(80), password: z.string().min(1).max(200) })
@@ -60,7 +60,7 @@ export class AuthController {
     return this.auth.listPublicClasses();
   }
   @Post('register-temp')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   registerTemp(@Body() body: unknown) {
     const input = z
       .object({
@@ -71,5 +71,17 @@ export class AuthController {
       .strict()
       .parse(body);
     return this.auth.registerTempStudent(input);
+  }
+  @Post('enrollment-requests')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @UseGuards(AuthGuard)
+  requestEnrollment(@Req() req: AuthRequest, @Body() body: unknown) {
+    const input = z
+      .object({
+        onlineClassId: z.string().uuid('Vui lòng chọn lớp học.'),
+      })
+      .strict()
+      .parse(body);
+    return this.auth.requestClassEnrollment(req.user.id, input.onlineClassId);
   }
 }

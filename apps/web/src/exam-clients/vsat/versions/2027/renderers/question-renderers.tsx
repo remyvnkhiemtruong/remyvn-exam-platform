@@ -1,15 +1,26 @@
 'use client';
+import { useRef } from 'react';
 import type { AnswerValue, Passage, Question } from '@/lib/types';
 import { wordCount } from '../../../../../../../../packages/exam-core/src/index.ts';
-import { RichContent, stripLeadingPrefix } from './rich-content';
+import { HSCASpeakingRecorder } from '@/exam-clients/hsca/HSCAMedia';
+import { RichContent, stripLeadingPrefix, type AudioPlaybackContext } from './rich-content';
 
 const STATEMENT_PREFIX_RE =
-  /^\s*(?:(?:\d+|[a-zA-Z])[.):]|\((?:\d+|[a-zA-Z])\)(?:[.:]|(?!\s+(?:(?:và|hoặc|or|and)(?:\s|$)|[+=*/\-<>])))|ý\s*\d+\s*[:.)])\s+(?=\S)/i;
-const OPTION_PREFIX_RE =
-  /^\s*(?:[A-Ha-h][.):]|\([A-Ha-h]\)(?:[.:]|(?!\s+(?:(?:và|hoặc|or|and)(?:\s|$)|[+=*/\-<>]))))\s+(?=\S)/i;
+  /^\s*(?:\d+[.):]|[a-d][.)]|\((?:\d+|[a-d])\)[.:]|ý\s*\d+\s*[:.)])\s+(?=\S)/i;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function optionPrefixRegex(id: string): RegExp {
+  const normalized = id.trim().toUpperCase();
+  if (!normalized) return /(?!)/;
+  const escaped = escapeRegExp(normalized);
+  return new RegExp(`^\\s*(?:${escaped}[.)]|\\(${escaped}\\)[.:])\\s+(?=\\S)`);
+}
 
 function cleanSelectLabel(id: string, rawText?: string): string {
-  const stripped = (rawText ?? '').replace(OPTION_PREFIX_RE, '').trim();
+  const stripped = (rawText ?? '').replace(optionPrefixRegex(id), '').trim();
   if (!stripped || /[$\\]/.test(stripped)) {
     return `${id}. Phương án ${id}`;
   }
@@ -22,9 +33,17 @@ export interface RendererProps {
   value: AnswerValue;
   onChange: (value: AnswerValue) => void;
   disabled: boolean;
+  attemptId?: string;
+  audioContext?: AudioPlaybackContext;
 }
 
-export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: RendererProps) {
+export function VSATTrueFalseTable({
+  question: q,
+  value,
+  onChange,
+  disabled,
+  audioContext,
+}: RendererProps) {
   const statements = q.statements ?? [];
   const values: (boolean | null)[] = Array.from({ length: statements.length }, (_, idx) =>
     Array.isArray(value) && typeof value[idx] === 'boolean' ? value[idx] : null,
@@ -62,7 +81,10 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
               ))}
               <td>
                 <strong>{i + 1}. </strong>
-                <RichContent content={stripLeadingPrefix(statement, STATEMENT_PREFIX_RE)} />
+                <RichContent
+                  content={stripLeadingPrefix(statement, STATEMENT_PREFIX_RE)}
+                  audioContext={audioContext}
+                />
               </td>
             </tr>
           ))}
@@ -72,7 +94,13 @@ export function VSATTrueFalseTable({ question: q, value, onChange, disabled }: R
   );
 }
 
-export function VSATSingleChoice({ question: q, value, onChange, disabled }: RendererProps) {
+export function VSATSingleChoice({
+  question: q,
+  value,
+  onChange,
+  disabled,
+  audioContext,
+}: RendererProps) {
   const options = q.options ?? [];
   return (
     <fieldset className="single-choice" disabled={disabled}>
@@ -88,7 +116,10 @@ export function VSATSingleChoice({ question: q, value, onChange, disabled }: Ren
           />
           <span>
             <strong>{o.id}. </strong>
-            <RichContent content={stripLeadingPrefix(o.content, OPTION_PREFIX_RE)} />
+            <RichContent
+              content={stripLeadingPrefix(o.content, optionPrefixRegex(o.id))}
+              audioContext={audioContext}
+            />
           </span>
         </label>
       ))}
@@ -96,7 +127,13 @@ export function VSATSingleChoice({ question: q, value, onChange, disabled }: Ren
   );
 }
 
-export function VSATMatchingDropdown({ question: q, value, onChange, disabled }: RendererProps) {
+export function VSATMatchingDropdown({
+  question: q,
+  value,
+  onChange,
+  disabled,
+  audioContext,
+}: RendererProps) {
   const items = q.items ?? [];
   const options = q.options ?? [];
   const values: (string | null)[] = Array.from({ length: items.length }, (_, idx) =>
@@ -119,7 +156,10 @@ export function VSATMatchingDropdown({ question: q, value, onChange, disabled }:
                   {items[i] && (
                     <>
                       <strong>{i + 1}. </strong>
-                      <RichContent content={stripLeadingPrefix(items[i]!, STATEMENT_PREFIX_RE)} />
+                      <RichContent
+                        content={stripLeadingPrefix(items[i]!, STATEMENT_PREFIX_RE)}
+                        audioContext={audioContext}
+                      />
                     </>
                   )}
                 </td>
@@ -128,7 +168,11 @@ export function VSATMatchingDropdown({ question: q, value, onChange, disabled }:
                     <>
                       <strong>{options[i]!.id}. </strong>
                       <RichContent
-                        content={stripLeadingPrefix(options[i]!.content, OPTION_PREFIX_RE)}
+                        content={stripLeadingPrefix(
+                          options[i]!.content,
+                          optionPrefixRegex(options[i]!.id),
+                        )}
+                        audioContext={audioContext}
                       />
                     </>
                   )}
@@ -168,30 +212,99 @@ export function VSATMatchingDropdown({ question: q, value, onChange, disabled }:
 }
 
 export function VSATShortAnswer({ question: q, value, onChange, disabled }: RendererProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const current = typeof value === 'string' ? value : '';
+  const maxLength = q.input?.maxLength ?? 200;
+  const isNumeric = q.input?.kind === 'NUMBER';
+
+  function insertSymbol(sym: string) {
+    if (disabled) return;
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? current.length;
+    const next = `${current.slice(0, start)}${sym}${current.slice(end)}`;
+    if (next.length > maxLength) return;
+    onChange(next);
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        const pos = start + sym.length;
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
   return (
     <div className="short-answer-wrap">
-      <label className="short-answer">
-        Câu trả lời:
-        <input
-          disabled={disabled}
-          aria-label={`Trả lời ngắn câu ${q.number}`}
-          type="text"
-          inputMode={q.input?.kind === 'NUMBER' ? 'decimal' : 'text'}
-          placeholder={q.input?.kind === 'NUMBER' ? 'VD: -2,5 hoặc 3/4' : 'Nhập đáp án ngắn...'}
-          value={typeof value === 'string' ? value : ''}
-          maxLength={q.input?.maxLength ?? 200}
-          onChange={(e) => onChange(e.target.value)}
-          autoComplete="off"
-        />
-      </label>
-      {q.input?.kind === 'NUMBER' && (
-        <p className="short-answer-hint">Nhập số nguyên, số thập phân hoặc phân số (VD: 12, -0.5, 3/4).</p>
+      <div className="short-answer-row">
+        <label className="short-answer">
+          Câu trả lời:
+          <input
+            ref={inputRef}
+            disabled={disabled}
+            aria-label={`Trả lời ngắn câu ${q.number}`}
+            type="text"
+            inputMode="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder={isNumeric ? 'VD: -2,5 hoặc 3/4' : 'Nhập đáp án ngắn...'}
+            value={current}
+            maxLength={maxLength}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        </label>
+        {isNumeric && (
+          <div className="short-answer-helpers" role="group" aria-label="Phím tắt ký hiệu số">
+            <button
+              type="button"
+              className="short-answer-helper-btn"
+              disabled={disabled}
+              aria-label="Chèn dấu trừ"
+              onClick={() => insertSymbol('-')}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="short-answer-helper-btn"
+              disabled={disabled}
+              aria-label="Chèn dấu phân số"
+              onClick={() => insertSymbol('/')}
+            >
+              /
+            </button>
+          </div>
+        )}
+      </div>
+      {isNumeric && (
+        <p className="short-answer-hint">
+          Nhập số nguyên, số thập phân hoặc phân số (VD: 12, -0.5, 3/4).
+        </p>
       )}
     </div>
   );
 }
 
-export function VSATEssayEditor({ question: q, value, onChange, disabled }: RendererProps) {
+export function VSATEssayEditor({
+  question: q,
+  value,
+  onChange,
+  disabled,
+  attemptId,
+}: RendererProps) {
+  if (q.input?.kind === 'AUDIO') {
+    return (
+      <HSCASpeakingRecorder
+        attemptId={attemptId}
+        questionId={q.id}
+        value={typeof value === 'string' && value.trim() ? value : undefined}
+        disabled={disabled}
+        onUploaded={(audioUrl) => onChange(audioUrl)}
+      />
+    );
+  }
   const text = typeof value === 'string' ? value : '';
   const maxLength = q.input?.maxLength ?? 20000;
   return (
@@ -211,14 +324,20 @@ export function VSATEssayEditor({ question: q, value, onChange, disabled }: Rend
   );
 }
 
-export function VSATReadingPassage({ passage }: { passage: Passage }) {
+export function VSATReadingPassage({
+  passage,
+  audioContext,
+}: {
+  passage: Passage;
+  audioContext?: AudioPlaybackContext;
+}) {
   return (
     <div className="reading-passage">
       <strong>
         <em>{passage.instruction}</em>
       </strong>
       <blockquote>
-        <RichContent content={passage.content} />
+        <RichContent content={passage.content} audioContext={audioContext} />
       </blockquote>
       {passage.citation && <p className="passage-citation">{passage.citation}</p>}
     </div>

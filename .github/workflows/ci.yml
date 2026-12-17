@@ -2,9 +2,13 @@ name: Checks
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -12,6 +16,17 @@ jobs:
         with: { node-version: 24 }
       - name: Require a real generated lockfile
         run: test -f pnpm-lock.yaml || (echo 'Run pnpm install in a network-enabled environment and commit pnpm-lock.yaml first.' && exit 1)
+      - name: Validate deployment scripts and Compose config
+        env:
+          POSTGRES_PASSWORD: ci-validation-placeholder
+          APP_DB_PASSWORD: ci-validation-placeholder
+          PUBLIC_IP: 127.0.0.1
+          ACCOUNTS_ENV: /dev/null
+        run: |
+          for script in infrastructure/deploy/*.sh; do
+            bash -n "$script"
+          done
+          docker compose -f infrastructure/deploy/compose.yml --profile tools config -q
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:generate
       - run: pnpm lint

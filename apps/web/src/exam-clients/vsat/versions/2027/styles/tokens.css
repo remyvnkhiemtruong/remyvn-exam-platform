@@ -12,4 +12,15 @@
   --room-partial: #fff0c2;
   --room-flag: #dc2626;
   --room-current: #1d5bbf;
+  --background: #ffffff;
+  --surface: #ffffff;
+  --surface-muted: #f4f4f5;
+  --text: #111827;
+  --muted: #4b5563;
+  --border: #cbd5e1;
+  --border-control: #76859b;
+  --primary: #1e3a5f;
+  --primary-hover: #162d4a;
+  --on-primary: #ffffff;
+  --portal-error: #b91c1c;
 }

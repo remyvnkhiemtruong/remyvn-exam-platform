@@ -36,8 +36,8 @@ export class GoogleController {
   @ApiCookieAuth('exam_session')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseGuards(AdminGuard)
-  @Get('admin/google/auth-url')
-  authUrl(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response) {
+  @Post('admin/google/auth-url')
+  authUrlPost(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response) {
     if (!req.user.roles.includes('ADMIN')) {
       throw new ForbiddenException('Chỉ quản trị viên mới có quyền kết nối tài khoản Google hệ thống.');
     }
@@ -45,15 +45,22 @@ export class GoogleController {
   }
 
   @ApiCookieAuth('exam_session')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 120, ttl: 60000 } })
   @UseGuards(AuthGuard)
-  @Get('auth/google/link-url')
-  userLinkUrl(
+  @Post('auth/google/link-url')
+  userLinkUrlPost(
     @Req() req: AuthRequest,
-    @Query('next') nextPath: string | undefined,
+    @Query('next') queryNext: string | undefined,
+    @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this.google.buildUserLinkAuthUrl(req.user.id, nextPath, res);
+    const parsed = z
+      .object({
+        next: z.string().trim().max(200).optional(),
+      })
+      .strict()
+      .parse(body ?? {});
+    return this.google.buildUserLinkAuthUrl(req.user.id, queryNext ?? parsed.next, res);
   }
 
   @Get('admin/google/callback')

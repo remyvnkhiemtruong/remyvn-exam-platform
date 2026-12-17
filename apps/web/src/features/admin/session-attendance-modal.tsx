@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTimeShort } from '@/lib/format';
+import { Dialog } from '@/components/ui/dialog';
 
 type AttendanceItem = {
   attendanceId: string | null;
@@ -66,6 +67,8 @@ type SessionAttendanceResponse = {
   items: AttendanceItem[];
   unmatched: UnmatchedParticipant[];
 };
+
+const CSV_FORMULA_PREFIX_RE = /^[\s\t\r\n]*[=+\-@]|^[\t\r\n]/;
 
 function formatDuration(seconds: number): string {
   if (seconds <= 0) return '0 phút';
@@ -139,20 +142,6 @@ export function SessionAttendanceModal({
     setLinkTargets({});
   }, [open, classId, sessionId]);
 
-  useEffect(() => {
-    if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open, busy, onClose]);
-
   const filteredItems = useMemo(() => {
     const all = attendanceQuery.data?.items ?? [];
     const q = search.trim().toLowerCase();
@@ -168,8 +157,6 @@ export function SessionAttendanceModal({
     });
   }, [attendanceQuery.data?.items, search, statusFilter]);
 
-  if (!open || !classId || !sessionId) return null;
-
   async function refreshAttendance() {
     await queryClient.invalidateQueries({
       queryKey: ['admin-session-attendance', classId, sessionId],
@@ -178,9 +165,13 @@ export function SessionAttendanceModal({
   }
 
   async function handleSyncMeet() {
+    if (!classId || !sessionId) return;
     const parsedMin = Number(minMinutesDraft);
     if (!Number.isInteger(parsedMin) || parsedMin < 1 || parsedMin > 240) {
-      setNotice({ kind: 'error', text: 'Ngưỡng thời gian điểm danh phải là số nguyên từ 1 đến 240 phút.' });
+      setNotice({
+        kind: 'error',
+        text: 'Ngưỡng thời gian điểm danh phải là số nguyên từ 1 đến 240 phút.',
+      });
       return;
     }
     setBusy(true);
@@ -197,6 +188,10 @@ export function SessionAttendanceModal({
       }>(`/admin/online-classes/${classId}/sessions/${sessionId}/google-sync-attendance`, {
         method: 'POST',
         body: JSON.stringify({ minAttendanceMinutes: parsedMin }),
+        signal:
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(90_000)
+            : undefined,
       });
       await refreshAttendance();
       const peopleHint =
@@ -226,6 +221,7 @@ export function SessionAttendanceModal({
     status: AttendanceItem['status'],
     studentName: string,
   ) {
+    if (!classId || !sessionId) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -249,6 +245,7 @@ export function SessionAttendanceModal({
   }
 
   async function handleLinkUnmatched(un: UnmatchedParticipant) {
+    if (!classId || !sessionId) return;
     const targetUserId = linkTargets[un.id];
     if (!targetUserId) {
       setNotice({ kind: 'error', text: 'Vui lòng chọn học sinh tương ứng trước khi ghép.' });
@@ -279,7 +276,13 @@ export function SessionAttendanceModal({
   function handleExportCsv() {
     const data = attendanceQuery.data;
     if (!data) return;
-    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const esc = (v: string | number) => {
+      let s = String(v);
+      if (CSV_FORMULA_PREFIX_RE.test(s)) {
+        s = `'${s}`;
+      }
+      return `"${s.replace(/"/g, '""')}"`;
+    };
     const header = [
       'STT',
       'Họ và tên',
@@ -323,319 +326,326 @@ export function SessionAttendanceModal({
   const minMins = data?.session.minAttendanceMinutes ?? 30;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Điểm danh buổi học Google Meet"
-      className="portal-modal-overlay"
-      onClick={() => {
-        if (!busy) onClose();
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !busy) onClose();
       }}
+      size="xl"
+      hideHeader
+      preventDismiss={busy}
+      title={data ? `Điểm danh: ${data.session.title}` : 'Điểm danh buổi học Google Meet'}
     >
-      <div
-        className="portal-modal-card"
-        style={{ maxWidth: '1000px', width: '96vw' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="admin-modal-head">
-          <div>
-            <h2>{data ? data.session.title : 'Đang tải bảng điểm danh...'}</h2>
-            {data && (
-              <div className="admin-sub">
-                {classTitle} · {formatDateTimeShort(data.session.startsAt)} · Ngưỡng ≥ {minMins}{' '}
-                phút
-                {data.session.attendanceSyncedAt
-                  ? ` · Đồng bộ ${formatDateTimeShort(data.session.attendanceSyncedAt)}`
-                  : ' · Chưa đồng bộ Meet'}
-              </div>
-            )}
-          </div>
+      <div className="admin-modal-head">
+        <div>
+          <h2>{data ? data.session.title : 'Đang tải bảng điểm danh...'}</h2>
+          {data && (
+            <div className="admin-sub">
+              {classTitle} · {formatDateTimeShort(data.session.startsAt)} · Ngưỡng ≥ {minMins}{' '}
+              phút
+              {data.session.attendanceSyncedAt
+                ? ` · Đồng bộ ${formatDateTimeShort(data.session.attendanceSyncedAt)}`
+                : ' · Chưa đồng bộ Meet'}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onClose}
+          disabled={busy}
+          aria-label="Đóng cửa sổ điểm danh"
+        >
+          <X size={18} aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Sync & Export Toolbar */}
+      <div className="admin-inline-bar" style={{ marginBottom: '12px' }}>
+        <div className="admin-actions-inline">
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '0.84rem',
+              color: 'var(--muted)',
+            }}
+          >
+            <span>Tối thiểu (phút)</span>
+            <input
+              type="number"
+              min={1}
+              max={240}
+              className="admin-input"
+              style={{ width: '72px', padding: '5px 8px' }}
+              value={minMinutesDraft}
+              onChange={(e) => setMinMinutesDraft(e.target.value)}
+            />
+          </label>
           <button
             type="button"
-            className="icon-button"
-            onClick={onClose}
-            disabled={busy}
-            aria-label="Đóng cửa sổ điểm danh"
+            className="button button-primary button-small"
+            disabled={busy || !googleConnected}
+            onClick={() => void handleSyncMeet()}
+            title={
+              googleConnected
+                ? 'Lấy danh sách thời gian tham gia thực tế từ Google Meet REST API'
+                : 'Cần kết nối tài khoản Google trước'
+            }
           >
-            <X size={18} aria-hidden="true" />
+            <RefreshCw size={14} aria-hidden="true" />{' '}
+            {busy ? 'Đang đồng bộ...' : 'Đồng bộ Meet'}
           </button>
         </div>
+        <button
+          type="button"
+          className="button button-secondary button-small"
+          disabled={!data || !data.items.length}
+          onClick={handleExportCsv}
+        >
+          <Download size={14} aria-hidden="true" /> Xuất CSV
+        </button>
+      </div>
 
-        {/* Sync & Export Toolbar */}
-        <div className="admin-inline-bar" style={{ marginBottom: '12px' }}>
-          <div className="admin-actions-inline">
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                fontSize: '0.84rem',
-                color: 'var(--muted)',
-              }}
-            >
-              <span>Tối thiểu (phút)</span>
-              <input
-                type="number"
-                min={1}
-                max={240}
-                className="admin-input"
-                style={{ width: '72px', padding: '5px 8px' }}
-                value={minMinutesDraft}
-                onChange={(e) => setMinMinutesDraft(e.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              className="button button-primary button-small"
-              disabled={busy || !googleConnected}
-              onClick={() => void handleSyncMeet()}
-              title={
-                googleConnected
-                  ? 'Lấy danh sách thời gian tham gia thực tế từ Google Meet REST API'
-                  : 'Cần kết nối tài khoản Google trước'
-              }
-            >
-              <RefreshCw size={14} aria-hidden="true" />{' '}
-              {busy ? 'Đang đồng bộ...' : 'Đồng bộ Meet'}
-            </button>
-          </div>
+      {!googleConnected && (
+        <div role="status" className="admin-notice admin-notice-error" style={{ marginBottom: '12px' }}>
+          Chưa kết nối tài khoản Google hệ thống. Bạn vẫn có thể chấm điểm danh thủ công bên dưới.
+        </div>
+      )}
+
+      {notice && (
+        <div
+          role={notice.kind === 'error' ? 'alert' : 'status'}
+          className={`admin-notice admin-notice-${notice.kind}`}
+          style={{ marginBottom: '12px' }}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {attendanceQuery.isPending ? (
+        <p className="admin-sub">Đang tải dữ liệu điểm danh...</p>
+      ) : attendanceQuery.error ? (
+        <div role="alert" className="admin-notice admin-notice-error">
+          {attendanceQuery.error.message}{' '}
           <button
             type="button"
             className="button button-secondary button-small"
-            disabled={!data || !data.items.length}
-            onClick={handleExportCsv}
+            style={{ marginLeft: '8px' }}
+            onClick={() => void attendanceQuery.refetch()}
           >
-            <Download size={14} aria-hidden="true" /> Xuất CSV
+            Thử lại
           </button>
         </div>
+      ) : data ? (
+        <>
+          <p className="admin-sub" style={{ margin: '0 0 12px' }}>
+            Chuyên cần: <strong style={{ color: 'var(--text)' }}>{data.stats.attendanceRate}%</strong> (
+            {data.stats.presentCount}/{data.stats.totalStudents} có mặt)
+            {data.stats.unmatchedCount > 0
+              ? ` · ${data.stats.unmatchedCount} người chưa khớp hồ sơ`
+              : ''}
+          </p>
 
-        {!googleConnected && (
-          <div role="status" className="admin-notice admin-notice-error" style={{ marginBottom: '12px' }}>
-            Chưa kết nối tài khoản Google hệ thống. Bạn vẫn có thể chấm điểm danh thủ công bên dưới.
-          </div>
-        )}
-
-        {notice && (
-          <div
-            role={notice.kind === 'error' ? 'alert' : 'status'}
-            className={`admin-notice admin-notice-${notice.kind}`}
-            style={{ marginBottom: '12px' }}
-          >
-            {notice.text}
-          </div>
-        )}
-
-        {attendanceQuery.isPending ? (
-          <p className="admin-sub">Đang tải dữ liệu điểm danh...</p>
-        ) : attendanceQuery.error ? (
-          <div role="alert" className="admin-notice admin-notice-error">
-            {attendanceQuery.error.message}
-          </div>
-        ) : data ? (
-          <>
-            <p className="admin-sub" style={{ margin: '0 0 12px' }}>
-              Chuyên cần: <strong style={{ color: 'var(--text)' }}>{data.stats.attendanceRate}%</strong> (
-              {data.stats.presentCount}/{data.stats.totalStudents} có mặt)
-              {data.stats.unmatchedCount > 0
-                ? ` · ${data.stats.unmatchedCount} người chưa khớp hồ sơ`
-                : ''}
-            </p>
-
-            {/* Unmatched Google Meet participants */}
-            {data.unmatched.length > 0 && (
-              <div
-                style={{
-                  borderTop: '1px solid var(--border)',
-                  borderBottom: '1px solid var(--border)',
-                  padding: '12px 0',
-                  marginBottom: '14px',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: '0.88rem', marginBottom: '4px' }}>
-                  Chưa khớp hồ sơ ({data.unmatched.length})
-                </div>
-                <p className="admin-sub" style={{ margin: '0 0 10px' }}>
-                  Chọn học sinh tương ứng để lưu ghép Google Meet cho các buổi sau.
-                </p>
-                <div style={{ display: 'grid', gap: '8px' }}>
-                  {data.unmatched.map((un) => (
-                    <div
-                      key={un.id}
-                      className="admin-actions-inline"
-                      style={{ justifyContent: 'space-between' }}
-                    >
-                      <div>
-                        <strong>{un.meetDisplayName}</strong>
-                        <div className="admin-sub">
-                          {formatDuration(un.durationSeconds)} · {formatClock(un.firstJoinedAt)}–
-                          {formatClock(un.lastLeftAt)} ({un.joinCount} lượt)
-                        </div>
-                      </div>
-                      <div className="admin-actions-inline">
-                        <select
-                          className="admin-select"
-                          style={{ minWidth: '210px' }}
-                          value={linkTargets[un.id] ?? ''}
-                          onChange={(e) =>
-                            setLinkTargets((prev) => ({ ...prev, [un.id]: e.target.value }))
-                          }
-                        >
-                          <option value="">-- Chọn học sinh --</option>
-                          {data.items.map((st) => (
-                            <option key={st.userId} value={st.userId}>
-                              {st.fullName} ({st.className || st.username})
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          disabled={busy || !linkTargets[un.id]}
-                          onClick={() => void handleLinkUnmatched(un)}
-                        >
-                          Ghép
-                        </button>
+          {/* Unmatched Google Meet participants */}
+          {data.unmatched.length > 0 && (
+            <div
+              style={{
+                borderTop: '1px solid var(--border)',
+                borderBottom: '1px solid var(--border)',
+                padding: '12px 0',
+                marginBottom: '14px',
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: '0.88rem', marginBottom: '4px' }}>
+                Chưa khớp hồ sơ ({data.unmatched.length})
+              </div>
+              <p className="admin-sub" style={{ margin: '0 0 10px' }}>
+                Chọn học sinh tương ứng để lưu ghép Google Meet cho các buổi sau.
+              </p>
+              <div style={{ display: 'grid', gap: '8px' }}>
+                {data.unmatched.map((un) => (
+                  <div
+                    key={un.id}
+                    className="admin-actions-inline"
+                    style={{ justifyContent: 'space-between' }}
+                  >
+                    <div>
+                      <strong>{un.meetDisplayName}</strong>
+                      <div className="admin-sub">
+                        {formatDuration(un.durationSeconds)} · {formatClock(un.firstJoinedAt)}–
+                        {formatClock(un.lastLeftAt)} ({un.joinCount} lượt)
                       </div>
                     </div>
-                  ))}
-                </div>
+                    <div className="admin-actions-inline" style={{ maxWidth: '100%', minWidth: 0 }}>
+                      <select
+                        className="admin-select"
+                        aria-label="Chọn học sinh để ghép với người tham gia Meet"
+                        style={{ width: '100%', maxWidth: '100%', minWidth: 0 }}
+                        value={linkTargets[un.id] ?? ''}
+                        onChange={(e) =>
+                          setLinkTargets((prev) => ({ ...prev, [un.id]: e.target.value }))
+                        }
+                      >
+                        <option value="">-- Chọn học sinh --</option>
+                        {data.items.map((st) => (
+                          <option key={st.userId} value={st.userId}>
+                            {st.fullName} ({st.className || st.username})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        disabled={busy || !linkTargets[un.id]}
+                        onClick={() => void handleLinkUnmatched(un)}
+                      >
+                        Ghép
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
-            )}
-
-            {/* Filter subtabs + search */}
-            <div className="admin-subtabs" role="tablist" aria-label="Lọc trạng thái điểm danh">
-              {(
-                [
-                  ['ALL', `Tất cả (${data.items.length})`],
-                  ['PRESENT', `Có mặt (${data.stats.presentCount})`],
-                  ['PARTIAL', `Chưa đủ giờ (${data.stats.partialCount})`],
-                  ['ABSENT', `Vắng (${data.stats.absentCount})`],
-                  ['EXCUSED', `Có phép (${data.stats.excusedCount})`],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === val}
-                  className="admin-subtab"
-                  onClick={() => setStatusFilter(val)}
-                >
-                  {label}
-                </button>
-              ))}
             </div>
+          )}
 
-            <div style={{ position: 'relative', maxWidth: '300px', marginBottom: '12px' }}>
-              <Search
-                size={14}
-                aria-hidden="true"
-                style={{
-                  position: 'absolute',
-                  left: '10px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  color: 'var(--muted)',
-                }}
-              />
-              <input
-                className="admin-input"
-                style={{ paddingLeft: '30px' }}
-                placeholder="Tìm tên, tài khoản, lớp..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
+          {/* Filter subtabs + search */}
+          <div className="admin-subtabs" role="tablist" aria-label="Lọc trạng thái điểm danh">
+            {(
+              [
+                ['ALL', `Tất cả (${data.items.length})`],
+                ['PRESENT', `Có mặt (${data.stats.presentCount})`],
+                ['PARTIAL', `Chưa đủ giờ (${data.stats.partialCount})`],
+                ['ABSENT', `Vắng (${data.stats.absentCount})`],
+                ['EXCUSED', `Có phép (${data.stats.excusedCount})`],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === val}
+                className="admin-subtab"
+                onClick={() => setStatusFilter(val)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-            {/* Roster Table */}
-            <div className="admin-table-wrap" style={{ maxHeight: '400px', overflowY: 'auto' }}>
-              <table className="admin-table">
-                <thead>
-                  <tr>
-                    <th>Học sinh</th>
-                    <th>Google Meet</th>
-                    <th>Thời lượng</th>
-                    <th>Trạng thái</th>
-                    <th>Điều chỉnh</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredItems.map((item) => {
-                    const meta = STATUS_META[item.status];
-                    return (
-                      <tr key={item.userId}>
-                        <td>
-                          <strong>{item.fullName}</strong>
-                          <div className="admin-sub">
-                            {item.username}
-                            {item.className ? ` · ${item.className}` : ''}
-                          </div>
-                        </td>
-                        <td>
-                          {item.meetDisplayName ? (
-                            <>
-                              <div>{item.meetDisplayName}</div>
-                              <div className="admin-sub">
-                                {formatClock(item.firstJoinedAt)}–{formatClock(item.lastLeftAt)} (
-                                {item.joinCount} lượt)
-                              </div>
-                            </>
-                          ) : (
-                            <span className="admin-sub">—</span>
-                          )}
-                        </td>
-                        <td>
-                          <strong>{formatDuration(item.durationSeconds)}</strong>
-                          {item.durationSeconds > 0 && item.durationSeconds < minMins * 60 && (
+          <div style={{ position: 'relative', maxWidth: '300px', marginBottom: '12px' }}>
+            <Search
+              size={14}
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                left: '10px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--muted)',
+              }}
+            />
+            <input
+              className="admin-input"
+              aria-label="Tìm kiếm học sinh trong danh sách điểm danh"
+              style={{ paddingLeft: '30px' }}
+              placeholder="Tìm tên, tài khoản, lớp..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          {/* Roster Table */}
+          <div className="admin-table-wrap" style={{ maxHeight: '400px', overflowY: 'auto' }}>
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Học sinh</th>
+                  <th>Google Meet</th>
+                  <th>Thời lượng</th>
+                  <th>Trạng thái</th>
+                  <th>Điều chỉnh</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredItems.map((item) => {
+                  const meta = STATUS_META[item.status];
+                  return (
+                    <tr key={item.userId}>
+                      <td>
+                        <strong>{item.fullName}</strong>
+                        <div className="admin-sub">
+                          {item.username}
+                          {item.className ? ` · ${item.className}` : ''}
+                        </div>
+                      </td>
+                      <td>
+                        {item.meetDisplayName ? (
+                          <>
+                            <div>{item.meetDisplayName}</div>
                             <div className="admin-sub">
-                              Thiếu {Math.ceil((minMins * 60 - item.durationSeconds) / 60)} phút
+                              {formatClock(item.firstJoinedAt)}–{formatClock(item.lastLeftAt)} (
+                              {item.joinCount} lượt)
                             </div>
-                          )}
-                        </td>
-                        <td>
-                          <span className={`admin-tag ${meta.tagClass}`}>{meta.label}</span>
-                          {item.source === 'MANUAL' && (
-                            <div className="admin-sub">Thủ công</div>
-                          )}
-                        </td>
-                        <td>
-                          <div className="admin-seg-control" role="group" aria-label={`Điểm danh ${item.fullName}`}>
-                            {(
-                              [
-                                ['PRESENT', 'Có mặt'],
-                                ['EXCUSED', 'Có phép'],
-                                ['ABSENT', 'Vắng'],
-                              ] as const
-                            ).map(([st, lbl]) => (
-                              <button
-                                key={st}
-                                type="button"
-                                aria-pressed={item.status === st}
-                                disabled={busy || item.status === st}
-                                onClick={() => void handleManualStatus(item.userId, st, item.fullName)}
-                              >
-                                {lbl}
-                              </button>
-                            ))}
+                          </>
+                        ) : (
+                          <span className="admin-sub">—</span>
+                        )}
+                      </td>
+                      <td>
+                        <strong>{formatDuration(item.durationSeconds)}</strong>
+                        {item.durationSeconds > 0 && item.durationSeconds < minMins * 60 && (
+                          <div className="admin-sub">
+                            Thiếu {Math.ceil((minMins * 60 - item.durationSeconds) / 60)} phút
                           </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {!filteredItems.length && (
-                    <tr>
-                      <td colSpan={5} className="admin-table-empty">
-                        <ClipboardCheck size={16} aria-hidden="true" /> Không có học sinh phù hợp bộ
-                        lọc.
+                        )}
+                      </td>
+                      <td>
+                        <span className={`admin-tag ${meta.tagClass}`}>{meta.label}</span>
+                        {item.source === 'MANUAL' && <div className="admin-sub">Thủ công</div>}
+                      </td>
+                      <td>
+                        <div
+                          className="admin-seg-control"
+                          role="group"
+                          aria-label={`Điểm danh ${item.fullName}`}
+                        >
+                          {(
+                            [
+                              ['PRESENT', 'Có mặt'],
+                              ['EXCUSED', 'Có phép'],
+                              ['ABSENT', 'Vắng'],
+                            ] as const
+                          ).map(([st, lbl]) => (
+                            <button
+                              key={st}
+                              type="button"
+                              aria-pressed={item.status === st}
+                              disabled={busy || item.status === st}
+                              onClick={() => void handleManualStatus(item.userId, st, item.fullName)}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
                       </td>
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </>
-        ) : null}
-      </div>
-    </div>
+                  );
+                })}
+                {!filteredItems.length && (
+                  <tr>
+                    <td colSpan={5} className="admin-table-empty">
+                      <ClipboardCheck size={16} aria-hidden="true" /> Không có học sinh phù hợp bộ
+                      lọc.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : null}
+    </Dialog>
   );
 }

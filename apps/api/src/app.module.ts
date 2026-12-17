@@ -26,10 +26,26 @@ import { DiscussionController } from './discussions/discussion.controller.ts';
 import { NotificationService } from './notifications/notification.service.ts';
 import { NotificationController } from './notifications/notification.controller.ts';
 @Module({
+  providers: [
+    {
+      provide: RedisThrottlerStorage,
+      useFactory: () => new RedisThrottlerStorage(),
+    },
+  ],
+  exports: [RedisThrottlerStorage],
+})
+class ThrottlerStorageModule {}
+
+@Module({
   imports: [
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60000, limit: 240 }],
-      storage: new RedisThrottlerStorage(),
+    ThrottlerStorageModule,
+    ThrottlerModule.forRootAsync({
+      imports: [ThrottlerStorageModule],
+      inject: [RedisThrottlerStorage],
+      useFactory: (storage: RedisThrottlerStorage) => ({
+        throttlers: [{ ttl: 60_000, limit: 240 }],
+        storage,
+      }),
     }),
   ],
   controllers: [

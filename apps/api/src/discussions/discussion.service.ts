@@ -7,7 +7,10 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
-import { selectedPaper } from '../../../../packages/exam-core/src/sections.ts';
+import { evaluateCanReviewAttempt } from '../common/review-policy.ts';
+import { NotificationService } from '../notifications/notification.service.ts';
+import { isStudentEligibleForClass } from '../online-classes/online-class.service.ts';
+import { currentPaper, selectedPaper } from '../../../../packages/exam-core/src/sections.ts';
 import type { Paper, SectionPhase } from '../../../../packages/types/src/index.ts';
 
 export interface CreateDiscussionInput {
@@ -139,7 +142,10 @@ function serializeThreadDetail(t: PopulatedThread) {
 
 @Injectable()
 export class DiscussionService {
-  constructor(@Inject(DbService) private db: DbService) {}
+  constructor(
+    @Inject(DbService) private db: DbService,
+    @Inject(NotificationService) private notifications: NotificationService,
+  ) {}
 
   private async getTeacherClassIds(userId: string): Promise<string[]> {
     const rows = await this.db.onlineClassTeacher.findMany({
@@ -155,22 +161,111 @@ export class DiscussionService {
   ): Promise<Prisma.DiscussionThreadWhereInput> {
     if (actorRoles.includes('ADMIN')) return {};
     const classIds = await this.getTeacherClassIds(actorId);
-    return {
-      OR: [
-        { teacherId: actorId },
-        {
-          teacherId: null,
-          OR: [
-            { onlineClassId: null },
-            ...(classIds.length > 0 ? [{ onlineClassId: { in: classIds } }] : []),
-          ],
+    const orClauses: Prisma.DiscussionThreadWhereInput[] = [{ teacherId: actorId }];
+    if (classIds.length > 0) {
+      // Allow teachers to always access threads belonging to their assigned classes regardless of teacherId
+      orClauses.push({ onlineClassId: { in: classIds } });
+      // Restrict unassigned general threads to teachers whose classes include the student
+      orClauses.push({
+        teacherId: null,
+        onlineClassId: null,
+        student: {
+          classMemberships: {
+            some: { classId: { in: classIds } },
+          },
         },
-      ],
-    };
+      });
+    }
+    return { OR: orClauses };
+  }
+
+  private async notifyStaffForDiscussion(
+    tx: Prisma.TransactionClient,
+    thread: {
+      id: string;
+      studentId: string;
+      teacherId: string | null;
+      onlineClassId: string | null;
+      title: string;
+    },
+    studentName: string,
+    content: string,
+    isNewThread: boolean,
+  ) {
+    let recipientIds: string[] = [];
+    if (thread.teacherId) {
+      const activeTeacher = await tx.user.findFirst({
+        where: { id: thread.teacherId, active: true },
+        select: { id: true },
+      });
+      if (activeTeacher) {
+        recipientIds = [activeTeacher.id];
+      }
+    }
+    if (recipientIds.length === 0 && thread.onlineClassId) {
+      const classTeachers = await tx.onlineClassTeacher.findMany({
+        where: { classId: thread.onlineClassId, user: { active: true } },
+        select: { userId: true },
+      });
+      recipientIds = classTeachers.map((t) => t.userId);
+    }
+    if (recipientIds.length === 0) {
+      const admins = await tx.user.findMany({
+        where: { active: true, roles: { has: 'ADMIN' } },
+        select: { id: true },
+      });
+      recipientIds = admins.map((a) => a.id);
+    }
+    const filteredRecipients = Array.from(new Set(recipientIds)).filter(
+      (uid) => uid !== thread.studentId,
+    );
+    if (filteredRecipients.length === 0) return;
+
+    await this.notifications.createForUsers(
+      filteredRecipients,
+      {
+        type: 'DISCUSSION_REPLY',
+        title: isNewThread
+          ? `Thắc mắc mới từ ${studentName}: ${thread.title}`
+          : `${studentName} vừa phản hồi: ${thread.title}`,
+        body: content.slice(0, 180),
+        href: '/admin?tab=discussions',
+      },
+      tx,
+    );
   }
 
   async listRecipients(studentId: string) {
-    const [teachers, memberships] = await Promise.all([
+    const actor = await this.db.user.findUnique({
+      where: { id: studentId },
+      select: { id: true, active: true, roles: true, examAccess: true, grade: true, className: true },
+    });
+    if (!actor || !actor.active) {
+      throw new ForbiddenException('Tài khoản không hợp lệ hoặc đã bị khóa.');
+    }
+    const isStaff = actor.roles.includes('ADMIN') || actor.roles.includes('TEACHER');
+
+    const memberships = await this.db.onlineClassMember.findMany({
+      where: { userId: studentId, onlineClass: { published: true } },
+      include: {
+        onlineClass: {
+          select: { id: true, title: true, subjectName: true, teacherName: true },
+        },
+      },
+    });
+    if (!isStaff && !actor.examAccess && memberships.length === 0) {
+      const directGrant = await this.db.examAccessGrant.findFirst({
+        where: { userId: studentId },
+        select: { id: true },
+      });
+      if (!directGrant) {
+        throw new ForbiddenException(
+          'Tài khoản của bạn chưa được cấp quyền truy cập lớp học hoặc đề thi.',
+        );
+      }
+    }
+
+    const [teachers, publishedClasses] = await Promise.all([
       this.db.user.findMany({
         where: {
           active: true,
@@ -179,15 +274,37 @@ export class DiscussionService {
         orderBy: { fullName: 'asc' },
         select: { id: true, fullName: true, roles: true },
       }),
-      this.db.onlineClassMember.findMany({
-        where: { userId: studentId, onlineClass: { published: true } },
-        include: {
-          onlineClass: {
-            select: { id: true, title: true, subjectName: true, teacherName: true },
-          },
-        },
-      }),
+      isStaff || actor.examAccess
+        ? this.db.onlineClass.findMany({
+            where: { published: true },
+            orderBy: { startsAt: 'asc' },
+            select: {
+              id: true,
+              title: true,
+              subjectName: true,
+              teacherName: true,
+              accessMode: true,
+              allowedGrades: true,
+              allowedClasses: true,
+            },
+          })
+        : Promise.resolve([]),
     ]);
+
+    const memberIds = new Set(memberships.map((m) => m.onlineClass.id));
+    const classMap = new Map(
+      memberships.map((m) => [m.onlineClass.id, m.onlineClass]),
+    );
+    for (const cls of publishedClasses) {
+      if (isStaff || isStudentEligibleForClass(cls, actor, memberIds.has(cls.id))) {
+        classMap.set(cls.id, {
+          id: cls.id,
+          title: cls.title,
+          subjectName: cls.subjectName,
+          teacherName: cls.teacherName,
+        });
+      }
+    }
 
     return {
       teachers: teachers.map((t) => ({
@@ -195,7 +312,7 @@ export class DiscussionService {
         fullName: t.fullName,
         isAdmin: t.roles.includes('ADMIN') && !t.roles.includes('TEACHER'),
       })),
-      classes: memberships.map((m) => m.onlineClass),
+      classes: Array.from(classMap.values()),
     };
   }
 
@@ -255,6 +372,39 @@ export class DiscussionService {
       throw new BadRequestException('Vui lòng nhập nội dung câu hỏi thắc mắc.');
     }
 
+    const actor = await this.db.user.findUnique({
+      where: { id: studentId },
+      select: {
+        id: true,
+        fullName: true,
+        active: true,
+        roles: true,
+        examAccess: true,
+        grade: true,
+        className: true,
+      },
+    });
+    if (!actor || !actor.active) {
+      throw new ForbiddenException('Tài khoản không hợp lệ hoặc đã bị khóa.');
+    }
+    const isStaff = actor.roles.includes('ADMIN') || actor.roles.includes('TEACHER');
+    if (!isStaff && !actor.examAccess) {
+      const enrolledClassCount = await this.db.onlineClassMember.count({
+        where: { userId: studentId, onlineClass: { published: true } },
+      });
+      if (enrolledClassCount === 0) {
+        const directGrant = await this.db.examAccessGrant.findFirst({
+          where: { userId: studentId },
+          select: { id: true },
+        });
+        if (!directGrant) {
+          throw new ForbiddenException(
+            'Tài khoản của bạn chưa được cấp quyền truy cập lớp học hoặc đề thi.',
+          );
+        }
+      }
+    }
+
     const teacherId: string | null = input.teacherId?.trim() || null;
     if (teacherId) {
       const teacher = await this.db.user.findFirst({
@@ -274,10 +424,19 @@ export class DiscussionService {
     if (onlineClassId) {
       const cls = await this.db.onlineClass.findFirst({
         where: { id: onlineClassId, published: true },
-        select: { id: true },
+        select: {
+          id: true,
+          accessMode: true,
+          allowedGrades: true,
+          allowedClasses: true,
+          members: { where: { userId: studentId }, select: { id: true } },
+        },
       });
       if (!cls) {
         throw new BadRequestException('Lớp học trực tuyến được chọn không tồn tại.');
+      }
+      if (!isStaff && !isStudentEligibleForClass(cls, actor, cls.members.length > 0)) {
+        throw new ForbiddenException('Bạn không thuộc danh sách học sinh của lớp học trực tuyến này.');
       }
     }
 
@@ -296,7 +455,15 @@ export class DiscussionService {
             select: {
               paper: true,
               examId: true,
-              exam: { select: { id: true, title: true } },
+              exam: {
+                select: {
+                  id: true,
+                  title: true,
+                  reviewPolicy: true,
+                  answersPublished: true,
+                  releaseAt: true,
+                },
+              },
             },
           },
         },
@@ -305,10 +472,24 @@ export class DiscussionService {
       if (attempt.userId !== studentId) {
         throw new ForbiddenException('Bạn không có quyền gửi thắc mắc từ bài làm này.');
       }
-      if (attempt.mode !== 'PRACTICE') {
-        throw new ForbiddenException(
-          'Chỉ được gửi câu hỏi thắc mắc trực tiếp trong chế độ luyện tập.',
+      if (attempt.status === 'IN_PROGRESS') {
+        if (attempt.mode !== 'PRACTICE') {
+          throw new ForbiddenException(
+            'Không thể gửi câu hỏi thắc mắc trực tiếp trong lúc đang thi chính thức.',
+          );
+        }
+      } else {
+        const reviewAllowed = await evaluateCanReviewAttempt(
+          this.db,
+          attempt.version.exam,
+          attempt.contestId,
+          { isAdmin: false, isStaff: false, userId: studentId },
         );
+        if (!reviewAllowed) {
+          throw new ForbiddenException(
+            'Chỉ được gửi thắc mắc từ bài thi đã công bố đáp án hoặc đang trong chế độ luyện tập.',
+          );
+        }
       }
 
       attemptId = attempt.id;
@@ -324,27 +505,47 @@ export class DiscussionService {
       }
 
       const rawPaper = attempt.version.paper as unknown as Paper;
+      // While IN_PROGRESS on sectioned exams, strictly resolve via currentPaper() so locked future sections never leak!
       const activePaper = attempt.phase
-        ? selectedPaper(rawPaper, attempt.phase as unknown as SectionPhase)
+        ? attempt.status === 'IN_PROGRESS'
+          ? currentPaper(rawPaper, attempt.phase as unknown as SectionPhase)
+          : selectedPaper(rawPaper, attempt.phase as unknown as SectionPhase)
         : rawPaper;
 
       if (input.questionId?.trim()) {
         const q = (activePaper.questions ?? []).find((item) => item.id === input.questionId!.trim());
         if (!q) {
-          throw new BadRequestException('Câu hỏi không thuộc đề luyện tập này.');
+          throw new BadRequestException('Câu hỏi không thuộc phần đề thi hiện tại.');
         }
         questionId = q.id;
         questionNumber = q.number;
-        const promptParts = [q.prompt?.text?.trim(), q.prompt?.formula?.trim()].filter(Boolean);
-        questionExcerpt = promptParts.join('\n').slice(0, 600);
+        const rawText = q.prompt?.text?.trim() ?? '';
+        const rawFormula = q.prompt?.formula?.trim() ?? '';
+        const formattedFormula = rawFormula
+          ? rawFormula.startsWith('$')
+            ? rawFormula
+            : `$$${rawFormula}$$`
+          : '';
+        if (rawText && formattedFormula) {
+          const combined = `${rawText}\n${formattedFormula}`;
+          if (combined.length <= 600) {
+            questionExcerpt = combined;
+          } else if (formattedFormula.length + 4 <= 600) {
+            questionExcerpt = `${rawText.slice(0, 600 - formattedFormula.length - 2).trimEnd()}…\n${formattedFormula}`;
+          } else {
+            questionExcerpt = rawText.slice(0, 600);
+          }
+        } else {
+          questionExcerpt = (rawText || formattedFormula).slice(0, 600);
+        }
         if (!resolvedTitle) {
           resolvedTitle = `Thắc mắc Câu ${q.number} — ${attempt.version.exam.title}`.slice(0, 200);
         }
       } else if (!resolvedTitle) {
-        resolvedTitle = `Thắc mắc đề luyện tập — ${attempt.version.exam.title}`.slice(0, 200);
+        resolvedTitle = `Thắc mắc đề thi — ${attempt.version.exam.title}`.slice(0, 200);
       }
 
-      // If student already started a thread for this exact practice question, append to keep Q&A tidy
+      // If student already started a thread for this exact attempt question, append to keep Q&A tidy
       if (questionId) {
         const existing = await this.db.discussionThread.findFirst({
           where: { studentId, attemptId, questionId },
@@ -361,11 +562,13 @@ export class DiscussionService {
                 content,
               },
             });
-            return tx.discussionThread.update({
+            const thread = await tx.discussionThread.update({
               where: { id: existing.id },
               data: { status: 'OPEN', lastMessageAt: now },
               include: THREAD_INCLUDE,
             });
+            await this.notifyStaffForDiscussion(tx, thread, actor.fullName, content, false);
+            return thread;
           });
           return { ...serializeThreadDetail(updated), appended: true };
         }
@@ -401,6 +604,7 @@ export class DiscussionService {
         },
         include: THREAD_INCLUDE,
       });
+      await this.notifyStaffForDiscussion(tx, thread, actor.fullName, content, true);
       await tx.auditLog.create({
         data: {
           userId: studentId,
@@ -438,11 +642,13 @@ export class DiscussionService {
           content: clean,
         },
       });
-      return tx.discussionThread.update({
+      const thread = await tx.discussionThread.update({
         where: { id: threadId },
         data: { status: 'OPEN', lastMessageAt: now },
         include: THREAD_INCLUDE,
       });
+      await this.notifyStaffForDiscussion(tx, thread, thread.student.fullName, clean, false);
+      return thread;
     });
     return serializeThreadDetail(updated);
   }
@@ -463,6 +669,21 @@ export class DiscussionService {
       include: THREAD_INCLUDE,
     });
     return serializeThreadDetail(updated);
+  }
+
+  async statsForAdmin(actorId: string, actorRoles: string[]) {
+    const scopeWhere = await this.buildAdminScopeWhere(actorId, actorRoles);
+    const counts = await this.db.discussionThread.groupBy({
+      by: ['status'],
+      where: scopeWhere,
+      _count: { _all: true },
+    });
+    const countMap = new Map(counts.map((c) => [c.status, c._count._all]));
+    return {
+      openCount: countMap.get('OPEN') ?? 0,
+      answeredCount: countMap.get('ANSWERED') ?? 0,
+      resolvedCount: countMap.get('RESOLVED') ?? 0,
+    };
   }
 
   async listForAdmin(
@@ -564,9 +785,9 @@ export class DiscussionService {
     });
     if (!existing) throw new NotFoundException('Không tìm thấy cuộc trao đổi hoặc bạn không có quyền trả lời.');
 
-    const authorRole = actorRoles.includes('ADMIN') && !actorRoles.includes('TEACHER')
-      ? 'ADMIN'
-      : 'TEACHER';
+    const isAdmin = actorRoles.includes('ADMIN');
+    const authorRole = isAdmin && !actorRoles.includes('TEACHER') ? 'ADMIN' : 'TEACHER';
+    const responderLabel = isAdmin ? 'Quản trị viên' : 'Giáo viên';
     const now = new Date();
     const updated = await this.db.$transaction(async (tx) => {
       await tx.discussionMessage.create({
@@ -594,15 +815,16 @@ export class DiscussionService {
           metadata: { authorRole },
         },
       });
-      await tx.notification.create({
-        data: {
+      await this.notifications.createForUser(
+        {
           userId: thread.studentId,
           type: 'DISCUSSION_REPLY',
-          title: `Giáo viên đã trả lời: ${thread.title}`,
+          title: `${responderLabel} đã trả lời: ${thread.title}`,
           body: clean.slice(0, 180),
-          href: '/discussions',
+          href: `/discussions?thread=${threadId}`,
         },
-      });
+        tx,
+      );
       return thread;
     });
     return serializeThreadDetail(updated);

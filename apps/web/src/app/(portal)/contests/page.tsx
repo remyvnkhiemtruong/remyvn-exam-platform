@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
@@ -8,6 +8,8 @@ import { ArrowRight, Calendar, Lock, Search, X } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
+import { EnrollmentStatusBanner } from '@/components/enrollment-status-banner';
+import { Dialog } from '@/components/ui/dialog';
 import { formatDateTimeShort, formatSessionRange, isAlwaysOpenIso } from '@/lib/format';
 
 type PublicContest = {
@@ -38,6 +40,7 @@ type ScoreboardResponse = {
     className: string;
     score: number;
     maxPoints: number;
+    pendingManual?: boolean;
     elapsedSeconds: number;
     submittedAt: string | null;
   }>;
@@ -47,6 +50,16 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m} phút ${String(s).padStart(2, '0')} giây`;
+}
+
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const hms = [hours, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+  return days > 0 ? `${days} ngày ${hms}` : hms;
 }
 
 export default function ContestsPage() {
@@ -59,27 +72,20 @@ export default function ContestsPage() {
   const isStaff = Boolean(
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
   );
+  const hasEnrollmentBannerOnly = Boolean(
+    user.data &&
+      !isStaff &&
+      user.data.accessScope === 'NONE' &&
+      ((user.data.enrollmentRequests ?? []).some((r) => r.status === 'PENDING') ||
+        (user.data.enrolledClassCount ?? 0) === 0),
+  );
   useEffect(() => {
     if (isStaff) router.replace('/admin');
   }, [isStaff, router]);
 
-  useEffect(() => {
-    if (!scoreboardContest) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setScoreboardContest(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [scoreboardContest]);
-
   const contests = useQuery({
     queryKey: ['public-contests'],
-    queryFn: () => api<{ items: PublicContest[] }>('/contests'),
+    queryFn: () => api<{ serverTime?: string; items: PublicContest[] }>('/contests'),
     enabled: !!user.data && !isStaff && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
     refetchInterval: 30000,
   });
@@ -90,7 +96,63 @@ export default function ContestsPage() {
     enabled: Boolean(scoreboardContest?.id),
   });
 
-  const rawItems = contests.data?.items ?? [];
+  // Server-anchored live countdown for timed UPCOMING / RUNNING contests
+  const offsetRef = useRef(0);
+  const transitionedRef = useRef<Set<string>>(new Set());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!contests.data?.serverTime) return;
+    const parsed = Date.parse(contests.data.serverTime);
+    if (!Number.isNaN(parsed)) {
+      offsetRef.current = parsed - Date.now();
+      setNowMs(parsed);
+    }
+  }, [contests.data?.serverTime]);
+
+  const rawItems = useMemo(() => contests.data?.items ?? [], [contests.data?.items]);
+  const hasTimedContest = useMemo(
+    () =>
+      rawItems.some(
+        (c) =>
+          c.status === 'UPCOMING' ||
+          (c.status === 'RUNNING' && !isAlwaysOpenIso(c.endsAt)),
+      ),
+    [rawItems],
+  );
+
+  useEffect(() => {
+    if (!hasTimedContest) return;
+    const id = window.setInterval(() => {
+      const nextNow = Date.now() + offsetRef.current;
+      setNowMs(nextNow);
+      let shouldRefetch = false;
+      for (const c of rawItems) {
+        if (c.status === 'UPCOMING' && nextNow >= Date.parse(c.startsAt)) {
+          const key = `${c.id}:start`;
+          if (!transitionedRef.current.has(key)) {
+            transitionedRef.current.add(key);
+            shouldRefetch = true;
+          }
+        } else if (
+          c.status === 'RUNNING' &&
+          !isAlwaysOpenIso(c.endsAt) &&
+          nextNow > Date.parse(c.endsAt)
+        ) {
+          const key = `${c.id}:end`;
+          if (!transitionedRef.current.has(key)) {
+            transitionedRef.current.add(key);
+            shouldRefetch = true;
+          }
+        }
+      }
+      if (shouldRefetch) {
+        void contests.refetch();
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hasTimedContest, rawItems, contests]);
+
   const hasPrivateContests = rawItems.some((c) => c.isPrivate);
   const allItems = rawItems.filter((c) => {
     if (hidePrivate && c.isPrivate) return false;
@@ -155,6 +217,8 @@ export default function ContestsPage() {
         )}
       </div>
 
+      {user.data && <EnrollmentStatusBanner user={user.data} />}
+
       {user.isPending ? (
         <div className="skeleton-list" role="status" aria-label="Đang kiểm tra tài khoản">
           <div className="skeleton-row" />
@@ -184,19 +248,25 @@ export default function ContestsPage() {
       ) : contests.error ? (
         <Failure message={contests.error.message} onRetry={() => void contests.refetch()} />
       ) : !contests.data?.items.length ? (
-        <Empty
-          icon={<Calendar size={32} aria-hidden="true" />}
-          title={
-            (user.data.accessScope ? user.data.accessScope === 'NONE' : user.data.examAccess === false)
-              ? 'Tài khoản chưa được cấp quyền tham gia kỳ thi'
-              : 'Chưa có kỳ thi nào'
-          }
-          description={
-            (user.data.accessScope ? user.data.accessScope === 'NONE' : user.data.examAccess === false)
-              ? 'Liên hệ giáo viên hoặc quản trị viên để được cấp quyền làm đề.'
-              : 'Kỳ thi sẽ hiển thị tại đây khi có lịch mới.'
-          }
-        />
+        hasEnrollmentBannerOnly ? null : (
+          <Empty
+            icon={<Calendar size={32} aria-hidden="true" />}
+            title={
+              (user.data.accessScope
+                ? user.data.accessScope === 'NONE'
+                : user.data.examAccess === false)
+                ? 'Tài khoản chưa được cấp quyền tham gia kỳ thi'
+                : 'Chưa có kỳ thi nào'
+            }
+            description={
+              (user.data.accessScope
+                ? user.data.accessScope === 'NONE'
+                : user.data.examAccess === false)
+                ? 'Liên hệ giáo viên hoặc quản trị viên để được cấp quyền làm đề.'
+                : 'Kỳ thi sẽ hiển thị tại đây khi có lịch mới.'
+            }
+          />
+        )
       ) : hasFilter && !allItems.length ? (
         <Empty
           icon={<Search size={32} aria-hidden="true" />}
@@ -232,37 +302,49 @@ export default function ContestsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {running.map((c) => (
-                      <tr key={c.id}>
-                        <td>
-                          <strong>{c.title}</strong>
-                          <div className="portal-table-sub">{renderContestMeta(c)}</div>
-                          {c.description && <div className="portal-table-sub">{c.description}</div>}
-                        </td>
-                        <td>
-                          <div>
-                            {isAlwaysOpenIso(c.endsAt)
-                              ? 'Mở tự do'
-                              : `Đến ${formatDateTimeShort(c.endsAt)}`}
-                          </div>
-                          {c.timeLimitMinutes && (
-                            <div className="portal-table-sub">{c.timeLimitMinutes} phút</div>
-                          )}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {c.examId ? (
-                            <Link
-                              className="button button-primary button-small"
-                              href={`/exams/${c.examId}`}
-                            >
-                              Vào thi <ArrowRight size={14} aria-hidden="true" />
-                            </Link>
-                          ) : (
-                            <span className="portal-table-sub">Chưa gắn đề</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {running.map((c) => {
+                      const alwaysOpen = isAlwaysOpenIso(c.endsAt);
+                      const remainingMs = !alwaysOpen ? Date.parse(c.endsAt) - nowMs : null;
+                      return (
+                        <tr key={c.id}>
+                          <td data-label="Kỳ thi">
+                            <strong>{c.title}</strong>
+                            <div className="portal-table-sub">{renderContestMeta(c)}</div>
+                            {c.description && <div className="portal-table-sub">{c.description}</div>}
+                          </td>
+                          <td data-label="Thời gian">
+                            <div>
+                              {alwaysOpen
+                                ? 'Mở tự do'
+                                : `Đến ${formatDateTimeShort(c.endsAt)}`}
+                            </div>
+                            {remainingMs !== null && remainingMs > 0 && (
+                              <div
+                                className="portal-table-sub"
+                                style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}
+                              >
+                                Còn lại: {formatCountdown(remainingMs)}
+                              </div>
+                            )}
+                            {c.timeLimitMinutes && (
+                              <div className="portal-table-sub">{c.timeLimitMinutes} phút</div>
+                            )}
+                          </td>
+                          <td data-label="Thao tác" style={{ textAlign: 'right' }}>
+                            {c.examId ? (
+                              <Link
+                                className="button button-primary button-small"
+                                href={`/exams/${c.examId}?contestId=${encodeURIComponent(c.id)}`}
+                              >
+                                Vào thi <ArrowRight size={14} aria-hidden="true" />
+                              </Link>
+                            ) : (
+                              <span className="portal-table-sub">Chưa gắn đề</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -284,33 +366,44 @@ export default function ContestsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {upcoming.map((c) => (
-                      <tr key={c.id}>
-                        <td>
-                          <strong>{c.title}</strong>
-                          <div className="portal-table-sub">{renderContestMeta(c)}</div>
-                          {c.description && <div className="portal-table-sub">{c.description}</div>}
-                        </td>
-                        <td>
-                          <div>{formatSessionRange(c.startsAt, c.endsAt)}</div>
-                          {c.timeLimitMinutes && (
-                            <div className="portal-table-sub">{c.timeLimitMinutes} phút</div>
-                          )}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {c.examId ? (
-                            <Link
-                              className="button button-secondary button-small"
-                              href={`/exams/${c.examId}`}
-                            >
-                              Phòng chờ
-                            </Link>
-                          ) : (
-                            <span className="portal-table-sub">Chờ giờ mở</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {upcoming.map((c) => {
+                      const waitMs = Date.parse(c.startsAt) - nowMs;
+                      return (
+                        <tr key={c.id}>
+                          <td data-label="Kỳ thi">
+                            <strong>{c.title}</strong>
+                            <div className="portal-table-sub">{renderContestMeta(c)}</div>
+                            {c.description && <div className="portal-table-sub">{c.description}</div>}
+                          </td>
+                          <td data-label="Thời gian">
+                            <div>{formatSessionRange(c.startsAt, c.endsAt)}</div>
+                            {waitMs > 0 && (
+                              <div
+                                className="portal-table-sub"
+                                style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}
+                              >
+                                Mở sau: {formatCountdown(waitMs)}
+                              </div>
+                            )}
+                            {c.timeLimitMinutes && (
+                              <div className="portal-table-sub">{c.timeLimitMinutes} phút</div>
+                            )}
+                          </td>
+                          <td data-label="Trạng thái" style={{ textAlign: 'right' }}>
+                            {c.examId ? (
+                              <Link
+                                className="button button-secondary button-small"
+                                href={`/exams/${c.examId}?contestId=${encodeURIComponent(c.id)}`}
+                              >
+                                Phòng chờ
+                              </Link>
+                            ) : (
+                              <span className="portal-table-sub">Chờ giờ mở</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -334,15 +427,15 @@ export default function ContestsPage() {
                   <tbody>
                     {ended.map((c) => (
                       <tr key={c.id}>
-                        <td>
+                        <td data-label="Kỳ thi">
                           <strong>{c.title}</strong>
                           <div className="portal-table-sub">{renderContestMeta(c)}</div>
                           {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
-                        <td>
+                        <td data-label="Thời gian">
                           <div>{formatSessionRange(c.startsAt, c.endsAt)}</div>
                         </td>
-                        <td style={{ textAlign: 'right' }}>
+                        <td data-label="Thao tác" style={{ textAlign: 'right' }}>
                           <div
                             className="portal-table-badges"
                             style={{ justifyContent: 'flex-end' }}
@@ -350,7 +443,7 @@ export default function ContestsPage() {
                             {c.virtualAvailable && c.examId && (
                               <Link
                                 className="button button-secondary button-small"
-                                href={`/exams/${c.examId}`}
+                                href={`/exams/${c.examId}?contestId=${encodeURIComponent(c.id)}`}
                               >
                                 Luyện tập
                               </Link>
@@ -379,85 +472,90 @@ export default function ContestsPage() {
         </div>
       )}
 
-      {scoreboardContest && (
+      <Dialog
+        open={Boolean(scoreboardContest)}
+        onOpenChange={(open) => {
+          if (!open) setScoreboardContest(null);
+        }}
+        size="lg"
+        hideHeader
+        title={scoreboardContest ? `Bảng xếp hạng · ${scoreboardContest.title}` : 'Bảng xếp hạng'}
+      >
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Bảng xếp hạng ${scoreboardContest.title}`}
-          className="portal-modal-overlay"
-          onClick={() => setScoreboardContest(null)}
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            marginBottom: '16px',
+          }}
         >
-          <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '12px',
-                marginBottom: '16px',
-              }}
-            >
-              <div>
-                <h2 style={{ margin: 0, fontSize: '1.15rem' }}>{scoreboardContest.title}</h2>
-                <div className="portal-table-sub">Bảng xếp hạng</div>
-              </div>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Đóng bảng xếp hạng"
-                onClick={() => setScoreboardContest(null)}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            {scoreboardQuery.isPending ? (
-              <p className="detail-mode-note">Đang tải bảng xếp hạng...</p>
-            ) : scoreboardQuery.error ? (
-              <Failure
-                message={scoreboardQuery.error.message}
-                onRetry={() => void scoreboardQuery.refetch()}
-              />
-            ) : !scoreboardQuery.data?.entries.length ? (
-              <p className="detail-mode-note">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
-            ) : (
-              <div className="portal-table-wrap">
-                <table className="portal-table portal-table-cards">
-                  <thead>
-                    <tr>
-                      <th>Hạng</th>
-                      <th>Thí sinh</th>
-                      <th>Lớp</th>
-                      <th>Điểm</th>
-                      <th>Thời gian</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {scoreboardQuery.data.entries.map((row) => (
-                      <tr key={`${row.rank}-${row.username}`}>
-                        <td>
-                          <strong>#{row.rank}</strong>
-                        </td>
-                        <td>
-                          <strong>{row.fullName}</strong>
-                          <div className="portal-table-sub">{row.username}</div>
-                        </td>
-                        <td>{row.className || '—'}</td>
-                        <td>
-                          <strong>
-                            {row.score} / {row.maxPoints}
-                          </strong>
-                        </td>
-                        <td>{formatDuration(row.elapsedSeconds)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>{scoreboardContest?.title}</h2>
+            <div className="portal-table-sub">Bảng xếp hạng</div>
           </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Đóng bảng xếp hạng"
+            onClick={() => setScoreboardContest(null)}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
         </div>
-      )}
+
+        {scoreboardQuery.isPending ? (
+          <p className="detail-mode-note">Đang tải bảng xếp hạng...</p>
+        ) : scoreboardQuery.error ? (
+          <Failure
+            message={scoreboardQuery.error.message}
+            onRetry={() => void scoreboardQuery.refetch()}
+          />
+        ) : !scoreboardQuery.data?.entries.length ? (
+          <p className="detail-mode-note">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
+        ) : (
+          <div className="portal-table-wrap">
+            <table className="portal-table portal-table-cards">
+              <thead>
+                <tr>
+                  <th>Hạng</th>
+                  <th>Thí sinh</th>
+                  <th>Lớp</th>
+                  <th>Điểm</th>
+                  <th>Thời gian</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scoreboardQuery.data.entries.map((row) => (
+                  <tr key={`${row.rank}-${row.username}`}>
+                    <td data-label="Hạng">
+                      <strong>#{row.rank}</strong>
+                    </td>
+                    <td data-label="Thí sinh">
+                      <strong>{row.fullName}</strong>
+                      <div className="portal-table-sub">{row.username}</div>
+                    </td>
+                    <td data-label="Lớp">{row.className || '—'}</td>
+                    <td data-label="Điểm" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      <strong>
+                        {row.score} / {row.maxPoints}
+                      </strong>
+                      {row.pendingManual && (
+                        <div style={{ marginTop: '4px' }}>
+                          <span className="status-badge status-badge-warning">
+                            Chờ chấm bài tự luận
+                          </span>
+                        </div>
+                      )}
+                    </td>
+                    <td data-label="Thời gian">{formatDuration(row.elapsedSeconds)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

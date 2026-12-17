@@ -341,6 +341,20 @@ export function getSubjectMatrixPreset(typeCode: string, subjectSlug: string): S
   }
 
   if (code === 'HSCA') {
+    if (slug.includes('tieng-anh')) {
+      return {
+        typeCode: 'HSCA',
+        subjectSlug,
+        minutes: 180,
+        maxPoints: 10,
+        standardNote: 'Chuẩn H-SCA ĐHSP TP.HCM — Tiếng Anh (4 kỹ năng): 60 câu (10đ), 180 phút.',
+        rules: [
+          { kind: 'SINGLE_CHOICE', count: 40, pointsPerQuestion: 0.15, sectionTitle: 'Phần I. Nghe & Đọc hiểu (Trắc nghiệm)' },
+          { kind: 'SHORT_ANSWER', count: 18, pointsPerQuestion: 0.15, sectionTitle: 'Phần II. Điền từ & Đọc điền' },
+          { kind: 'ESSAY', count: 2, pointsPerQuestion: 0.65, sectionTitle: 'Phần III. Viết & Nói' },
+        ],
+      };
+    }
     if (slug.includes('ngu-van')) {
       return {
         typeCode: 'HSCA',

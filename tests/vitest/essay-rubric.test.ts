@@ -24,6 +24,33 @@ describe('ESSAY_PARAGRAPH_RUBRIC (30-point Vietnamese essay rubric)', () => {
     expect(getEssayRubricBand(30).level).toBe(4);
   });
 
+  it('maps decimal/fractional boundary scores and out-of-bounds values deterministically', () => {
+    for (const score of [10.25, 10.5, 10.75]) {
+      const band = getEssayRubricBand(score);
+      expect(band.level).toBe(1);
+      expect(band.label).toContain('Mức 1');
+    }
+    for (const score of [14.25, 14.5, 14.75]) {
+      const band = getEssayRubricBand(score);
+      expect(band.level).toBe(2);
+      expect(band.label).toContain('Mức 2');
+    }
+    for (const score of [24.25, 24.5, 24.75]) {
+      const band = getEssayRubricBand(score);
+      expect(band.level).toBe(3);
+      expect(band.label).toContain('Mức 3');
+    }
+    for (const score of [25, 30]) {
+      const band = getEssayRubricBand(score);
+      expect(band.level).toBe(4);
+      expect(band.label).toContain('Mức 4');
+    }
+    // Out-of-bounds & non-finite clamping
+    expect(getEssayRubricBand(-1).level).toBe(1);
+    expect(getEssayRubricBand(31).level).toBe(4);
+    expect(getEssayRubricBand(Number.NaN).level).toBe(1);
+  });
+
   it('builds a structured Vietnamese teacher comment from a rubric record', () => {
     const comment = buildRubricComment({
       rubricId: ESSAY_PARAGRAPH_RUBRIC.id,

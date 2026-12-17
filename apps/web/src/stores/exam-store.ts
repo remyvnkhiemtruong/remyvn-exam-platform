@@ -1,6 +1,8 @@
 'use client';
 import { create } from 'zustand';
 import type { Answer, AnswerMap, AnswerValue, Attempt } from '@/lib/types';
+import { answersEqual } from '../../../../packages/exam-core/src/index.ts';
+
 interface ExamState {
   attempt: Attempt | null;
   answers: AnswerMap;
@@ -13,8 +15,11 @@ interface ExamState {
   flag: (id: string) => void;
   setCurrent: (n: number) => void;
   lock: () => void;
+  unlock: () => void;
   acknowledge: (patch: AnswerMap) => void;
+  reset: () => void;
 }
+
 export const useExamStore = create<ExamState>((set) => ({
   attempt: null,
   answers: {},
@@ -56,11 +61,24 @@ export const useExamStore = create<ExamState>((set) => ({
     }),
   setCurrent: (current) => set({ current }),
   lock: () => set({ locked: true }),
+  unlock: () => set({ locked: false }),
   acknowledge: (patch) =>
     set((state) => {
       const dirty = new Set(state.dirty);
-      for (const [id, value] of Object.entries(patch))
-        if (state.answers[id] === value) dirty.delete(id);
+      for (const [id, value] of Object.entries(patch)) {
+        if (state.answers[id] === value || answersEqual(state.answers[id], value)) {
+          dirty.delete(id);
+        }
+      }
       return { dirty };
+    }),
+  reset: () =>
+    set({
+      attempt: null,
+      answers: {},
+      current: 1,
+      epoch: 0,
+      dirty: new Set(),
+      locked: false,
     }),
 }));

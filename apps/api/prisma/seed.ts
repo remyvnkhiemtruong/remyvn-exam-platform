@@ -42,8 +42,23 @@ async function seed() {
         kind: 'ILLUSTRATION',
         difficulty: 'BASIC',
         published: true,
+        lifecycleStatus: 'PUBLISHED',
+        reviewPolicy: 'AFTER_SUBMISSION',
+        answersPublished: false,
+        releaseAt: null,
+        accessMode: 'OPEN_TO_ALLOWED',
+        accessCode: null,
       },
-      update: {},
+      update: {
+        published: true,
+        lifecycleStatus: 'PUBLISHED',
+        archivedAt: null,
+        reviewPolicy: 'AFTER_SUBMISSION',
+        answersPublished: false,
+        releaseAt: null,
+        accessMode: 'OPEN_TO_ALLOWED',
+        accessCode: null,
+      },
     });
     const existing = await db.examVersion.findUnique({
       where: { examId_version: { examId: id, version: 1 } },
@@ -67,26 +82,53 @@ async function seed() {
         },
       });
   }
-  await db.$transaction((tx) => provisionSectioned(tx), { timeout: 30000 });
-  for (const [username, fullName, pw] of [
-    ['student.dev', 'Học sinh phát triển', password],
-    ['other.dev', 'Học sinh kiểm thử quyền truy cập', other],
-  ])
+  await db.$transaction((tx) => provisionSectioned(tx, { resetMetadata: true }), {
+    timeout: 30000,
+  });
+  for (const [username, fullName, pw, googleAccountId, googleEmail] of [
+    [
+      'student.dev',
+      'Học sinh phát triển',
+      password,
+      'dev-google-student-001',
+      'student.dev@local.test',
+    ],
+    [
+      'other.dev',
+      'Học sinh kiểm thử quyền truy cập',
+      other,
+      'dev-google-other-002',
+      'other.dev@local.test',
+    ],
+  ] as const) {
+    const passwordHash = await hashPassword(pw);
     await db.user.upsert({
       where: { username },
       create: {
-        username: username!,
-        fullName: fullName!,
-        passwordHash: await hashPassword(pw!),
+        username,
+        fullName,
+        passwordHash,
         roles: ['STUDENT'],
+        active: true,
         examAccess: true,
         mustChangePassword: false,
+        googleAccountId,
+        googleEmail,
+        googleLinkedAt: new Date(),
       },
       update: {
+        fullName,
+        passwordHash,
+        roles: ['STUDENT'],
+        active: true,
         examAccess: true,
         mustChangePassword: false,
+        googleAccountId,
+        googleEmail,
+        googleLinkedAt: new Date(),
       },
     });
+  }
   console.log(
     'Seed complete: six exam types, eight subjects, eight introductory papers, two development users. Existing paper snapshots are unchanged.',
   );

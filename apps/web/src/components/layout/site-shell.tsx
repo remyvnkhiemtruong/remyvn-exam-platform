@@ -2,13 +2,14 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookOpen, Menu, Moon, Sun, X, LogOut } from 'lucide-react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { BookOpen, KeyRound, Menu, Moon, Sun, X, LogOut } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { ApiError, api, setCsrfToken } from '@/lib/api';
 import { site } from '@/lib/site';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
 import { GoogleLinkModal } from '@/components/google-link-modal';
+import { ChangePasswordModal } from '@/components/change-password-modal';
 import { NotificationBell } from '@/components/notification-bell';
 
 export function SiteShell({ children }: { children: ReactNode }) {
@@ -17,6 +18,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
     client = useQueryClient();
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
+  const passwordNoticeTimerRef = useRef<number | null>(null);
 
   const isStaff = Boolean(
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
@@ -25,19 +27,39 @@ export function SiteShell({ children }: { children: ReactNode }) {
   const mustLinkGoogle = Boolean(!mustChangePassword && user.data?.mustLinkGoogle);
   const onboardingBlocked = mustChangePassword || mustLinkGoogle;
 
-  const onlineAccessQuery = useQuery({
-    queryKey: ['nav-online-access', user.data?.id],
-    queryFn: () => api<{ permitted: boolean; items: unknown[] }>('/online-classes'),
-    enabled: Boolean(user.data) && !isStaff && !onboardingBlocked,
-    staleTime: 60000,
-  });
-  const showOnlineTab = Boolean(onlineAccessQuery.data?.permitted);
+  const isAuthRoute =
+    pathname === '/login' ||
+    pathname === '/login/' ||
+    pathname === '/dang-ky' ||
+    pathname === '/dang-ky/';
+  const isPublicInfoRoute =
+    pathname === '/policy' ||
+    pathname === '/policy/' ||
+    pathname === '/help' ||
+    pathname === '/help/';
+  const isResultsRoute = pathname.includes('/results/');
+
+  const hasActionableEnrollmentRequest = Boolean(
+    user.data?.enrollmentRequests?.some(
+      (r) => r.status === 'PENDING' || r.status === 'REJECTED',
+    ),
+  );
+  const showOnlineTab = Boolean(
+    user.data?.hasOnlineClassAccess ||
+      (user.data?.enrolledClassCount ?? 0) > 0 ||
+      hasActionableEnrollmentRequest,
+  );
+  // Only render the mobile hamburger menu when user is loaded and has multiple nav links
+  // (omit for Staff on /admin where .admin-mobile-bar controls the sidebar drawer).
+  const showMobileMenu = Boolean(user.data && !isStaff);
 
   const [menu, setMenu] = useState(false),
     [dark, setDark] = useState(false),
     [loggingOut, setLoggingOut] = useState(false),
     [error, setError] = useState(''),
-    [linkSuccess, setLinkSuccess] = useState(false);
+    [linkSuccess, setLinkSuccess] = useState(false),
+    [passwordChangedNotice, setPasswordChangedNotice] = useState(false),
+    [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -58,9 +80,27 @@ export function SiteShell({ children }: { children: ReactNode }) {
   }, [client]);
 
   useEffect(() => {
-    const value = localStorage.getItem('theme') === 'dark';
-    setDark(value);
-    document.documentElement.dataset.theme = value ? 'dark' : 'light';
+    let isDark = false;
+    try {
+      const stored = localStorage.getItem('theme');
+      if (stored === 'dark' || stored === 'light') {
+        isDark = stored === 'dark';
+      } else {
+        isDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+      }
+    } catch {
+      isDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+    }
+    setDark(isDark);
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (passwordNoticeTimerRef.current !== null) {
+        window.clearTimeout(passwordNoticeTimerRef.current);
+      }
+    };
   }, []);
 
   // Close mobile menu on route change
@@ -92,7 +132,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
 
   // Auto-redirect stale/expired session cookies to /login preserving ?next=
   useEffect(() => {
-    if (pathname === '/login' || pathname === '/dang-ky') return;
+    if (isAuthRoute || isPublicInfoRoute) return;
     if (!user.isPending && !user.isError && user.data === null) {
       const next = `${pathname}${window.location.search}`;
       const target =
@@ -101,13 +141,28 @@ export function SiteShell({ children }: { children: ReactNode }) {
           : '/login';
       window.location.replace(target);
     }
-  }, [pathname, user.isPending, user.isError, user.data]);
+  }, [isAuthRoute, isPublicInfoRoute, pathname, user.isPending, user.isError, user.data]);
 
   function toggleTheme() {
     const value = !dark;
     setDark(value);
-    localStorage.setItem('theme', value ? 'dark' : 'light');
+    try {
+      localStorage.setItem('theme', value ? 'dark' : 'light');
+    } catch {
+      // Ignore storage access errors (private browsing / restricted storage)
+    }
     document.documentElement.dataset.theme = value ? 'dark' : 'light';
+  }
+
+  function handlePasswordChanged() {
+    setPasswordChangedNotice(true);
+    if (passwordNoticeTimerRef.current !== null) {
+      window.clearTimeout(passwordNoticeTimerRef.current);
+    }
+    passwordNoticeTimerRef.current = window.setTimeout(() => {
+      setPasswordChangedNotice(false);
+      passwordNoticeTimerRef.current = null;
+    }, 5000);
   }
 
   async function logout() {
@@ -120,7 +175,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
       client.clear();
       location.replace('/login');
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setCsrfToken('');
         client.clear();
         location.replace('/login');
@@ -131,12 +186,42 @@ export function SiteShell({ children }: { children: ReactNode }) {
     }
   }
 
-  if (pathname === '/login' || pathname === '/dang-ky' || pathname.includes('/results/')) {
+  if (isResultsRoute) {
     return (
       <div className="portal-shell">
         <main id="main" tabIndex={-1}>
           {onboardingBlocked ? null : children}
         </main>
+        {user.data && <FirstLoginPasswordModal user={user.data} />}
+        {user.data && <GoogleLinkModal user={user.data} />}
+      </div>
+    );
+  }
+
+  if (isAuthRoute) {
+    return (
+      <div className="portal-shell auth-shell">
+        <div className="auth-theme-bar">
+          <button
+            type="button"
+            className="icon-button"
+            onClick={toggleTheme}
+            title={dark ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}
+            aria-label={dark ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối'}
+          >
+            {dark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+          </button>
+        </div>
+        <main id="main" tabIndex={-1} className="auth-shell-main">
+          {onboardingBlocked ? null : children}
+        </main>
+        <footer className="portal-mini-footer auth-mini-footer">
+          <nav aria-label="Thông tin và hỗ trợ" className="portal-mini-footer-links">
+            <Link href="/policy">Chính sách bảo mật</Link>
+            <span aria-hidden="true">·</span>
+            <Link href="/help">Hướng dẫn</Link>
+          </nav>
+        </footer>
         {user.data && <FirstLoginPasswordModal user={user.data} />}
         {user.data && <GoogleLinkModal user={user.data} />}
       </div>
@@ -162,7 +247,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
           }
         >
           <Link
-            href={user.data ? (isStaff ? '/admin' : '/contests') : '/'}
+            href={user.data ? (isStaff ? '/admin' : '/contests') : '/login'}
             className="brand"
             onClick={() => setMenu(false)}
           >
@@ -172,66 +257,70 @@ export function SiteShell({ children }: { children: ReactNode }) {
               {site.school && <small>{site.school}</small>}
             </span>
           </Link>
-          <button
-            ref={menuButtonRef}
-            type="button"
-            className="icon-button mobile-menu"
-            aria-label={menu ? 'Đóng danh mục' : 'Mở danh mục'}
-            aria-expanded={menu}
-            aria-controls="portal-navigation"
-            onClick={() => setMenu((v) => !v)}
-          >
-            {menu ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
-          </button>
-          <nav
-            id="portal-navigation"
-            aria-label="Điều hướng chính"
-            className={menu ? 'site-nav open' : 'site-nav'}
-          >
-            {user.isPending ? null : isStaff ? (
-              <Link
-                href="/admin"
-                onClick={() => setMenu(false)}
-                aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
-              >
-                {user.data?.roles.includes('ADMIN') ? 'Quản trị' : 'Giáo viên'}
-              </Link>
-            ) : user.data ? (
-              <>
+          {showMobileMenu && (
+            <button
+              ref={menuButtonRef}
+              type="button"
+              className="icon-button mobile-menu"
+              aria-label={menu ? 'Đóng danh mục' : 'Mở danh mục'}
+              aria-expanded={menu}
+              aria-controls="portal-navigation"
+              onClick={() => setMenu((v) => !v)}
+            >
+              {menu ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
+            </button>
+          )}
+          {user.data && (
+            <nav
+              id="portal-navigation"
+              aria-label="Điều hướng chính"
+              className={menu ? 'site-nav open' : 'site-nav'}
+            >
+              {isStaff ? (
                 <Link
-                  href="/contests"
+                  href="/admin"
                   onClick={() => setMenu(false)}
-                  aria-current={pathname.startsWith('/contests') ? 'page' : undefined}
+                  aria-current={pathname.startsWith('/admin') ? 'page' : undefined}
                 >
-                  Kỳ thi
+                  {user.data.roles.includes('ADMIN') ? 'Quản trị' : 'Giáo viên'}
                 </Link>
-                {showOnlineTab && (
+              ) : (
+                <>
                   <Link
-                    href="/online-class"
+                    href="/contests"
                     onClick={() => setMenu(false)}
-                    aria-current={pathname.startsWith('/online-class') ? 'page' : undefined}
+                    aria-current={pathname.startsWith('/contests') ? 'page' : undefined}
                   >
-                    Lớp học
+                    Kỳ thi
                   </Link>
-                )}
-                <Link
-                  href="/discussions"
-                  onClick={() => setMenu(false)}
-                  aria-current={pathname.startsWith('/discussions') ? 'page' : undefined}
-                >
-                  Trao đổi
-                </Link>
-                <Link
-                  href="/student"
-                  className="mobile-only-nav-link"
-                  onClick={() => setMenu(false)}
-                  aria-current={pathname.startsWith('/student') ? 'page' : undefined}
-                >
-                  Hồ sơ
-                </Link>
-              </>
-            ) : null}
-          </nav>
+                  {showOnlineTab && (
+                    <Link
+                      href="/online-class"
+                      onClick={() => setMenu(false)}
+                      aria-current={pathname.startsWith('/online-class') ? 'page' : undefined}
+                    >
+                      Lớp học
+                    </Link>
+                  )}
+                  <Link
+                    href="/discussions"
+                    onClick={() => setMenu(false)}
+                    aria-current={pathname.startsWith('/discussions') ? 'page' : undefined}
+                  >
+                    Trao đổi
+                  </Link>
+                  <Link
+                    href="/student"
+                    className="mobile-only-nav-link"
+                    onClick={() => setMenu(false)}
+                    aria-current={pathname.startsWith('/student') ? 'page' : undefined}
+                  >
+                    Hồ sơ
+                  </Link>
+                </>
+              )}
+            </nav>
+          )}
           <div className="header-actions">
             <NotificationBell enabled={Boolean(user.data) && !onboardingBlocked} />
             <button
@@ -255,6 +344,17 @@ export function SiteShell({ children }: { children: ReactNode }) {
                   >
                     {user.data.fullName}
                   </Link>
+                )}
+                {!onboardingBlocked && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title="Đổi mật khẩu"
+                    aria-label="Đổi mật khẩu"
+                    onClick={() => setChangePasswordOpen(true)}
+                  >
+                    <KeyRound size={17} aria-hidden="true" />
+                  </button>
                 )}
                 <button
                   type="button"
@@ -284,12 +384,45 @@ export function SiteShell({ children }: { children: ReactNode }) {
             Đã liên kết tài khoản Google thành công.
           </p>
         )}
+        {passwordChangedNotice && (
+          <p role="status" className="site-header-notice">
+            Đã đổi mật khẩu thành công.
+          </p>
+        )}
       </header>
       <main id="main" tabIndex={-1}>
         {onboardingBlocked ? null : children}
       </main>
+      <footer className="portal-mini-footer">
+        <div
+          className={
+            pathname.startsWith('/admin')
+              ? 'portal-mini-footer-inner portal-mini-footer-full'
+              : 'container portal-mini-footer-inner'
+          }
+        >
+          <span>{site.name}</span>
+          <nav aria-label="Thông tin và hỗ trợ" className="portal-mini-footer-links">
+            <Link href="/policy" aria-current={pathname === '/policy' ? 'page' : undefined}>
+              Chính sách bảo mật
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link href="/help" aria-current={pathname === '/help' ? 'page' : undefined}>
+              Hướng dẫn
+            </Link>
+          </nav>
+        </div>
+      </footer>
       {user.data && <FirstLoginPasswordModal user={user.data} />}
       {user.data && <GoogleLinkModal user={user.data} />}
+      {user.data && !onboardingBlocked && (
+        <ChangePasswordModal
+          open={changePasswordOpen}
+          onOpenChange={setChangePasswordOpen}
+          username={user.data.username}
+          onSuccess={handlePasswordChanged}
+        />
+      )}
     </div>
   );
 }

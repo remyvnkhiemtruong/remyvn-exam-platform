@@ -1,21 +1,55 @@
-import { openDB } from 'idb';
+import { openDB, type IDBPDatabase } from 'idb';
 import type { OfflineRecord } from '../../../../../../../../packages/exam-core/src/index.ts';
-const db = () =>
-  openDB('exam-drafts-v1', 1, {
-    upgrade(database) {
-      database.createObjectStore('attempts');
-    },
-  });
+
+let dbPromise: Promise<IDBPDatabase> | null = null;
+
+function getDb(): Promise<IDBPDatabase> {
+  if (!dbPromise) {
+    dbPromise = openDB('exam-drafts-v1', 1, {
+      upgrade(database) {
+        if (!database.objectStoreNames.contains('attempts')) {
+          database.createObjectStore('attempts');
+        }
+      },
+      terminated() {
+        dbPromise = null;
+      },
+    })
+      .then((database) => {
+        database.addEventListener('versionchange', () => {
+          database.close();
+          dbPromise = null;
+        });
+        database.addEventListener('close', () => {
+          dbPromise = null;
+        });
+        return database;
+      })
+      .catch((err) => {
+        dbPromise = null;
+        throw err;
+      });
+  }
+  return dbPromise;
+}
+
 const key = (ownerId: string, attemptId: string) => `${ownerId}:${attemptId}`;
+
 export async function loadDraft(
   ownerId: string,
   attemptId: string,
 ): Promise<OfflineRecord | undefined> {
-  return (await db()).get('attempts', key(ownerId, attemptId));
+  return (await getDb()).get('attempts', key(ownerId, attemptId));
 }
+
 export async function saveDraft(draft: OfflineRecord) {
-  await (await db()).put('attempts', draft, key(draft.ownerId, draft.attemptId));
+  await (await getDb()).put('attempts', draft, key(draft.ownerId, draft.attemptId));
 }
+
 export async function clearDraft(ownerId: string, attemptId: string) {
-  await (await db()).delete('attempts', key(ownerId, attemptId));
+  await (await getDb()).delete('attempts', key(ownerId, attemptId));
+}
+
+export async function archiveConflictDraft(archiveKey: string, record: OfflineRecord) {
+  await (await getDb()).put('attempts', record, archiveKey);
 }

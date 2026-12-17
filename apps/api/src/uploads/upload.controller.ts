@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
+  ForbiddenException,
   Get,
   Inject,
   NotFoundException,
@@ -14,8 +16,8 @@ import {
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { createReadStream, type Stats } from 'node:fs';
+import { mkdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { Throttle } from '@nestjs/throttler';
@@ -23,6 +25,23 @@ import { AdminGuard } from '../admin/admin.guard.ts';
 import { AuthGuard } from '../auth/auth.guard.ts';
 import type { AuthRequest } from '../auth/auth.service.ts';
 import { DbService } from '../common/db.service.ts';
+import { selectedPaper } from '../../../../packages/exam-core/src/sections.ts';
+import type { AnswerMap, Paper, SectionPhase } from '../../../../packages/types/src/index.ts';
+
+const ALLOWED_MP4_BRANDS = new Set([
+  'M4A ',
+  'mp42',
+  'isom',
+  'iso2',
+  'iso5',
+  'iso6',
+  'mp4a',
+  'qt  ',
+  'dash',
+  'M4B ',
+  'mp41',
+]);
+const WEBM_MARKER = Buffer.from('webm', 'ascii');
 
 function detectImageType(buf: Buffer): 'png' | 'jpg' | 'gif' | 'webp' | null {
   if (
@@ -64,20 +83,37 @@ function detectAudioType(buf: Buffer): string | null {
     return 'wav';
   }
   if (buf.subarray(0, 4).toString('ascii') === 'OggS') return 'ogg';
-  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'webm';
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    const head = buf.subarray(0, Math.min(buf.length, 64));
+    return head.includes(WEBM_MARKER) ? 'webm' : null;
+  }
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const majorBrand = buf.subarray(8, 12).toString('ascii');
+    if (ALLOWED_MP4_BRANDS.has(majorBrand)) return 'm4a';
+    const boxSize = buf.readUInt32BE(0);
+    const boxEnd = Math.min(boxSize, buf.length, 64);
+    for (let offset = 16; offset + 4 <= boxEnd; offset += 4) {
+      const compatBrand = buf.subarray(offset, offset + 4).toString('ascii');
+      if (ALLOWED_MP4_BRANDS.has(compatBrand)) return 'm4a';
+    }
+    return null;
+  }
   if (
     buf.subarray(0, 3).toString('ascii') === 'ID3' ||
-    (buf[0] === 0xff && (buf[1]! & 0xe0) === 0xe0)
+    (buf[0] === 0xff &&
+      (buf[1]! & 0xe0) === 0xe0 &&
+      (buf[1]! & 0x18) !== 0x08 &&
+      (buf[1]! & 0x06) !== 0x00)
   ) {
     return 'mp3';
   }
-  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') return 'm4a';
   return null;
 }
 
-const UPLOAD_DIR = process.env.EXAM_UPLOAD_DIR || '/tmp/exam-uploads';
+const getUploadDir = () => process.env.EXAM_UPLOAD_DIR || '/tmp/exam-uploads';
 const MAX_BYTES = 5 * 1024 * 1024; // 5 MB images
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MB audio
+const MAX_AUDIO_DATA_URL_CHARS = 17_500_000; // Fits 12 MB raw audio + base64 overhead + header
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -120,7 +156,7 @@ export class UploadController {
 
   @ApiCookieAuth('exam_session')
   @UseGuards(AdminGuard)
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Post('admin/uploads/image')
   async uploadImage(@Req() req: AuthRequest, @Body() body: unknown) {
     const input = z
@@ -153,9 +189,27 @@ export class UploadController {
       );
     }
 
-    await mkdir(UPLOAD_DIR, { recursive: true });
+    const uploadDir = getUploadDir();
+    await mkdir(uploadDir, { recursive: true, mode: 0o750 });
     const filename = `${randomUUID()}.${ext}`;
-    await writeFile(join(UPLOAD_DIR, filename), buffer);
+    const filePath = join(uploadDir, filename);
+    const canonicalMime = EXT_TO_MIME[ext] ?? mime;
+    await writeFile(filePath, buffer);
+
+    try {
+      await this.db.uploadAsset.create({
+        data: {
+          filename,
+          ownerId: req.user.id,
+          scope: 'EXAM_MEDIA',
+          mime: canonicalMime,
+          sizeBytes: buffer.length,
+        },
+      });
+    } catch (err) {
+      await unlink(filePath).catch(() => {});
+      throw err;
+    }
 
     await this.db.auditLog
       .create({
@@ -163,7 +217,7 @@ export class UploadController {
           userId: req.user.id,
           event: 'ADMIN_IMAGE_UPLOADED',
           resourceId: filename,
-          metadata: { size: buffer.length, mime },
+          metadata: { size: buffer.length, mime: canonicalMime },
         },
       })
       .catch(() => {});
@@ -172,24 +226,41 @@ export class UploadController {
       url: `/api/v1/uploads/${filename}`,
       filename,
       size: buffer.length,
-      mime,
+      mime: canonicalMime,
     };
   }
 
-  private async persistAudioDataUrl(userId: string, dataUrl: string, eventName: string) {
-    const match =
-      /^data:(audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|mp4|x-m4a))(?:;codecs=[^;]+)?;base64,([A-Za-z0-9+/=]+)$/.exec(
-        dataUrl.trim(),
-      );
-    if (!match) {
+  private async persistAudioDataUrl(params: {
+    userId: string;
+    dataUrl: string;
+    eventName: string;
+    scope: 'EXAM_MEDIA' | 'SPEAKING_SUBMISSION';
+    attemptId?: string;
+    questionId?: string;
+    preservedFilename?: string;
+  }) {
+    const trimmed = params.dataUrl.trim();
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx <= 0 || commaIdx > 256) {
       throw new BadRequestException(
         'Định dạng âm thanh không hợp lệ. Chỉ hỗ trợ MP3, WAV, OGG, WEBM, M4A.',
       );
     }
-    const mime = match[1]!;
+    const header = trimmed.slice(0, commaIdx);
+    const payload = trimmed.slice(commaIdx + 1);
+    const headerMatch =
+      /^data:(audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|mp4|x-m4a))(?:\s*;\s*[a-zA-Z0-9.+-]+=(?:"[^";,]*"|[^;\s,]+))*\s*;\s*base64$/i.exec(
+        header,
+      );
+    if (!headerMatch || !payload || !/^[A-Za-z0-9+/=]+$/.test(payload)) {
+      throw new BadRequestException(
+        'Định dạng âm thanh không hợp lệ. Chỉ hỗ trợ MP3, WAV, OGG, WEBM, M4A.',
+      );
+    }
+    const mime = headerMatch[1]!.toLowerCase();
     const ext = AUDIO_MIME_TO_EXT[mime];
     if (!ext) throw new BadRequestException('Loại âm thanh không được hỗ trợ.');
-    const buffer = Buffer.from(match[2]!, 'base64');
+    const buffer = Buffer.from(payload, 'base64');
     if (buffer.length === 0 || buffer.length > MAX_AUDIO_BYTES) {
       throw new BadRequestException('Kích thước tệp âm thanh phải từ 1 byte đến 12 MB.');
     }
@@ -197,43 +268,206 @@ export class UploadController {
     if (!detected || detected !== ext) {
       throw new BadRequestException('Nội dung tệp âm thanh không khớp với định dạng khai báo.');
     }
-    await mkdir(UPLOAD_DIR, { recursive: true, mode: 0o750 });
+
+    const uploadDir = getUploadDir();
+    await mkdir(uploadDir, { recursive: true, mode: 0o750 });
     const filename = `${randomUUID()}.${ext}`;
-    await writeFile(join(UPLOAD_DIR, filename), buffer);
+    const filePath = join(uploadDir, filename);
+    const canonicalMime = EXT_TO_MIME[ext] ?? mime;
+    await writeFile(filePath, buffer);
+
+    let replacedFilenames: string[] = [];
+    try {
+      if (params.scope === 'SPEAKING_SUBMISSION' && params.attemptId && params.questionId) {
+        replacedFilenames = await this.db.$transaction(async (tx) => {
+          const liveAttempt = await tx.examAttempt.findUnique({
+            where: { id: params.attemptId },
+            select: { answers: true },
+          });
+          const liveAnswers = (liveAttempt?.answers ?? {}) as unknown as AnswerMap;
+          const referencedValue = liveAnswers[params.questionId!]?.value;
+          const referencedUrl = typeof referencedValue === 'string' ? referencedValue.trim() : '';
+
+          const prior = await tx.uploadAsset.findMany({
+            where: {
+              scope: 'SPEAKING_SUBMISSION',
+              ownerId: params.userId,
+              attemptId: params.attemptId,
+              questionId: params.questionId,
+            },
+            select: { id: true, filename: true },
+          });
+          const removable = prior.filter(
+            (p) =>
+              `/api/v1/uploads/${p.filename}` !== referencedUrl &&
+              p.filename !== params.preservedFilename,
+          );
+          if (removable.length > 0) {
+            await tx.uploadAsset.deleteMany({
+              where: { id: { in: removable.map((p) => p.id) } },
+            });
+          }
+          await tx.uploadAsset.create({
+            data: {
+              filename,
+              ownerId: params.userId,
+              scope: 'SPEAKING_SUBMISSION',
+              attemptId: params.attemptId,
+              questionId: params.questionId,
+              mime: canonicalMime,
+              sizeBytes: buffer.length,
+            },
+          });
+          return removable.map((p) => p.filename);
+        });
+      } else {
+        await this.db.uploadAsset.create({
+          data: {
+            filename,
+            ownerId: params.userId,
+            scope: params.scope,
+            attemptId: params.attemptId ?? null,
+            questionId: params.questionId ?? null,
+            mime: canonicalMime,
+            sizeBytes: buffer.length,
+          },
+        });
+      }
+    } catch (err) {
+      await unlink(filePath).catch(() => {});
+      throw err;
+    }
+
+    for (const oldFilename of replacedFilenames) {
+      if (SAFE_FILENAME.test(oldFilename)) {
+        await unlink(join(uploadDir, oldFilename)).catch(() => {});
+      }
+    }
+
     await this.db.auditLog
       .create({
         data: {
-          userId,
-          event: eventName,
+          userId: params.userId,
+          event: params.eventName,
           resourceId: filename,
-          metadata: { size: buffer.length, mime },
+          metadata: {
+            size: buffer.length,
+            mime: canonicalMime,
+            ...(params.attemptId ? { attemptId: params.attemptId } : {}),
+            ...(params.questionId ? { questionId: params.questionId } : {}),
+          },
         },
       })
       .catch(() => {});
+
     return {
       url: `/api/v1/uploads/${filename}`,
       filename,
       size: buffer.length,
-      mime: EXT_TO_MIME[ext] ?? mime,
+      mime: canonicalMime,
     };
   }
 
   @ApiCookieAuth('exam_session')
   @UseGuards(AdminGuard)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('admin/uploads/audio')
   async uploadAdminAudio(@Req() req: AuthRequest, @Body() body: unknown) {
-    const input = z.object({ dataUrl: z.string().min(20).max(16_000_000) }).strict().parse(body);
-    return this.persistAudioDataUrl(req.user.id, input.dataUrl, 'ADMIN_AUDIO_UPLOADED');
+    const input = z
+      .object({ dataUrl: z.string().min(20).max(MAX_AUDIO_DATA_URL_CHARS) })
+      .strict()
+      .parse(body);
+    return this.persistAudioDataUrl({
+      userId: req.user.id,
+      dataUrl: input.dataUrl,
+      eventName: 'ADMIN_AUDIO_UPLOADED',
+      scope: 'EXAM_MEDIA',
+    });
   }
 
   @ApiCookieAuth('exam_session')
   @UseGuards(AuthGuard)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('uploads/speaking-audio')
   async uploadSpeakingAudio(@Req() req: AuthRequest, @Body() body: unknown) {
-    const input = z.object({ dataUrl: z.string().min(20).max(16_000_000) }).strict().parse(body);
-    return this.persistAudioDataUrl(req.user.id, input.dataUrl, 'STUDENT_SPEAKING_AUDIO_UPLOADED');
+    const input = z
+      .object({
+        dataUrl: z.string().min(20).max(MAX_AUDIO_DATA_URL_CHARS),
+        attemptId: z.string().uuid('Mã bài làm không hợp lệ.').optional(),
+        questionId: z.string().trim().min(1).max(120).optional(),
+      })
+      .strict()
+      .parse(body);
+
+    const isStaff = req.user.roles.includes('ADMIN') || req.user.roles.includes('TEACHER');
+    if (!isStaff && (!input.attemptId || !input.questionId)) {
+      throw new BadRequestException('Thiếu thông tin bài làm hoặc câu hỏi cho tệp ghi âm.');
+    }
+
+    let preservedFilename: string | undefined;
+    if (input.attemptId) {
+      const attempt = await this.db.examAttempt.findUnique({
+        where: { id: input.attemptId },
+        select: {
+          id: true,
+          userId: true,
+          status: true,
+          deadline: true,
+          hardDeadline: true,
+          phase: true,
+          answers: true,
+          version: { select: { paper: true } },
+        },
+      });
+      if (!attempt) {
+        throw new NotFoundException('Không tìm thấy bài làm tương ứng.');
+      }
+      if (attempt.userId !== req.user.id) {
+        throw new ForbiddenException('Bạn không có quyền tải tệp ghi âm cho bài làm này.');
+      }
+      if (attempt.status !== 'IN_PROGRESS') {
+        throw new ForbiddenException('Bài làm đã kết thúc, không thể tải thêm tệp ghi âm.');
+      }
+      if (!isStaff) {
+        const eff = attempt.hardDeadline
+          ? Math.min(attempt.deadline.getTime(), attempt.hardDeadline.getTime())
+          : attempt.deadline.getTime();
+        if (Date.now() > eff + 3_000) {
+          throw new ConflictException('Đã hết thời gian làm bài.');
+        }
+        const fullPaper = attempt.version.paper as unknown as Paper;
+        const phase = attempt.phase as unknown as SectionPhase | null;
+        const activePaper = phase ? selectedPaper(fullPaper, phase) : fullPaper;
+        const question = activePaper.questions.find((q) => q.id === input.questionId);
+        if (!question || question.kind !== 'ESSAY' || question.input?.kind !== 'AUDIO') {
+          throw new BadRequestException('Câu hỏi không hợp lệ hoặc không hỗ trợ ghi âm.');
+        }
+      }
+      if (input.questionId) {
+        const answers = (attempt.answers ?? {}) as unknown as AnswerMap;
+        const savedVal = answers[input.questionId]?.value;
+        const prefix = '/api/v1/uploads/';
+        if (typeof savedVal === 'string') {
+          const trimmedVal = savedVal.trim();
+          if (trimmedVal.startsWith(prefix)) {
+            const candidate = trimmedVal.slice(prefix.length);
+            if (SAFE_FILENAME.test(candidate)) {
+              preservedFilename = candidate;
+            }
+          }
+        }
+      }
+    }
+
+    return this.persistAudioDataUrl({
+      userId: req.user.id,
+      dataUrl: input.dataUrl,
+      eventName: 'STUDENT_SPEAKING_AUDIO_UPLOADED',
+      scope: 'SPEAKING_SUBMISSION',
+      attemptId: input.attemptId,
+      questionId: input.questionId,
+      preservedFilename,
+    });
   }
 
   @ApiCookieAuth('exam_session')
@@ -247,33 +481,83 @@ export class UploadController {
     if (!SAFE_FILENAME.test(filename)) {
       throw new NotFoundException('Không tìm thấy tệp.');
     }
-    const filePath = join(UPLOAD_DIR, filename);
-    const ext = filename.split('.').pop() ?? 'png';
-    const mime = EXT_TO_MIME[ext] ?? 'application/octet-stream';
-    try {
-      const info = await stat(filePath);
-      if (!info.isFile()) {
+    const asset = await this.db.uploadAsset.findUnique({
+      where: { filename },
+      select: { ownerId: true, scope: true },
+    });
+    if (asset && asset.scope === 'SPEAKING_SUBMISSION') {
+      const isStaff = req.user.roles.includes('ADMIN') || req.user.roles.includes('TEACHER');
+      if (asset.ownerId !== req.user.id && !isStaff) {
         throw new NotFoundException('Không tìm thấy tệp.');
       }
-      res.setHeader('Content-Type', mime);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+    }
 
-      const rangeHeader = req.headers.range;
-      if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/.test(rangeHeader)) {
-        const [startRaw, endRaw] = rangeHeader.replace(/^bytes=/, '').split('-');
-        const start = startRaw ? Number(startRaw) : 0;
-        const end = endRaw ? Math.min(Number(endRaw), info.size - 1) : info.size - 1;
-        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= info.size) {
+    const filePath = join(getUploadDir(), filename);
+    const ext = filename.split('.').pop() ?? 'png';
+    const mime = EXT_TO_MIME[ext] ?? 'application/octet-stream';
+
+    let info: Stats;
+    try {
+      info = await stat(filePath);
+    } catch {
+      throw new NotFoundException('Không tìm thấy tệp.');
+    }
+    if (!info.isFile()) {
+      throw new NotFoundException('Không tìm thấy tệp.');
+    }
+
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string') {
+      const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (rangeMatch) {
+        const startRaw = rangeMatch[1]!;
+        const endRaw = rangeMatch[2]!;
+        if ((!startRaw && !endRaw) || info.size === 0) {
           res.status(416).setHeader('Content-Range', `bytes */${info.size}`).end();
           return;
+        }
+        let start: number;
+        let end: number;
+        if (!startRaw) {
+          const suffix = Number(endRaw);
+          if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+            res.status(416).setHeader('Content-Range', `bytes */${info.size}`).end();
+            return;
+          }
+          start = Math.max(0, info.size - suffix);
+          end = info.size - 1;
+        } else {
+          start = Number(startRaw);
+          const parsedEnd = endRaw ? Number(endRaw) : info.size - 1;
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(parsedEnd) ||
+            start < 0 ||
+            start >= info.size ||
+            parsedEnd < start
+          ) {
+            res.status(416).setHeader('Content-Range', `bytes */${info.size}`).end();
+            return;
+          }
+          end = Math.min(parsedEnd, info.size - 1);
         }
         res.status(206);
         res.setHeader('Content-Range', `bytes ${start}-${end}/${info.size}`);
         res.setHeader('Content-Length', String(end - start + 1));
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
         const stream = createReadStream(filePath, { start, end });
+        res.on('close', () => {
+          if (!stream.destroyed) stream.destroy();
+        });
         stream.on('error', () => {
           if (!res.headersSent) res.status(404).end();
           else res.end();
@@ -281,16 +565,21 @@ export class UploadController {
         stream.pipe(res);
         return;
       }
-
-      res.setHeader('Content-Length', String(info.size));
-      const stream = createReadStream(filePath);
-      stream.on('error', () => {
-        if (!res.headersSent) res.status(404).end();
-        else res.end();
-      });
-      stream.pipe(res);
-    } catch {
-      throw new NotFoundException('Không tìm thấy tệp.');
     }
+
+    res.setHeader('Content-Length', String(info.size));
+    if (req.method === 'HEAD') {
+      res.status(200).end();
+      return;
+    }
+    const stream = createReadStream(filePath);
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(404).end();
+      else res.end();
+    });
+    stream.pipe(res);
   }
 }

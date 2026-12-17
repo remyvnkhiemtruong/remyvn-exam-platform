@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatSessionRange, isAlwaysOpenIso } from '@/lib/format';
+import { useUser } from '@/components/providers';
+import { Dialog } from '@/components/ui/dialog';
 import { RowActionMenu } from './row-action-menu';
 import { formatExamCode, getSubjectMatrixPreset } from '../../../../../packages/exam-config/src/index';
 
@@ -52,6 +54,7 @@ type ScoreboardResponse = {
     className: string;
     score: number;
     maxPoints: number;
+    pendingManual?: boolean;
     elapsedSeconds: number;
     submittedAt: string | null;
   }>;
@@ -94,6 +97,8 @@ function formatDuration(sec: number): string {
 }
 
 export function ContestsPanel() {
+  const user = useUser();
+  const isSuperAdmin = Boolean(user.data?.roles?.includes('ADMIN'));
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -113,17 +118,11 @@ export function ContestsPanel() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!scoreboardContest) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setScoreboardContest(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [scoreboardContest]);
-
   // Create / Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [editingOriginalStartsAt, setEditingOriginalStartsAt] = useState<string | null>(null);
+  const [editingWasAlwaysOpen, setEditingWasAlwaysOpen] = useState(false);
   const [codeTouched, setCodeTouched] = useState(false);
   const [code, setCode] = useState('');
   const [title, setTitle] = useState('');
@@ -134,10 +133,9 @@ export function ContestsPanel() {
   const [timeLimitMinutes, setTimeLimitMinutes] = useState('90');
   const [isPrivate, setIsPrivate] = useState(true);
   const [accessCode, setAccessCode] = useState('');
-  const [scoreboardVisibility, setScoreboardVisibility] = useState<'VISIBLE' | 'FROZEN' | 'HIDDEN'>(
+  const [scoreboardVisibility, setScoreboardVisibility] = useState<'VISIBLE' | 'HIDDEN'>(
     'HIDDEN',
   );
-  const [freezeBeforeEndMinutes, setFreezeBeforeEndMinutes] = useState('30');
   const [allowVirtualAfterEnd, setAllowVirtualAfterEnd] = useState(true);
   const [answersPublished, setAnswersPublished] = useState(false);
   const [onlineClassId, setOnlineClassId] = useState('');
@@ -162,14 +160,22 @@ export function ContestsPanel() {
   const listQuery = useQuery({
     queryKey: ['admin-contests'],
     queryFn: () => api<{ items: AdminContest[] }>('/admin/contests'),
+    refetchInterval: 60_000,
   });
 
   const examsQuery = useQuery({
     queryKey: ['admin-exams-options'],
     queryFn: () =>
-      api<{ items: Array<{ id: string; title: string; typeCode: string; published: boolean }> }>(
-        '/admin/exams',
-      ),
+      api<{
+        items: Array<{
+          id: string;
+          title: string;
+          typeCode: string;
+          published: boolean;
+          kind?: string;
+          lifecycleStatus?: 'DRAFT' | 'REVIEW' | 'APPROVED' | 'PUBLISHED' | 'ARCHIVED';
+        }>;
+      }>('/admin/exams'),
   });
 
   const classesQuery = useQuery({
@@ -183,7 +189,7 @@ export function ContestsPanel() {
   const subjectsQuery = useQuery({
     queryKey: ['admin-contest-subjects', bankTypeCode],
     queryFn: () => api<AdminSubjectOption[]>(`/admin/exam-types/${bankTypeCode}/subjects`),
-    enabled: formOpen && !editingId && sourceMode === 'QUESTION_BANK',
+    enabled: isSuperAdmin && formOpen && !editingId && sourceMode === 'QUESTION_BANK',
   });
 
   const bankAvailabilityQuery = useQuery({
@@ -192,7 +198,12 @@ export function ContestsPanel() {
       api<{ availability: Record<string, number> }>(
         `/admin/questions?type=${encodeURIComponent(bankTypeCode)}&subject=${encodeURIComponent(bankSubjectSlug)}&pageSize=1`,
       ),
-    enabled: formOpen && !editingId && sourceMode === 'QUESTION_BANK' && Boolean(bankSubjectSlug),
+    enabled:
+      isSuperAdmin &&
+      formOpen &&
+      !editingId &&
+      sourceMode === 'QUESTION_BANK' &&
+      Boolean(bankSubjectSlug),
   });
 
   const scoreboardQuery = useQuery({
@@ -200,6 +211,25 @@ export function ContestsPanel() {
     queryFn: () => api<ScoreboardResponse>(`/contests/${scoreboardContest!.id}/scoreboard`),
     enabled: Boolean(scoreboardContest?.id),
   });
+
+  // Auto-select teacher's first assigned online class when creating a new contest
+  useEffect(() => {
+    if (
+      formOpen &&
+      !editingId &&
+      !isSuperAdmin &&
+      !onlineClassId &&
+      classesQuery.data?.items[0]?.id
+    ) {
+      setOnlineClassId(classesQuery.data.items[0].id);
+    }
+  }, [formOpen, editingId, isSuperAdmin, onlineClassId, classesQuery.data?.items]);
+
+  useEffect(() => {
+    if (!isSuperAdmin && sourceMode !== 'EXISTING_EXAM') {
+      setSourceMode('EXISTING_EXAM');
+    }
+  }, [isSuperAdmin, sourceMode]);
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['admin-contests'] });
@@ -228,6 +258,9 @@ export function ContestsPanel() {
 
   function resetForm() {
     setEditingId(null);
+    setEditingExamId(null);
+    setEditingOriginalStartsAt(null);
+    setEditingWasAlwaysOpen(false);
     setCodeTouched(false);
     setCode('');
     setTitle('');
@@ -240,10 +273,9 @@ export function ContestsPanel() {
     setIsPrivate(true);
     setAccessCode('');
     setScoreboardVisibility('HIDDEN');
-    setFreezeBeforeEndMinutes('30');
     setAllowVirtualAfterEnd(true);
     setAnswersPublished(false);
-    setOnlineClassId('');
+    setOnlineClassId(!isSuperAdmin ? (classesQuery.data?.items[0]?.id ?? '') : '');
     setSourceMode('EXISTING_EXAM');
     setShowAdvanced(false);
   }
@@ -256,6 +288,8 @@ export function ContestsPanel() {
 
   function startEdit(item: AdminContest) {
     setEditingId(item.id);
+    setEditingExamId(item.examId ?? null);
+    setEditingOriginalStartsAt(item.startsAt);
     setCodeTouched(true);
     setSourceMode('EXISTING_EXAM');
     setCode(item.code);
@@ -264,14 +298,14 @@ export function ContestsPanel() {
     setOnlineClassId(item.onlineClassId ?? '');
     setDescription(item.description);
     const openFlag = isAlwaysOpenIso(item.endsAt);
+    setEditingWasAlwaysOpen(openFlag);
     setIsAlwaysOpen(openFlag);
     setStartsAt(toLocalInput(new Date(item.startsAt)));
     setEndsAt(openFlag ? toLocalInput(new Date(Date.now() + 90 * 60000)) : toLocalInput(new Date(item.endsAt)));
     setTimeLimitMinutes(item.timeLimitMinutes ? String(item.timeLimitMinutes) : '');
     setIsPrivate(item.isPrivate);
     setAccessCode(item.accessCode ?? '');
-    setScoreboardVisibility(item.scoreboardVisibility);
-    setFreezeBeforeEndMinutes(String(item.freezeBeforeEndMinutes));
+    setScoreboardVisibility(item.scoreboardVisibility === 'VISIBLE' ? 'VISIBLE' : 'HIDDEN');
     setAllowVirtualAfterEnd(item.allowVirtualAfterEnd);
     setAnswersPublished(Boolean(item.answersPublished));
     setShowAdvanced(
@@ -279,8 +313,7 @@ export function ContestsPanel() {
         item.accessCode ||
           item.description ||
           !item.isPrivate ||
-          item.scoreboardVisibility !== 'HIDDEN' ||
-          item.freezeBeforeEndMinutes !== 30 ||
+          item.scoreboardVisibility === 'VISIBLE' ||
           !item.allowVirtualAfterEnd,
       ),
     );
@@ -327,7 +360,15 @@ export function ContestsPanel() {
         return;
       }
     }
-    if ((editingId || sourceMode === 'EXISTING_EXAM') && !examId) {
+    if (!isSuperAdmin && !onlineClassId) {
+      setNotice({
+        kind: 'error',
+        text: 'Giáo viên cần chọn lớp học trực tuyến do mình phụ trách trước khi tạo hoặc lưu kỳ thi.',
+      });
+      return;
+    }
+    const effectiveSourceMode: ExamSourceMode = isSuperAdmin ? sourceMode : 'EXISTING_EXAM';
+    if ((editingId || effectiveSourceMode === 'EXISTING_EXAM') && !examId) {
       setNotice({ kind: 'error', text: 'Vui lòng chọn một đề thi từ kho đề.' });
       return;
     }
@@ -342,7 +383,7 @@ export function ContestsPanel() {
       return;
     }
     const parsedMinutes = Number(timeLimitMinutes) || 90;
-    if (!editingId && sourceMode === 'QUESTION_BANK' && parsedMinutes > 300) {
+    if (!editingId && effectiveSourceMode === 'QUESTION_BANK' && parsedMinutes > 300) {
       setNotice({
         kind: 'error',
         text: 'Thời gian làm bài khi sinh đề tự động từ ngân hàng tối đa 300 phút.',
@@ -356,7 +397,7 @@ export function ContestsPanel() {
     try {
       let resolvedExamId = examId || null;
 
-      if (!editingId && sourceMode === 'QUESTION_BANK') {
+      if (!editingId && effectiveSourceMode === 'QUESTION_BANK') {
         const preset = getSubjectMatrixPreset(bankTypeCode, bankSubjectSlug);
         const pointsByKind = new Map(preset.rules.map((r) => [r.kind, r.pointsPerQuestion]));
         const blueprint = [
@@ -431,22 +472,30 @@ export function ContestsPanel() {
         }
       }
 
+      const resolvedStartsAt = isAlwaysOpen
+        ? editingId && editingWasAlwaysOpen && editingOriginalStartsAt
+          ? editingOriginalStartsAt
+          : new Date(Date.now() - 60_000).toISOString()
+        : new Date(startsAt).toISOString();
+      const resolvedEndsAt = isAlwaysOpen
+        ? '2099-12-31T16:59:00.000Z'
+        : new Date(endsAt).toISOString();
+      const isFixedNotEnded =
+        !isAlwaysOpen && new Date(resolvedEndsAt).getTime() > Date.now();
+
       const payload = {
         title: title.trim(),
         examId: resolvedExamId,
         onlineClassId: onlineClassId || null,
         description: description.trim(),
-        startsAt: isAlwaysOpen
-          ? new Date(Date.now() - 60_000).toISOString()
-          : new Date(startsAt).toISOString(),
-        endsAt: isAlwaysOpen ? '2099-12-31T16:59:00.000Z' : new Date(endsAt).toISOString(),
+        startsAt: resolvedStartsAt,
+        endsAt: resolvedEndsAt,
         timeLimitMinutes: timeLimitMinutes ? Number(timeLimitMinutes) : null,
         isPrivate,
         accessCode: accessCode.trim() ? accessCode.trim().toUpperCase() : null,
         scoreboardVisibility,
-        freezeBeforeEndMinutes: Number(freezeBeforeEndMinutes) || 0,
         allowVirtualAfterEnd,
-        answersPublished,
+        answersPublished: isFixedNotEnded ? false : answersPublished,
       };
 
       if (editingId) {
@@ -467,7 +516,7 @@ export function ContestsPanel() {
         setNotice({
           kind: 'success',
           text:
-            sourceMode === 'QUESTION_BANK'
+            effectiveSourceMode === 'QUESTION_BANK'
               ? `Đã sinh đề nội bộ và tạo kỳ thi "${payload.title}" thành công.`
               : `Đã tạo kỳ thi "${payload.title}" thành công.`,
         });
@@ -496,12 +545,9 @@ export function ContestsPanel() {
     setBusy(true);
     setNotice(null);
     try {
-      const safeEndIso = new Date(
-        Math.max(Date.now(), new Date(item.startsAt).getTime() + 1000),
-      ).toISOString();
       await api(`/admin/contests/${item.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ endsAt: safeEndIso }),
+        body: JSON.stringify({ endNow: true }),
       });
       setNotice({
         kind: 'success',
@@ -512,6 +558,32 @@ export function ContestsPanel() {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Không thể kết thúc kỳ thi.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTogglePublished(item: AdminContest) {
+    const nextPublished = !item.published;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api(`/admin/contests/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ published: nextPublished }),
+      });
+      setNotice({
+        kind: 'success',
+        text: nextPublished
+          ? `Đã bật hiển thị kỳ thi "${item.title}".`
+          : `Đã ẩn kỳ thi "${item.title}".`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Cập nhật trạng thái hiển thị thất bại.',
       });
     } finally {
       setBusy(false);
@@ -625,6 +697,16 @@ export function ContestsPanel() {
   const endedCount = allItems.filter((c) => c.status === 'ENDED').length;
 
   const examMap = new Map((examsQuery.data?.items ?? []).map((ex) => [ex.id, ex]));
+  const selectableExams = (examsQuery.data?.items ?? []).filter((ex) => {
+    if (isSuperAdmin) return true;
+    if (editingId && editingExamId && ex.id === editingExamId) return true;
+    return (
+      ex.published &&
+      ex.kind !== 'OFFICIAL' &&
+      ex.kind !== 'INTERNAL' &&
+      ex.lifecycleStatus !== 'ARCHIVED'
+    );
+  });
   const classMap = new Map((classesQuery.data?.items ?? []).map((cls) => [cls.id, cls]));
   const subjectOptions = subjectsQuery.data ?? [];
   const bankAvail = bankAvailabilityQuery.data?.availability ?? {};
@@ -664,7 +746,7 @@ export function ContestsPanel() {
           </div>
 
           <form className="admin-form-grid" onSubmit={(e) => void handleSubmit(e)}>
-            {!editingId && (
+            {!editingId && isSuperAdmin && (
               <div className="admin-form-full">
                 <div style={{ fontWeight: 600, marginBottom: '6px', fontSize: '0.84rem' }}>
                   Nguồn đề thi
@@ -688,7 +770,7 @@ export function ContestsPanel() {
               </div>
             )}
 
-            {editingId || sourceMode === 'EXISTING_EXAM' ? (
+            {editingId || !isSuperAdmin || sourceMode === 'EXISTING_EXAM' ? (
               <label className="admin-form-full">
                 Đề thi áp dụng *
                 <select
@@ -706,13 +788,23 @@ export function ContestsPanel() {
                   }}
                 >
                   <option value="">-- Chọn một đề thi trong kho đề --</option>
-                  {examsQuery.data?.items.map((ex) => (
+                  {editingId &&
+                    examId &&
+                    !selectableExams.some((ex) => ex.id === examId) && (
+                      <option value={examId}>(Đề thi đang gắn với kỳ thi)</option>
+                    )}
+                  {selectableExams.map((ex) => (
                     <option key={ex.id} value={ex.id}>
                       [{formatExamCode(ex.typeCode)}] {ex.title}{' '}
                       {ex.published ? '(Công khai)' : '(Kho nội bộ)'}
                     </option>
                   ))}
                 </select>
+                {!isSuperAdmin && (
+                  <span className="admin-sub" style={{ fontWeight: 400 }}>
+                    Vui lòng chọn đề thi đã được duyệt và xuất bản trong kho đề.
+                  </span>
+                )}
                 {examsQuery.error && (
                   <span className="field-error">Không tải được danh sách kho đề.</span>
                 )}
@@ -861,13 +953,20 @@ export function ContestsPanel() {
             </label>
 
             <label>
-              Gán cho lớp học trực tuyến (tùy chọn)
+              {isSuperAdmin ? 'Gán cho lớp học trực tuyến (tùy chọn)' : 'Gán cho lớp học trực tuyến *'}
               <select
                 className="admin-select"
+                required={!isSuperAdmin}
                 value={onlineClassId}
                 onChange={(e) => setOnlineClassId(e.target.value)}
               >
-                <option value="">-- Không gán lớp cụ thể --</option>
+                {isSuperAdmin ? (
+                  <option value="">-- Không gán lớp cụ thể --</option>
+                ) : !(classesQuery.data?.items ?? []).length ? (
+                  <option value="">-- Bạn chưa được phân công lớp học nào --</option>
+                ) : (
+                  <option value="">-- Chọn lớp học trực tuyến --</option>
+                )}
                 {onlineClassId && !classMap.has(onlineClassId) && (
                   <option value={onlineClassId}>(Lớp đã gán — do giáo viên khác phụ trách)</option>
                 )}
@@ -884,7 +983,7 @@ export function ContestsPanel() {
                 className="admin-input"
                 type="number"
                 min={5}
-                max={!editingId && sourceMode === 'QUESTION_BANK' ? 300 : 360}
+                max={!editingId && isSuperAdmin && sourceMode === 'QUESTION_BANK' ? 300 : 360}
                 value={timeLimitMinutes}
                 onChange={(e) => setTimeLimitMinutes(e.target.value)}
                 placeholder="90"
@@ -975,17 +1074,34 @@ export function ContestsPanel() {
                 </label>
               </>
             )}
-            <label className="admin-form-full">
-              Công bố đáp án &amp; lời giải
-              <select
-                className="admin-select"
-                value={answersPublished ? 'IMMEDIATE' : 'LATER'}
-                onChange={(e) => setAnswersPublished(e.target.value === 'IMMEDIATE')}
-              >
-                <option value="LATER">Công bố sau (Admin / GV bật thủ công)</option>
-                <option value="IMMEDIATE">Công bố ngay sau khi thí sinh nộp bài</option>
-              </select>
-            </label>
+            {(() => {
+              const fixedWindowActive =
+                !isAlwaysOpen && (!endsAt || new Date(endsAt).getTime() > Date.now());
+              return (
+                <label className="admin-form-full">
+                  Công bố đáp án &amp; lời giải
+                  <select
+                    className="admin-select"
+                    disabled={fixedWindowActive}
+                    value={fixedWindowActive ? 'LATER' : answersPublished ? 'IMMEDIATE' : 'LATER'}
+                    onChange={(e) => setAnswersPublished(e.target.value === 'IMMEDIATE')}
+                  >
+                    <option value="LATER">
+                      Công bố sau (Quản trị viên hoặc giáo viên bật thủ công)
+                    </option>
+                    {!fixedWindowActive && (
+                      <option value="IMMEDIATE">Công bố ngay sau khi thí sinh nộp bài</option>
+                    )}
+                  </select>
+                  {fixedWindowActive && (
+                    <span className="admin-sub" style={{ fontWeight: 400 }}>
+                      Với kỳ thi theo khung giờ cố định, chỉ có thể công bố đáp án sau khi kỳ thi
+                      kết thúc.
+                    </span>
+                  )}
+                </label>
+              );
+            })()}
 
             <div className="admin-form-full">
               <button
@@ -1017,7 +1133,7 @@ export function ContestsPanel() {
                       maxLength={60}
                       value={accessCode}
                       onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
-                      placeholder="VD: REMY2026"
+                      placeholder="VD: VSAT2026"
                     />
                     <button
                       type="button"
@@ -1034,27 +1150,13 @@ export function ContestsPanel() {
                     className="admin-select"
                     value={scoreboardVisibility}
                     onChange={(e) =>
-                      setScoreboardVisibility(e.target.value as 'VISIBLE' | 'FROZEN' | 'HIDDEN')
+                      setScoreboardVisibility(e.target.value as 'VISIBLE' | 'HIDDEN')
                     }
                   >
                     <option value="HIDDEN">Ẩn hoàn toàn đến khi kết thúc</option>
-                    <option value="FROZEN">Đóng băng cuối giờ</option>
                     <option value="VISIBLE">Công khai trực tiếp</option>
                   </select>
                 </label>
-                {scoreboardVisibility === 'FROZEN' && (
-                  <label>
-                    Đóng băng trước giờ kết thúc (phút)
-                    <input
-                      className="admin-input"
-                      type="number"
-                      min={0}
-                      max={180}
-                      value={freezeBeforeEndMinutes}
-                      onChange={(e) => setFreezeBeforeEndMinutes(e.target.value)}
-                    />
-                  </label>
-                )}
                 <label className="admin-check">
                   <input
                     type="checkbox"
@@ -1088,7 +1190,7 @@ export function ContestsPanel() {
               <button type="submit" className="button button-primary" disabled={busy}>
                 {editingId
                   ? 'Lưu thay đổi'
-                  : sourceMode === 'QUESTION_BANK'
+                  : isSuperAdmin && sourceMode === 'QUESTION_BANK'
                     ? 'Sinh đề & Tạo kỳ thi'
                     : 'Tạo kỳ thi'}
               </button>
@@ -1136,6 +1238,7 @@ export function ContestsPanel() {
           <input
             className="admin-input"
             style={{ maxWidth: '260px' }}
+            aria-label="Tìm kiếm kỳ thi theo tên hoặc mã"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Tìm tên hoặc mã kỳ thi..."
@@ -1215,6 +1318,16 @@ export function ContestsPanel() {
                               ? 'Đã kết thúc'
                               : 'Sắp diễn ra'}
                         </span>
+                        <span
+                          className={`admin-tag ${
+                            item.published ? 'admin-tag-info' : 'admin-tag-danger'
+                          }`}
+                        >
+                          {item.published ? 'Đang hiển thị' : 'Đang ẩn'}
+                        </span>
+                        {!isSuperAdmin && !item.onlineClassId && (
+                          <span className="admin-tag admin-tag-muted">Chưa gán lớp</span>
+                        )}
                         {item.accessCode && (
                           <button
                             type="button"
@@ -1235,19 +1348,21 @@ export function ContestsPanel() {
                         )}
                       </div>
                       <div className="admin-sub">
-                        BXH: {item.scoreboardPublished ? 'Công bố' : 'Đang ẩn'} · Đáp án:{' '}
+                        Bảng xếp hạng: {item.scoreboardPublished ? 'Công bố' : 'Đang ẩn'} · Đáp án:{' '}
                         {item.answersPublished ? 'Công bố' : 'Đang ẩn'}
                       </div>
                     </td>
                     <td>
                       <div className="admin-actions-inline">
-                        <button
-                          type="button"
-                          className="button button-secondary button-small"
-                          onClick={() => setScoreboardContest(item)}
-                        >
-                          <BarChart2 size={14} aria-hidden="true" /> BXH
-                        </button>
+                        {(isSuperAdmin || Boolean(item.onlineClassId)) && (
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => setScoreboardContest(item)}
+                          >
+                            <BarChart2 size={14} aria-hidden="true" /> Bảng xếp hạng
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="button button-secondary button-small"
@@ -1261,25 +1376,35 @@ export function ContestsPanel() {
                           ariaLabel={`Thao tác khác cho ${item.title}`}
                           items={[
                             {
+                              label: item.published ? 'Ẩn kỳ thi' : 'Hiển thị kỳ thi',
+                              hidden: !isSuperAdmin && !item.onlineClassId && !item.published,
+                              onClick: () => void handleTogglePublished(item),
+                            },
+                            {
                               label: 'Kết thúc ngay',
-                              hidden: item.status !== 'RUNNING',
+                              hidden:
+                                (!isSuperAdmin && !item.onlineClassId) || item.status !== 'RUNNING',
                               onClick: () => void handleEndNow(item),
                             },
                             {
                               label: item.scoreboardPublished
                                 ? 'Ẩn bảng xếp hạng'
                                 : 'Công bố bảng xếp hạng',
-                              hidden: item.status !== 'ENDED',
+                              hidden:
+                                (!isSuperAdmin && !item.onlineClassId) || item.status !== 'ENDED',
                               onClick: () => void handleToggleScoreboard(item),
                             },
                             {
                               label: item.answersPublished ? 'Ẩn đáp án' : 'Công bố đáp án',
+                              hidden:
+                                (!isSuperAdmin && !item.onlineClassId) ||
+                                (!isAlwaysOpenIso(item.endsAt) && item.status !== 'ENDED'),
                               onClick: () => void handleToggleAnswers(item),
                             },
                             {
                               label: 'Xóa kỳ thi',
                               danger: true,
-                              dividerBefore: item.status === 'RUNNING' || item.status === 'ENDED',
+                              dividerBefore: isSuperAdmin || Boolean(item.onlineClassId) || item.published,
                               onClick: () => void handleDelete(item),
                             },
                           ]}
@@ -1308,73 +1433,78 @@ export function ContestsPanel() {
       </section>
 
       {/* Admin Live/Final Scoreboard Modal */}
-      {scoreboardContest && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Bảng xếp hạng ${scoreboardContest.title}`}
-          className="portal-modal-overlay"
-          onClick={() => setScoreboardContest(null)}
-        >
-          <div className="portal-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="admin-modal-head">
-              <div>
-                <h2>{scoreboardContest.title}</h2>
-                <div className="admin-sub">Bảng xếp hạng</div>
-              </div>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Đóng"
-                onClick={() => setScoreboardContest(null)}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            {scoreboardQuery.isPending ? (
-              <p className="admin-sub">Đang tải bảng xếp hạng...</p>
-            ) : scoreboardQuery.error ? (
-              <div className="admin-notice admin-notice-error">{scoreboardQuery.error.message}</div>
-            ) : !scoreboardQuery.data?.entries.length ? (
-              <p className="admin-sub">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
-            ) : (
-              <div className="admin-table-wrap">
-                <table className="admin-table">
-                  <thead>
-                    <tr>
-                      <th>Hạng</th>
-                      <th>Thí sinh</th>
-                      <th>Lớp</th>
-                      <th>Điểm</th>
-                      <th>Thời gian</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {scoreboardQuery.data.entries.map((row) => (
-                      <tr key={`${row.rank}-${row.username}`}>
-                        <td>
-                          <strong>#{row.rank}</strong>
-                        </td>
-                        <td>
-                          <strong>{row.fullName}</strong>
-                          <div className="admin-sub">{row.username}</div>
-                        </td>
-                        <td>{row.className || '—'}</td>
-                        <td>
-                          <strong>
-                            {row.score} / {row.maxPoints}
-                          </strong>
-                        </td>
-                        <td>{formatDuration(row.elapsedSeconds)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+      <Dialog
+        open={Boolean(scoreboardContest)}
+        onOpenChange={(open) => {
+          if (!open) setScoreboardContest(null);
+        }}
+        size="lg"
+        hideHeader
+        title={scoreboardContest ? `Bảng xếp hạng ${scoreboardContest.title}` : 'Bảng xếp hạng'}
+      >
+        <div className="admin-modal-head">
+          <div>
+            <h2>{scoreboardContest?.title ?? ''}</h2>
+            <div className="admin-sub">Bảng xếp hạng</div>
           </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Đóng"
+            onClick={() => setScoreboardContest(null)}
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
         </div>
-      )}
+        {scoreboardQuery.isPending ? (
+          <p className="admin-sub">Đang tải bảng xếp hạng...</p>
+        ) : scoreboardQuery.error ? (
+          <div role="alert" className="admin-notice admin-notice-error">
+            {scoreboardQuery.error.message}
+          </div>
+        ) : !scoreboardQuery.data?.entries.length ? (
+          <p className="admin-sub">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
+        ) : (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Hạng</th>
+                  <th>Thí sinh</th>
+                  <th>Lớp</th>
+                  <th>Điểm</th>
+                  <th>Thời gian</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scoreboardQuery.data.entries.map((row) => (
+                  <tr key={`${row.rank}-${row.username}`}>
+                    <td>
+                      <strong>#{row.rank}</strong>
+                    </td>
+                    <td>
+                      <strong>{row.fullName}</strong>
+                      <div className="admin-sub">{row.username}</div>
+                    </td>
+                    <td>{row.className || '—'}</td>
+                    <td>
+                      <strong>
+                        {row.score} / {row.maxPoints}
+                      </strong>
+                      {row.pendingManual && (
+                        <div style={{ marginTop: '4px' }}>
+                          <span className="admin-tag admin-tag-warning">Chờ chấm bài tự luận</span>
+                        </div>
+                      )}
+                    </td>
+                    <td>{formatDuration(row.elapsedSeconds)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

@@ -19,7 +19,7 @@ export interface Question {
   statements?: RichContent[];
   options?: { id: string; content: RichContent }[];
   items?: RichContent[];
-  input?: { kind: 'TEXT' | 'NUMBER'; maxLength: number };
+  input?: { kind: 'TEXT' | 'NUMBER' | 'AUDIO'; maxLength: number };
   maxPoints: number;
   isPilot?: boolean;
 }
@@ -148,6 +148,20 @@ export interface ExamDetail extends ExamSummary {
     pendingManual: boolean;
   }>;
 }
+export interface StudentEnrollmentRequestSummary {
+  id: string;
+  classId: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  note: string;
+  createdAt: string;
+  reviewedAt: string | null;
+  onlineClass: {
+    id: string;
+    title: string;
+    subjectName: string;
+    teacherName: string;
+  };
+}
 export interface User {
   id: string;
   username: string;
@@ -156,6 +170,8 @@ export interface User {
   examAccess?: boolean;
   accessScope?: 'FULL' | 'CLASS_ONLY' | 'NONE';
   enrolledClassCount?: number;
+  hasOnlineClassAccess?: boolean;
+  enrollmentRequests?: StudentEnrollmentRequestSummary[];
   mustChangePassword?: boolean;
   mustLinkGoogle?: boolean;
   googleLinked?: boolean;

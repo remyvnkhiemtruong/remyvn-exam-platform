@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Inject,
   Param,
@@ -213,6 +214,11 @@ export class OnlineClassController {
   @UseGuards(AdminGuard)
   @Post('admin/online-classes/:id/members')
   addMembers(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền thêm học sinh trực tiếp vào lớp. Giáo viên vui lòng duyệt yêu cầu tham gia lớp của học sinh.',
+      );
+    }
     const input = addMembersSchema.parse(body);
     return this.service.addMembers(req.user.id, id, input);
   }

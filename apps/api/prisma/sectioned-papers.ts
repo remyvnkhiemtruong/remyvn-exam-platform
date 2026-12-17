@@ -185,7 +185,11 @@ export function buildSectionedPaper(code: 'HSA' | 'QDA') {
   };
   return { code, paper, key };
 }
-export async function provisionSectioned(tx: Prisma.TransactionClient) {
+export async function provisionSectioned(
+  tx: Prisma.TransactionClient,
+  options?: { resetMetadata?: boolean },
+) {
+  const resetMetadata = options?.resetMetadata ?? process.env.NODE_ENV !== 'production';
   for (const code of ['HSA', 'QDA'] as const) {
     const { paper, key } = buildSectionedPaper(code);
     const slug = `${code.toLowerCase()}-tong-hop`;
@@ -206,9 +210,25 @@ export async function provisionSectioned(tx: Prisma.TransactionClient) {
         kind: 'PRACTICE',
         difficulty: 'BASIC',
         published: true,
+        lifecycleStatus: 'PUBLISHED',
         reviewPolicy: 'NEVER',
+        answersPublished: false,
+        releaseAt: null,
+        accessMode: 'OPEN_TO_ALLOWED',
+        accessCode: null,
       },
-      update: {},
+      update: resetMetadata
+        ? {
+            published: true,
+            lifecycleStatus: 'PUBLISHED',
+            archivedAt: null,
+            reviewPolicy: 'NEVER',
+            answersPublished: false,
+            releaseAt: null,
+            accessMode: 'OPEN_TO_ALLOWED',
+            accessCode: null,
+          }
+        : {},
     });
     const existing = await tx.examVersion.findUnique({
       where: { examId_version: { examId: id, version: 1 } },

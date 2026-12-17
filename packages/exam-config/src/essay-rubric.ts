@@ -184,9 +184,13 @@ export function getEssayRubricBand(
   totalPoints: number,
   rubric: EssayRubricDefinition = ESSAY_PARAGRAPH_RUBRIC,
 ): { level: 4 | 3 | 2 | 1; label: string } {
+  const safe = Number.isFinite(totalPoints)
+    ? Math.max(0, Math.min(rubric.maxPoints, totalPoints))
+    : 0;
+  const sortedDesc = [...rubric.bands].sort((a, b) => b.min - a.min);
   const matched =
-    rubric.bands.find((b) => totalPoints >= b.min && totalPoints <= b.max) ??
-    rubric.bands[rubric.bands.length - 1]!;
+    sortedDesc.find((b) => safe >= b.min) ??
+    sortedDesc[sortedDesc.length - 1]!;
   return { level: matched.level, label: matched.label };
 }
 

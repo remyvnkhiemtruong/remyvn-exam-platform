@@ -5,7 +5,7 @@ export type RequestWithId = Request & { requestId?: string };
 
 /**
  * Lightweight structured JSON request logger with X-Request-Id correlation.
- * Skips noisy health checks unless they return >= 400.
+ * Logs completed and prematurely aborted requests; skips noisy 2xx health checks.
  */
 export function requestLoggerMiddleware(req: RequestWithId, res: Response, next: NextFunction) {
   const incomingId = req.headers['x-request-id'];
@@ -17,10 +17,15 @@ export function requestLoggerMiddleware(req: RequestWithId, res: Response, next:
   res.setHeader('X-Request-Id', requestId);
 
   const startedAt = Date.now();
-  res.on('finish', () => {
+  let logged = false;
+  const emit = (aborted: boolean) => {
+    if (logged) return;
+    logged = true;
     const path = req.originalUrl || req.url;
+    const status = aborted ? 499 : res.statusCode;
     if (
-      res.statusCode < 400 &&
+      !aborted &&
+      status < 400 &&
       (path.startsWith('/api/v1/health') || path.startsWith('/api/v1/ready'))
     ) {
       return;
@@ -29,14 +34,20 @@ export function requestLoggerMiddleware(req: RequestWithId, res: Response, next:
     const durationMs = Date.now() - startedAt;
     const entry = {
       ts: new Date().toISOString(),
-      level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
+      level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
       requestId,
       method: req.method,
       path: path.split('?')[0],
-      status: res.statusCode,
+      status,
+      ...(aborted ? { aborted: true } : {}),
       durationMs,
     };
     console.log(JSON.stringify(entry));
+  };
+
+  res.on('finish', () => emit(false));
+  res.on('close', () => {
+    if (!res.writableEnded) emit(true);
   });
   next();
 }

@@ -12,12 +12,13 @@ import type { Request, Response, NextFunction } from 'express';
 function routeMaxJsonBytes(reqPath: string): number {
   const path = reqPath.replace(/\/+$/, '');
   if (path === '/api/v1/admin/uploads/audio' || path === '/api/v1/uploads/speaking-audio') {
-    return 16 * 1024 * 1024;
+    return 18 * 1024 * 1024;
   }
   if (path === '/api/v1/admin/uploads/image') return 8 * 1024 * 1024;
   if (path === '/api/v1/admin/exams/import' || path === '/api/v1/admin/questions/bulk-import') {
     return 4 * 1024 * 1024;
   }
+  if (path === '/api/v1/admin/roster/bulk') return 2 * 1024 * 1024;
   return 512 * 1024;
 }
 
@@ -33,6 +34,15 @@ export async function createApp() {
       !process.env.DATABASE_URL)
   )
     throw new Error('Production requires HTTPS WEB_ORIGIN and DATABASE_URL.');
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.GOOGLE_CLIENT_ID?.trim() &&
+    !process.env.GOOGLE_TOKEN_ENCRYPTION_KEY?.trim()
+  ) {
+    console.warn(
+      '[SECURITY WARNING] GOOGLE_CLIENT_ID is set in production without GOOGLE_TOKEN_ENCRYPTION_KEY. OAuth token encryption will fail closed until GOOGLE_TOKEN_ENCRYPTION_KEY is configured.',
+    );
+  }
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
   });
@@ -40,7 +50,10 @@ export async function createApp() {
   app.setGlobalPrefix('api/v1');
   app.use(requestLoggerMiddleware);
   app.use(
-    helmet({ contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false }),
+    helmet({
+      contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false,
+      hsts: false,
+    }),
   );
   app.use(cookieParser());
   app.enableCors({
@@ -71,7 +84,7 @@ export async function createApp() {
   });
   // Route-scoped JSON body limit (also guards chunked requests without Content-Length)
   app.useBodyParser('json', {
-    limit: '16mb',
+    limit: '18mb',
     verify: (req: Request, _res: Response, buf: Buffer) => {
       if (buf.length > routeMaxJsonBytes(req.path)) {
         const err = new Error('Payload too large') as Error & { status?: number };

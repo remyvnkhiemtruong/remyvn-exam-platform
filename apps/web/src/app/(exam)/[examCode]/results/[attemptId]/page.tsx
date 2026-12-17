@@ -10,5 +10,9 @@ export default async function Page({
 }) {
   const { examCode, attemptId } = await params;
   if (!SUPPORTED.has(examCode.toLowerCase())) notFound();
-  return <Results attemptId={attemptId} />;
+  return (
+    <main>
+      <Results attemptId={attemptId} />
+    </main>
+  );
 }

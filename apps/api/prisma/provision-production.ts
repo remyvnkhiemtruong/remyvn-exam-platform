@@ -1,5 +1,5 @@
 import { provisionSectioned } from './sectioned-papers.ts';
-import { provisionNewExams } from './new-exam-papers.ts';
+import { newExamPapers, provisionNewExams } from './new-exam-papers.ts';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { registry, subjects, vsatScoring } from '../../../packages/exam-config/src/index.ts';
 import { validAnswer } from '../../../packages/exam-core/src/index.ts';
@@ -56,17 +56,24 @@ async function main() {
   try {
     await db.$transaction(
       async (tx) => {
-        // Fail rather than silently taking over an account or changing its password.
+        // Preserve existing accounts (including after forced password rotation); only reject role mismatches.
         for (const account of hashed) {
           const current = await tx.user.findUnique({ where: { username: account.username } });
-          if (
-            current &&
-            (!current.active ||
-              current.roles.length !== 1 ||
-              current.roles[0] !== account.role ||
-              !(await verifyPassword(account.password!, current.passwordHash)))
-          )
-            throw new Error(`Existing account ${account.username} differs; no changes made.`);
+          if (!current) continue;
+          if (!current.roles.includes(account.role)) {
+            throw new Error(
+              `Existing account ${account.username} does not have expected role ${account.role}; no changes made.`,
+            );
+          }
+          if (!current.active) {
+            console.warn(
+              `Existing account ${account.username} is inactive; preserving current account state.`,
+            );
+          } else if (!(await verifyPassword(account.password!, current.passwordHash))) {
+            console.warn(
+              `Existing account ${account.username} has a rotated password; preserving existing credentials.`,
+            );
+          }
         }
         for (const type of registry)
           await tx.examType.upsert({
@@ -98,6 +105,7 @@ async function main() {
               kind: 'PRACTICE',
               difficulty: 'BASIC',
               published: true,
+              lifecycleStatus: 'PUBLISHED',
             },
             update: {},
           });
@@ -138,6 +146,20 @@ async function main() {
         }
         await provisionSectioned(tx);
         await provisionNewExams(tx);
+        const provisionedExamIds = [
+          ...launchPapers.map((item) => `vsat-${item.slug}-original-01-2026`),
+          'hsa-practice-2026-01',
+          'qda-practice-2026-01',
+          ...newExamPapers.map((item) => item.id),
+        ];
+        await tx.exam.updateMany({
+          where: {
+            id: { in: provisionedExamIds },
+            published: true,
+            lifecycleStatus: 'DRAFT',
+          },
+          data: { lifecycleStatus: 'PUBLISHED' },
+        });
         for (const account of hashed) {
           const current = await tx.user.findUnique({ where: { username: account.username } });
           if (!current) {

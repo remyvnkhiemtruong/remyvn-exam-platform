@@ -4,7 +4,15 @@ import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 
 const root = path.resolve(import.meta.dirname, '..');
+const origin = process.env.DEPLOY_ORIGIN || 'https://36.50.135.241:8443';
 const output = path.join(root, 'verification-results/public-screenshots');
+const PUBLIC_ROUTES = [
+  ['/login', 'login'],
+  ['/dang-ky', 'dang-ky'],
+  ['/policy', 'policy'],
+  ['/help', 'help'],
+];
+
 fs.mkdirSync(output, { recursive: true });
 const browser = await chromium.launch({
   channel: process.env.EXAM_BROWSER_CHANNEL === 'chrome' ? 'chrome' : undefined,
@@ -14,59 +22,48 @@ try {
     viewport: { width: 1440, height: 1000 },
     reducedMotion: 'reduce',
   });
-  for (const [route, name] of [
-    ['/', 'home-desktop'],
-    ['/hsa', 'hsa-overview-desktop'],
-    ['/qda', 'qda-overview-desktop'],
-    ['/exams?type=HSA', 'hsa-bank-desktop'],
+  const pageErrors = [];
+  page.on('pageerror', (error) => {
+    pageErrors.push(error.message);
+  });
+
+  for (const [viewportName, viewport] of [
+    ['desktop', { width: 1440, height: 1000 }],
+    ['mobile', { width: 390, height: 844 }],
   ]) {
-    await page.goto('https://36.50.135.241:8443' + route);
-    await page.locator('main h1').first().waitFor();
-    await page.screenshot({ path: path.join(output, `${name}.png`), fullPage: true });
+    await page.setViewportSize(viewport);
+    for (const [route, name] of PUBLIC_ROUTES) {
+      const response = await page.goto(origin + route, { waitUntil: 'domcontentloaded' });
+      assert.equal(
+        response?.status(),
+        200,
+        `${route} (${viewportName}): expected HTTP 200, got ${response?.status()}`,
+      );
+      assert.equal(
+        new URL(page.url()).pathname,
+        route,
+        `${route} (${viewportName}): unexpected redirect to ${page.url()}`,
+      );
+      await page.locator('main h1').first().waitFor({ state: 'visible', timeout: 20000 });
+      if (route === '/login') {
+        await page
+          .getByLabel('Tên đăng nhập', { exact: true })
+          .waitFor({ state: 'visible', timeout: 20000 });
+      }
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `${route} (${viewportName}): horizontal overflow detected`,
+      );
+      await page.screenshot({
+        path: path.join(output, `${name}-${viewportName}.png`),
+        fullPage: true,
+      });
+    }
   }
-  await page.goto('https://36.50.135.241:8443/vsat');
-  await page.locator('.subject').last().waitFor();
-  assert.equal(await page.locator('.subject').count(), 8);
-  await page.screenshot({ path: path.join(output, 'vsat-desktop.png'), fullPage: true });
-  await page.goto('https://36.50.135.241:8443/vsat/exams');
-  await page.locator('.exam-row').first().waitFor();
-  const response = page.waitForResponse(
-    (r) =>
-      r.url().includes('/api/v1/exams?') && r.url().includes('subject=toan') && r.status() === 200,
-  );
-  await page.getByRole('button', { name: 'Toán', exact: true }).click();
-  await response;
-  await page.locator('.exam-row').filter({ hasText: 'Toán' }).first().waitFor();
-  await page.screenshot({ path: path.join(output, 'catalog-desktop.png'), fullPage: true });
-  await page.getByRole('button', { name: 'Xóa bộ lọc' }).click();
-  await page.getByRole('button', { name: 'Tất cả môn', exact: true }).waitFor();
-  assert.equal(
-    await page
-      .getByRole('button', { name: 'Tất cả môn', exact: true })
-      .getAttribute('aria-pressed'),
-    'true',
-  );
-  await page.setViewportSize({ width: 390, height: 844 });
-  for (const [route, name] of [
-    ['/', 'home-mobile'],
-    ['/hsa', 'hsa-overview-mobile'],
-    ['/qda', 'qda-overview-mobile'],
-    ['/vsat', 'vsat-mobile'],
-    ['/vsat/exams', 'catalog-mobile'],
-  ]) {
-    await page.goto('https://36.50.135.241:8443' + route);
-    await page
-      .locator(route === '/vsat' ? '.subject' : route === '/vsat/exams' ? '.exam-row' : 'main h1')
-      .first()
-      .waitFor();
-    assert.ok(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-      `${route}: mobile overflow`,
-    );
-    await page.screenshot({ path: path.join(output, `${name}.png`), fullPage: true });
-  }
+
+  assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
   console.log(
-    'Public subject selection, catalog filtering, reset and mobile overflow checks passed; screenshots saved in verification-results/public-screenshots.',
+    'Public route captures (/login, /dang-ky, /policy, /help) and overflow checks passed; screenshots saved in verification-results/public-screenshots.',
   );
 } finally {
   await browser.close();

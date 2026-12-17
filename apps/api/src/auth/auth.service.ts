@@ -10,10 +10,19 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import type { Request, Response } from 'express';
 import { DbService } from '../common/db.service.ts';
+import {
+  normalizeRosterClass,
+  normalizeRosterName,
+  parseGradeFromClass,
+} from '../common/roster-normalize.ts';
 import { digest, hashPassword, token, verifyPassword } from '../common/security.ts';
-import type { User } from '../../../../packages/types/src/index.ts';
+import type {
+  StudentEnrollmentRequestSummary,
+  User,
+} from '../../../../packages/types/src/index.ts';
 
 export type AuthRequest = Request & { user: User; sessionId: string; csrfToken: string };
 
@@ -26,6 +35,16 @@ function isGoogleOAuthConfigured(): boolean {
   return Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
 }
 
+function isUsernameUniqueConflict(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; meta?: { target?: unknown } };
+  if (e.code !== 'P2002') return false;
+  const target = e.meta?.target;
+  if (Array.isArray(target)) return target.includes('username');
+  if (typeof target === 'string') return target.toLowerCase().includes('username');
+  return false;
+}
+
 export function publicUser(u: {
   id: string;
   username: string;
@@ -34,6 +53,8 @@ export function publicUser(u: {
   examAccess?: boolean;
   accessScope?: 'FULL' | 'CLASS_ONLY' | 'NONE';
   enrolledClassCount?: number;
+  hasOnlineClassAccess?: boolean;
+  enrollmentRequests?: StudentEnrollmentRequestSummary[];
   mustChangePassword?: boolean;
   mustLinkGoogle?: boolean;
   googleLinked?: boolean;
@@ -58,6 +79,10 @@ export function publicUser(u: {
     examAccess: u.examAccess ?? false,
     ...(u.accessScope !== undefined ? { accessScope: u.accessScope } : {}),
     ...(u.enrolledClassCount !== undefined ? { enrolledClassCount: u.enrolledClassCount } : {}),
+    ...(u.hasOnlineClassAccess !== undefined
+      ? { hasOnlineClassAccess: u.hasOnlineClassAccess }
+      : {}),
+    ...(u.enrollmentRequests !== undefined ? { enrollmentRequests: u.enrollmentRequests } : {}),
     mustChangePassword: u.mustChangePassword ?? false,
     mustLinkGoogle: mustLink,
     googleLinked: linked,
@@ -105,29 +130,87 @@ export class AuthService {
   }): Promise<User> {
     const isStaff = u.roles.includes('ADMIN') || u.roles.includes('TEACHER');
     if (isStaff) {
-      return publicUser({ ...u, accessScope: 'FULL', enrolledClassCount: 0 });
+      return publicUser({
+        ...u,
+        accessScope: 'FULL',
+        enrolledClassCount: 0,
+        hasOnlineClassAccess: true,
+        enrollmentRequests: [],
+      });
     }
-    const enrolledClassCount = await this.db.onlineClassMember.count({
-      where: { userId: u.id, onlineClass: { published: true } },
-    });
+    const [enrolledClassCount, rawRequests] = await Promise.all([
+      this.db.onlineClassMember.count({
+        where: { userId: u.id, onlineClass: { published: true } },
+      }),
+      this.db.classEnrollmentRequest.findMany({
+        where: { userId: u.id },
+        orderBy: { updatedAt: 'desc' },
+        take: 10,
+        select: {
+          id: true,
+          classId: true,
+          status: true,
+          note: true,
+          createdAt: true,
+          reviewedAt: true,
+          onlineClass: {
+            select: { id: true, title: true, subjectName: true, teacherName: true },
+          },
+        },
+      }),
+    ]);
+    const enrollmentRequests: StudentEnrollmentRequestSummary[] = rawRequests.map((r) => ({
+      id: r.id,
+      classId: r.classId,
+      status: r.status as 'PENDING' | 'APPROVED' | 'REJECTED',
+      note: r.note,
+      createdAt: r.createdAt.toISOString(),
+      reviewedAt: r.reviewedAt?.toISOString() ?? null,
+      onlineClass: r.onlineClass,
+    }));
+
     let accessScope: 'FULL' | 'CLASS_ONLY' | 'NONE' = 'NONE';
     if (u.examAccess) {
       accessScope = 'FULL';
     } else if (enrolledClassCount > 0) {
       accessScope = 'CLASS_ONLY';
     } else {
-      const grantOr: Array<Record<string, unknown>> = [{ userId: u.id }];
-      if (u.grade != null) grantOr.push({ grade: u.grade });
-      if (u.className?.trim()) {
-        grantOr.push({ className: { equals: u.className.trim(), mode: 'insensitive' } });
-      }
+      // Only honor explicit userId grants when student has neither examAccess nor any enrolled class.
+      // Grade/className-level grants require u.examAccess || enrolledClassCount > 0.
       const directGrant = await this.db.examAccessGrant.findFirst({
-        where: { OR: grantOr },
+        where: { userId: u.id },
         select: { id: true },
       });
       if (directGrant) accessScope = 'CLASS_ONLY';
     }
-    return publicUser({ ...u, accessScope, enrolledClassCount });
+
+    let hasOnlineClassAccess = enrolledClassCount > 0;
+    if (!hasOnlineClassAccess && u.examAccess) {
+      const classOr: Prisma.OnlineClassWhereInput[] = [{ accessMode: { not: 'RESTRICTED' } }];
+      if (u.grade != null) {
+        classOr.push({ accessMode: 'RESTRICTED', allowedGrades: { has: u.grade } });
+      }
+      const trimmedClass = u.className?.trim();
+      if (trimmedClass) {
+        const upperClass = trimmedClass.toUpperCase();
+        classOr.push({ accessMode: 'RESTRICTED', allowedClasses: { has: upperClass } });
+        if (upperClass !== trimmedClass) {
+          classOr.push({ accessMode: 'RESTRICTED', allowedClasses: { has: trimmedClass } });
+        }
+      }
+      const accessibleClassCount = await this.db.onlineClass.count({
+        where: { published: true, OR: classOr },
+      });
+      hasOnlineClassAccess = accessibleClassCount > 0;
+    }
+
+    return publicUser({
+      ...u,
+      accessScope,
+      enrolledClassCount,
+      hasOnlineClassAccess,
+      enrollmentRequests,
+    });
   }
 
   private checkAccountLockout(key: string) {
@@ -190,7 +273,7 @@ export class AuthService {
     const raw = token();
     const csrf = token();
     const updated = await this.db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('user:' || ${userId}, 0))`;
       const row = await tx.user.update({
         where: { id: userId },
         data: { passwordHash: nextHash, mustChangePassword: false },
@@ -215,10 +298,14 @@ export class AuthService {
   }
 
   async login(username: string, password: string, req: Request, res: Response) {
-    const lockKey = username.trim().toLowerCase();
+    const trimmed = username.trim();
+    const clientIp = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+    const lockKey = `${clientIp}:${trimmed.toLowerCase()}`;
     this.checkAccountLockout(lockKey);
 
-    const user = await this.db.user.findUnique({ where: { username } });
+    const user = await this.db.user.findFirst({
+      where: { username: { equals: trimmed, mode: 'insensitive' } },
+    });
     const valid = await verifyPassword(password, user?.passwordHash ?? (await this.dummyHash));
     if (!user?.active || !valid) {
       this.recordLoginFailure(lockKey);
@@ -235,7 +322,7 @@ export class AuthService {
     const raw = token();
     const csrf = token();
     await this.db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('user:' || ${user.id}, 0))`;
       if (priorCookie) {
         await tx.session.deleteMany({ where: { tokenHash: digest(priorCookie) } });
       }
@@ -314,6 +401,8 @@ export class AuthService {
     await this.db.session.deleteMany({ where: { id: req.sessionId } });
     res.clearCookie('exam_session', this.cookieBaseOptions('/'));
     res.clearCookie('exam_session', this.cookieBaseOptions('/api'));
+    res.clearCookie('google_oauth_nonce', this.cookieBaseOptions('/api/v1/admin/google/callback'));
+    res.clearCookie('google_oauth_nonce', this.cookieBaseOptions('/'));
     return { loggedOut: true };
   }
 
@@ -335,6 +424,7 @@ export class AuthService {
     ) {
       await this.db.session.deleteMany({ where: { id: req.sessionId } }).catch(() => {});
       res.clearCookie('exam_session', this.cookieBaseOptions('/'));
+      res.clearCookie('exam_session', this.cookieBaseOptions('/api'));
       throw new UnauthorizedException('Phiên đăng nhập đã hết hạn tối đa. Vui lòng đăng nhập lại.');
     }
     const raw = token();
@@ -351,6 +441,8 @@ export class AuthService {
       },
     });
     if (updated.count === 0) {
+      res.clearCookie('exam_session', this.cookieBaseOptions('/'));
+      res.clearCookie('exam_session', this.cookieBaseOptions('/api'));
       throw new UnauthorizedException('Phiên đăng nhập không còn hiệu lực.');
     }
     this.cookie(res, raw);
@@ -372,32 +464,174 @@ export class AuthService {
     return { items };
   }
 
+  private async notifyEnrollmentReviewers(
+    tx: Prisma.TransactionClient,
+    params: {
+      classId: string;
+      studentFullName: string;
+      studentClassName: string | null | undefined;
+      body: string;
+    },
+  ) {
+    const [admins, classTeachers] = await Promise.all([
+      tx.user.findMany({
+        where: { active: true, roles: { has: 'ADMIN' } },
+        select: { id: true },
+      }),
+      tx.onlineClassTeacher.findMany({
+        where: { classId: params.classId, user: { active: true } },
+        select: { userId: true },
+      }),
+    ]);
+    const recipientIds = Array.from(
+      new Set([...admins.map((a) => a.id), ...classTeachers.map((t) => t.userId)]),
+    );
+    if (recipientIds.length > 0) {
+      await tx.notification.createMany({
+        data: recipientIds.map((recipientId) => ({
+          userId: recipientId,
+          type: 'SYSTEM',
+          title: `Yêu cầu duyệt vào lớp: ${params.studentFullName} (${params.studentClassName ?? ''})`,
+          body: params.body,
+          href: '/admin?tab=users',
+        })),
+      });
+    }
+  }
+
+  async requestClassEnrollment(userId: string, onlineClassId: string) {
+    const user = await this.db.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        className: true,
+        active: true,
+        roles: true,
+      },
+    });
+    if (!user || !user.active) {
+      throw new UnauthorizedException('Phiên đăng nhập đã hết hạn.');
+    }
+    if (user.roles.includes('ADMIN') || user.roles.includes('TEACHER')) {
+      throw new ForbiddenException(
+        'Tài khoản quản trị hoặc giáo viên không cần gửi yêu cầu tham gia lớp.',
+      );
+    }
+    const onlineClass = await this.db.onlineClass.findFirst({
+      where: { id: onlineClassId, published: true },
+      select: { id: true, title: true, subjectName: true, teacherName: true },
+    });
+    if (!onlineClass) {
+      throw new NotFoundException('Lớp học bạn chọn không tồn tại hoặc đang đóng.');
+    }
+
+    return this.db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('user:' || ${userId}, 0))`;
+
+      const existingMember = await tx.onlineClassMember.findUnique({
+        where: { classId_userId: { classId: onlineClass.id, userId: user.id } },
+        select: { id: true },
+      });
+      if (existingMember) {
+        return {
+          status: 'ALREADY_MEMBER' as const,
+          alreadyMember: true,
+          alreadyPending: false,
+          onlineClass,
+        };
+      }
+
+      const existingRequest = await tx.classEnrollmentRequest.findUnique({
+        where: { userId_classId: { userId: user.id, classId: onlineClass.id } },
+        select: {
+          id: true,
+          classId: true,
+          status: true,
+          note: true,
+          createdAt: true,
+          reviewedAt: true,
+        },
+      });
+      if (existingRequest?.status === 'PENDING') {
+        return {
+          status: 'PENDING' as const,
+          alreadyMember: false,
+          alreadyPending: true,
+          onlineClass,
+          request: {
+            id: existingRequest.id,
+            classId: existingRequest.classId,
+            status: 'PENDING' as const,
+            note: existingRequest.note,
+            createdAt: existingRequest.createdAt.toISOString(),
+            reviewedAt: existingRequest.reviewedAt?.toISOString() ?? null,
+            onlineClass,
+          },
+        };
+      }
+
+      const now = new Date();
+      const reqRow = await tx.classEnrollmentRequest.upsert({
+        where: { userId_classId: { userId: user.id, classId: onlineClass.id } },
+        create: { userId: user.id, classId: onlineClass.id, status: 'PENDING', createdAt: now },
+        update: {
+          status: 'PENDING',
+          note: '',
+          reviewedById: null,
+          reviewedAt: null,
+          createdAt: now,
+        },
+      });
+
+      await this.notifyEnrollmentReviewers(tx, {
+        classId: onlineClass.id,
+        studentFullName: user.fullName,
+        studentClassName: user.className,
+        body: `Tài khoản ${user.username} vừa gửi yêu cầu tham gia ${onlineClass.title}.`,
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          event: 'STUDENT_ENROLLMENT_REQUESTED',
+          resourceId: onlineClass.id,
+          metadata: {
+            requestId: reqRow.id,
+            username: user.username,
+            fullName: user.fullName,
+            className: user.className,
+            classTitle: onlineClass.title,
+          },
+        },
+      });
+
+      return {
+        status: 'PENDING' as const,
+        alreadyMember: false,
+        alreadyPending: false,
+        onlineClass,
+        request: {
+          id: reqRow.id,
+          classId: reqRow.classId,
+          status: 'PENDING' as const,
+          note: reqRow.note,
+          createdAt: reqRow.createdAt.toISOString(),
+          reviewedAt: reqRow.reviewedAt?.toISOString() ?? null,
+          onlineClass,
+        },
+      };
+    });
+  }
+
   async registerTempStudent(input: {
     fullName: string;
     className: string;
     onlineClassId: string;
   }) {
-    const normalizeName = (s: string) =>
-      s
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/đ/gi, 'd')
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    const normalizeClass = (s: string) =>
-      s
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/đ/gi, 'd')
-        .trim()
-        .toUpperCase()
-        .replace(/^LOP\s*/i, '')
-        .replace(/[\s-]+/g, '');
-
-    const inputNameNorm = normalizeName(input.fullName);
-    const inputClassNorm = normalizeClass(input.className);
+    const inputNameNorm = normalizeRosterName(input.fullName);
+    const inputClassNorm = normalizeRosterClass(input.className);
     if (inputNameNorm.length < 2) {
       throw new BadRequestException('Vui lòng nhập họ và tên hợp lệ.');
     }
@@ -413,13 +647,9 @@ export class AuthService {
       throw new NotFoundException('Lớp học bạn chọn không tồn tại hoặc đang đóng.');
     }
 
-    const parseGradeFromClass = (cls: string): number | null => {
-      const m = /^(10|11|12)/.exec(cls);
-      return m ? Number(m[1]) : null;
-    };
     const buildUsernameBase = (fullName: string, cls: string) => {
-      const clsSlug = cls.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const nameSlug = normalizeName(fullName).replace(/\s+/g, '');
+      const clsSlug = normalizeRosterClass(cls).toLowerCase();
+      const nameSlug = normalizeRosterName(fullName).replace(/\s+/g, '');
       return `${clsSlug}.${nameSlug}`.slice(0, 40);
     };
     const generateTempPassword = () => {
@@ -432,7 +662,7 @@ export class AuthService {
       return pw;
     };
 
-    // 1. Primary lookup: StudentRoster table (stores ONLY Tên + Lớp for lookup)
+    // Authoritative lookup: StudentRoster table (stores Tên + Lớp for lookup)
     const rosterEntry = await this.db.studentRoster.findUnique({
       where: {
         normalizedName_normalizedClass: {
@@ -441,251 +671,253 @@ export class AuthService {
         },
       },
     });
-
-    const plainPassword = generateTempPassword();
-    const passwordHash = await hashPassword(plainPassword);
-
-    if (rosterEntry) {
-      if (rosterEntry.claimedUserId) {
-        const existingUser = await this.db.user.findUnique({
-          where: { id: rosterEntry.claimedUserId },
-          select: {
-            id: true,
-            username: true,
-            fullName: true,
-            className: true,
-            grade: true,
-            active: true,
-            mustChangePassword: true,
-            googleAccountId: true,
-          },
-        });
-        if (!existingUser || !existingUser.active) {
-          throw new NotFoundException('Không tìm thấy tài khoản tương ứng. Vui lòng liên hệ giáo viên.');
-        }
-        if (!existingUser.mustChangePassword || existingUser.googleAccountId) {
-          throw new ConflictException(
-            'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
-          );
-        }
-        await this.db.$transaction(async (tx) => {
-          const updated = await tx.user.updateMany({
-            where: { id: existingUser.id, active: true, mustChangePassword: true, googleAccountId: null },
-            data: { passwordHash, mustChangePassword: true },
-          });
-          if (updated.count === 0) {
-            throw new ConflictException(
-              'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
-            );
-          }
-          const alreadyMember = await tx.onlineClassMember.findUnique({
-            where: { classId_userId: { classId: onlineClass.id, userId: existingUser.id } },
-            select: { id: true },
-          });
-          if (!alreadyMember) {
-            await tx.classEnrollmentRequest.upsert({
-              where: { userId_classId: { userId: existingUser.id, classId: onlineClass.id } },
-              create: { userId: existingUser.id, classId: onlineClass.id, status: 'PENDING' },
-              update: { status: 'PENDING', reviewedById: null, reviewedAt: null },
-            });
-          }
-          await tx.session.deleteMany({ where: { userId: existingUser.id } });
-          await tx.auditLog.create({
-            data: {
-              userId: existingUser.id,
-              event: 'TEMP_PASSWORD_ISSUED',
-              resourceId: onlineClass.id,
-              metadata: {
-                username: existingUser.username,
-                fullName: existingUser.fullName,
-                className: existingUser.className,
-                classTitle: onlineClass.title,
-              },
-            },
-          });
-        });
-        return {
-          username: existingUser.username,
-          password: plainPassword,
-          fullName: existingUser.fullName,
-          className: existingUser.className ?? inputClassNorm,
-          grade: existingUser.grade,
-          onlineClass,
-          enrollmentPending: true,
-        };
-      }
-
-      // Unclaimed roster entry -> auto-create username + password + PENDING enrollment request (requires Admin approval)
-      const baseUsername = buildUsernameBase(rosterEntry.fullName, rosterEntry.className);
-      let candidateUsername = baseUsername;
-      let suffix = 2;
-      while (
-        await this.db.user.findUnique({ where: { username: candidateUsername }, select: { id: true } })
-      ) {
-        candidateUsername = `${baseUsername}${suffix++}`;
-      }
-      const resolvedGrade = rosterEntry.grade ?? parseGradeFromClass(rosterEntry.className);
-
-      const created = await this.db.$transaction(async (tx) => {
-        const user = await tx.user.create({
-          data: {
-            username: candidateUsername,
-            fullName: rosterEntry.fullName,
-            passwordHash,
-            roles: ['STUDENT'],
-            active: true,
-            mustChangePassword: true,
-            examAccess: false,
-            className: rosterEntry.className,
-            grade: resolvedGrade,
-          },
-        });
-        const claimed = await tx.studentRoster.updateMany({
-          where: { id: rosterEntry.id, claimedUserId: null },
-          data: { claimedUserId: user.id },
-        });
-        if (claimed.count === 0) {
-          throw new ConflictException('Tài khoản của bạn đã được đăng ký trước đó.');
-        }
-        await tx.classEnrollmentRequest.create({
-          data: {
-            userId: user.id,
-            classId: onlineClass.id,
-            status: 'PENDING',
-          },
-        });
-        const admins = await tx.user.findMany({
-          where: { active: true, roles: { has: 'ADMIN' } },
-          select: { id: true },
-        });
-        if (admins.length > 0) {
-          await tx.notification.createMany({
-            data: admins.map((a) => ({
-              userId: a.id,
-              type: 'SYSTEM',
-              title: `Yêu cầu duyệt vào lớp: ${user.fullName} (${user.className ?? ''})`,
-              body: `Tài khoản ${user.username} vừa đăng ký vào ${onlineClass.title}. Chờ học sinh liên kết Google và quản trị viên duyệt.`,
-              href: '/admin',
-            })),
-          });
-        }
-        await tx.auditLog.create({
-          data: {
-            userId: user.id,
-            event: 'SELF_REGISTER_ROSTER',
-            resourceId: onlineClass.id,
-            metadata: {
-              username: user.username,
-              fullName: user.fullName,
-              className: user.className,
-              classTitle: onlineClass.title,
-            },
-          },
-        });
-        return user;
-      });
-
-      return {
-        username: created.username,
-        password: plainPassword,
-        fullName: created.fullName,
-        className: created.className ?? inputClassNorm,
-        grade: created.grade,
-        onlineClass,
-        enrollmentPending: true,
-      };
-    }
-
-    // 2. Fallback: existing unclaimed student already in User table (e.g., pre-enrolled class students)
-    const students = await this.db.user.findMany({
-      where: {
-        active: true,
-        roles: { has: 'STUDENT' },
-        NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
-      },
-      select: {
-        id: true,
-        username: true,
-        fullName: true,
-        className: true,
-        grade: true,
-        active: true,
-        roles: true,
-        mustChangePassword: true,
-        googleAccountId: true,
-      },
-    });
-
-    const matches = students.filter((u) => {
-      const uName = normalizeName(u.fullName);
-      const uClass = normalizeClass(u.className ?? '');
-      return uName === inputNameNorm && uClass === inputClassNorm;
-    });
-
-    if (matches.length === 0) {
+    if (!rosterEntry) {
       throw new NotFoundException(
         `Không tìm thấy học sinh "${input.fullName.trim()}" lớp ${inputClassNorm} trong danh sách tra cứu. Vui lòng kiểm tra lại họ tên, lớp hoặc liên hệ giáo viên.`,
       );
     }
 
-    if (matches.length > 1) {
-      throw new ConflictException(
-        'Có nhiều hơn một học sinh trùng họ tên và lớp trong danh sách. Vui lòng liên hệ giáo viên để được cấp tài khoản trực tiếp.',
-      );
-    }
-
-    const target = matches[0]!;
-
-    if (!target.mustChangePassword || target.googleAccountId) {
-      throw new ConflictException(
-        'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
-      );
-    }
-
-    await this.db.$transaction(async (tx) => {
-      const updated = await tx.user.updateMany({
-        where: { id: target.id, active: true, mustChangePassword: true, googleAccountId: null },
-        data: { passwordHash, mustChangePassword: true },
+    // Branch B: Claimed roster entry -> allow re-issue ONLY if still strictly unactivated & un-enrolled
+    if (rosterEntry.claimedUserId) {
+      const existingUser = await this.db.user.findUnique({
+        where: { id: rosterEntry.claimedUserId },
+        select: {
+          id: true,
+          username: true,
+          fullName: true,
+          className: true,
+          grade: true,
+          active: true,
+          mustChangePassword: true,
+          googleAccountId: true,
+          examAccess: true,
+          _count: { select: { classMemberships: true } },
+        },
       });
-      if (updated.count === 0) {
+      if (!existingUser || !existingUser.active) {
+        throw new NotFoundException('Không tìm thấy tài khoản tương ứng. Vui lòng liên hệ giáo viên.');
+      }
+      if (
+        !existingUser.mustChangePassword ||
+        existingUser.googleAccountId ||
+        existingUser.examAccess ||
+        existingUser._count.classMemberships > 0
+      ) {
         throw new ConflictException(
           'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
         );
       }
-      const alreadyMember = await tx.onlineClassMember.findUnique({
-        where: { classId_userId: { classId: onlineClass.id, userId: target.id } },
-        select: { id: true },
+
+      const existingRequest = await this.db.classEnrollmentRequest.findUnique({
+        where: { userId_classId: { userId: existingUser.id, classId: onlineClass.id } },
+        select: { id: true, status: true },
       });
-      if (!alreadyMember) {
-        await tx.classEnrollmentRequest.upsert({
-          where: { userId_classId: { userId: target.id, classId: onlineClass.id } },
-          create: { userId: target.id, classId: onlineClass.id, status: 'PENDING' },
-          update: { status: 'PENDING', reviewedById: null, reviewedAt: null },
-        });
+      if (existingRequest?.status === 'REJECTED') {
+        throw new ConflictException(
+          'Yêu cầu vào lớp này của bạn đã bị từ chối trước đó. Vui lòng liên hệ giáo viên hoặc quản trị viên để được hỗ trợ.',
+        );
       }
-      await tx.session.deleteMany({ where: { userId: target.id } });
-      await tx.auditLog.create({
-        data: {
-          userId: target.id,
-          event: 'TEMP_PASSWORD_ISSUED',
-          resourceId: onlineClass.id,
-          metadata: {
-            username: target.username,
-            fullName: target.fullName,
-            className: target.className,
-            classTitle: onlineClass.title,
+
+      // Generate & hash temp password strictly AFTER eligibility checks succeed
+      const plainPassword = generateTempPassword();
+      const passwordHash = await hashPassword(plainPassword);
+
+      const { alreadyMember } = await this.db.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('user:' || ${existingUser.id}, 0))`;
+        const memberCount = await tx.onlineClassMember.count({
+          where: { userId: existingUser.id },
+        });
+        if (memberCount > 0) {
+          throw new ConflictException(
+            'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
+          );
+        }
+        const updated = await tx.user.updateMany({
+          where: {
+            id: existingUser.id,
+            active: true,
+            mustChangePassword: true,
+            googleAccountId: null,
+            examAccess: false,
           },
-        },
+          data: { passwordHash, mustChangePassword: true },
+        });
+        if (updated.count === 0) {
+          throw new ConflictException(
+            'Tài khoản của bạn đã được kích hoạt trước đó. Vui lòng đăng nhập bằng mật khẩu của bạn hoặc liên hệ giáo viên nếu quên mật khẩu.',
+          );
+        }
+        const membership = await tx.onlineClassMember.findUnique({
+          where: { classId_userId: { classId: onlineClass.id, userId: existingUser.id } },
+          select: { id: true },
+        });
+        if (!membership) {
+          const currentReq = await tx.classEnrollmentRequest.findUnique({
+            where: { userId_classId: { userId: existingUser.id, classId: onlineClass.id } },
+            select: { id: true, status: true },
+          });
+          if (currentReq?.status === 'REJECTED') {
+            throw new ConflictException(
+              'Yêu cầu vào lớp này của bạn đã bị từ chối trước đó. Vui lòng liên hệ giáo viên hoặc quản trị viên để được hỗ trợ.',
+            );
+          }
+          if (!currentReq) {
+            await tx.classEnrollmentRequest.create({
+              data: { userId: existingUser.id, classId: onlineClass.id, status: 'PENDING' },
+            });
+            await this.notifyEnrollmentReviewers(tx, {
+              classId: onlineClass.id,
+              studentFullName: existingUser.fullName,
+              studentClassName: existingUser.className,
+              body: `Tài khoản ${existingUser.username} vừa đăng ký vào ${onlineClass.title}. Chờ học sinh liên kết Google và quản trị viên duyệt.`,
+            });
+          } else if (currentReq.status === 'APPROVED') {
+            await tx.classEnrollmentRequest.update({
+              where: { id: currentReq.id },
+              data: {
+                status: 'PENDING',
+                note: '',
+                reviewedById: null,
+                reviewedAt: null,
+                createdAt: new Date(),
+              },
+            });
+            await this.notifyEnrollmentReviewers(tx, {
+              classId: onlineClass.id,
+              studentFullName: existingUser.fullName,
+              studentClassName: existingUser.className,
+              body: `Tài khoản ${existingUser.username} vừa đăng ký vào ${onlineClass.title}. Chờ học sinh liên kết Google và quản trị viên duyệt.`,
+            });
+          }
+        }
+        await tx.session.deleteMany({ where: { userId: existingUser.id } });
+        await tx.auditLog.create({
+          data: {
+            userId: existingUser.id,
+            event: 'TEMP_PASSWORD_ISSUED',
+            resourceId: onlineClass.id,
+            metadata: {
+              username: existingUser.username,
+              fullName: existingUser.fullName,
+              className: existingUser.className,
+              classTitle: onlineClass.title,
+            },
+          },
+        });
+        return { alreadyMember: Boolean(membership) };
       });
-    });
+
+      return {
+        username: existingUser.username,
+        password: plainPassword,
+        fullName: existingUser.fullName,
+        className: existingUser.className ?? inputClassNorm,
+        grade: existingUser.grade,
+        onlineClass,
+        enrollmentPending: !alreadyMember,
+      };
+    }
+
+    // Branch A: Unclaimed roster entry -> hash password after lookup, then resolve username atomically in tx
+    const plainPassword = generateTempPassword();
+    const passwordHash = await hashPassword(plainPassword);
+    const baseUsername = buildUsernameBase(rosterEntry.fullName, rosterEntry.className);
+    const resolvedGrade = rosterEntry.grade ?? parseGradeFromClass(rosterEntry.className);
+
+    let created: {
+      username: string;
+      fullName: string;
+      className: string | null;
+      grade: number | null;
+    } | null = null;
+    let lastAttemptedUsername = '';
+    const maxAttempts = 5;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        created = await this.db.$transaction(async (tx) => {
+          let candidateUsername = baseUsername;
+          let suffix = 2;
+          while (
+            candidateUsername === lastAttemptedUsername ||
+            (await tx.user.findFirst({
+              where: { username: { equals: candidateUsername, mode: 'insensitive' } },
+              select: { id: true },
+            }))
+          ) {
+            candidateUsername = `${baseUsername}${suffix++}`;
+          }
+          lastAttemptedUsername = candidateUsername;
+
+          const user = await tx.user.create({
+            data: {
+              username: candidateUsername,
+              fullName: rosterEntry.fullName,
+              passwordHash,
+              roles: ['STUDENT'],
+              active: true,
+              mustChangePassword: true,
+              examAccess: false,
+              className: rosterEntry.className,
+              grade: resolvedGrade,
+            },
+          });
+          const claimed = await tx.studentRoster.updateMany({
+            where: { id: rosterEntry.id, claimedUserId: null },
+            data: { claimedUserId: user.id },
+          });
+          if (claimed.count === 0) {
+            throw new ConflictException('Tài khoản của bạn đã được đăng ký trước đó.');
+          }
+          await tx.classEnrollmentRequest.create({
+            data: {
+              userId: user.id,
+              classId: onlineClass.id,
+              status: 'PENDING',
+            },
+          });
+          await this.notifyEnrollmentReviewers(tx, {
+            classId: onlineClass.id,
+            studentFullName: user.fullName,
+            studentClassName: user.className,
+            body: `Tài khoản ${user.username} vừa đăng ký vào ${onlineClass.title}. Chờ học sinh liên kết Google và quản trị viên duyệt.`,
+          });
+          await tx.auditLog.create({
+            data: {
+              userId: user.id,
+              event: 'SELF_REGISTER_ROSTER',
+              resourceId: onlineClass.id,
+              metadata: {
+                username: user.username,
+                fullName: user.fullName,
+                className: user.className,
+                classTitle: onlineClass.title,
+              },
+            },
+          });
+          return user;
+        });
+        break;
+      } catch (err) {
+        if (isUsernameUniqueConflict(err) && attempt < maxAttempts - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!created) {
+      throw new ConflictException('Không thể khởi tạo tên đăng nhập duy nhất. Vui lòng thử lại.');
+    }
 
     return {
-      username: target.username,
+      username: created.username,
       password: plainPassword,
-      fullName: target.fullName,
-      className: target.className ?? inputClassNorm,
-      grade: target.grade,
+      fullName: created.fullName,
+      className: created.className ?? inputClassNorm,
+      grade: created.grade,
       onlineClass,
+      enrollmentPending: true,
     };
   }
 }

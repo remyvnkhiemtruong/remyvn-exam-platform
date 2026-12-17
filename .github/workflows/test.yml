@@ -2,18 +2,27 @@ name: Database and browser tests
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17-alpine
         env: { POSTGRES_USER: exam, POSTGRES_DB: exam_test, POSTGRES_HOST_AUTH_METHOD: trust }
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U exam -d exam_test" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       NODE_ENV: test
       DATABASE_URL: postgresql://exam@localhost:5432/exam_test?schema=public
+      REDIS_URL: redis://localhost:6379
       WEB_ORIGIN: http://localhost:3000
     steps:
       - uses: actions/checkout@v4

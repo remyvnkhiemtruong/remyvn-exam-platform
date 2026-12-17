@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, CheckCheck } from 'lucide-react';
+import { Bell, CheckCheck, RefreshCw } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTimeShort } from '@/lib/format';
 
@@ -26,7 +26,10 @@ export function NotificationBell({ enabled }: { enabled: boolean }) {
   const router = useRouter();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [actionError, setActionError] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const query = useQuery({
     queryKey: ['notifications'],
@@ -44,7 +47,10 @@ export function NotificationBell({ enabled }: { enabled: boolean }) {
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -59,11 +65,33 @@ export function NotificationBell({ enabled }: { enabled: boolean }) {
   const unread = query.data?.unreadCount ?? 0;
   const items = query.data?.items ?? [];
 
-  async function handleClickItem(item: NotificationItem) {
+  function handleToggle() {
+    setOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setActionError('');
+        void query.refetch();
+      }
+      return next;
+    });
+  }
+
+  function handleClickItem(item: NotificationItem) {
     setOpen(false);
     if (!item.readAt) {
-      await api(`/notifications/${item.id}/read`, { method: 'PATCH', body: '{}' }).catch(() => {});
-      void client.invalidateQueries({ queryKey: ['notifications'] });
+      const nowIso = new Date().toISOString();
+      client.setQueryData<NotificationListResponse>(['notifications'], (prev) => {
+        if (!prev) return prev;
+        return {
+          unreadCount: Math.max(0, prev.unreadCount - 1),
+          items: prev.items.map((n) => (n.id === item.id ? { ...n, readAt: nowIso } : n)),
+        };
+      });
+      void api(`/notifications/${item.id}/read`, { method: 'PATCH', body: '{}' })
+        .catch(() => {})
+        .finally(() => {
+          void client.invalidateQueries({ queryKey: ['notifications'] });
+        });
     }
     if (item.href && item.href.startsWith('/') && !item.href.startsWith('//')) {
       router.push(item.href);
@@ -71,18 +99,40 @@ export function NotificationBell({ enabled }: { enabled: boolean }) {
   }
 
   async function handleMarkAllRead() {
-    await api('/notifications/read-all', { method: 'POST', body: '{}' }).catch(() => {});
-    void client.invalidateQueries({ queryKey: ['notifications'] });
+    if (markingAll) return;
+    setMarkingAll(true);
+    setActionError('');
+    try {
+      await api('/notifications/read-all', { method: 'POST', body: '{}' });
+      const nowIso = new Date().toISOString();
+      client.setQueryData<NotificationListResponse>(['notifications'], (prev) => {
+        if (!prev) return prev;
+        return {
+          unreadCount: 0,
+          items: prev.items.map((n) => (n.readAt ? n : { ...n, readAt: nowIso })),
+        };
+      });
+      void client.invalidateQueries({ queryKey: ['notifications'] });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Không thể đánh dấu đã đọc. Vui lòng thử lại.',
+      );
+    } finally {
+      setMarkingAll(false);
+    }
   }
 
   return (
     <div className="notif-wrap" ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="icon-button notif-trigger"
         aria-label={unread > 0 ? `Thông báo (${unread} chưa đọc)` : 'Thông báo'}
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        aria-controls="notif-popover"
+        aria-haspopup="dialog"
+        onClick={handleToggle}
         title="Thông báo"
       >
         <Bell size={18} aria-hidden="true" />
@@ -90,16 +140,47 @@ export function NotificationBell({ enabled }: { enabled: boolean }) {
       </button>
 
       {open && (
-        <div className="notif-popover" role="region" aria-label="Danh sách thông báo">
+        <div
+          id="notif-popover"
+          className="notif-popover"
+          role="dialog"
+          aria-label="Danh sách thông báo"
+        >
           <div className="notif-head">
             <strong>Thông báo</strong>
             {unread > 0 && (
-              <button type="button" className="notif-mark-all" onClick={() => void handleMarkAllRead()}>
-                <CheckCheck size={14} aria-hidden="true" /> Đánh dấu đã đọc
+              <button
+                type="button"
+                className="notif-mark-all"
+                disabled={markingAll}
+                onClick={() => void handleMarkAllRead()}
+              >
+                <CheckCheck size={14} aria-hidden="true" />
+                {markingAll ? 'Đang xử lý...' : 'Đánh dấu tất cả đã đọc'}
               </button>
             )}
           </div>
-          {items.length === 0 ? (
+          {actionError && (
+            <p role="alert" className="notif-action-error">
+              {actionError}
+            </p>
+          )}
+          {query.isPending ? (
+            <div className="notif-empty" role="status">
+              Đang tải thông báo...
+            </div>
+          ) : query.isError ? (
+            <div className="notif-empty notif-error" role="alert">
+              <p>Không tải được danh sách thông báo.</p>
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                onClick={() => void query.refetch()}
+              >
+                <RefreshCw size={14} aria-hidden="true" /> Thử lại
+              </button>
+            </div>
+          ) : items.length === 0 ? (
             <div className="notif-empty">Chưa có thông báo mới.</div>
           ) : (
             <ul className="notif-list">
@@ -108,7 +189,7 @@ export function NotificationBell({ enabled }: { enabled: boolean }) {
                   <button
                     type="button"
                     className={`notif-item${item.readAt ? '' : ' unread'}`}
-                    onClick={() => void handleClickItem(item)}
+                    onClick={() => handleClickItem(item)}
                   >
                     <div className="notif-item-title">{item.title}</div>
                     {item.body && <div className="notif-item-body">{item.body}</div>}

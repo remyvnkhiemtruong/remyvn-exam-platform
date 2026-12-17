@@ -1,12 +1,20 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Check, Minus, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useUser } from '@/components/providers';
 import { Failure } from '@/components/common';
-import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
+import {
+  PracticeQuestionDoubt,
+  type PracticeQuestionThread,
+} from '@/components/practice-question-doubt';
+import {
+  isSafeAudioSrc,
+  RichContent,
+} from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 import type {
   AnswerValue,
   AttemptReview as AttemptReviewData,
@@ -27,29 +35,54 @@ function getRubricDescriptor(criterionId: string, level: number): string {
 
 type ReviewFilter = 'ALL' | 'CORRECT' | 'WRONG' | 'UNANSWERED';
 
-type QuestionOutcome = 'CORRECT' | 'PARTIAL' | 'WRONG' | 'UNANSWERED' | 'PENDING';
+type QuestionOutcome =
+  | 'CORRECT'
+  | 'PARTIAL'
+  | 'WRONG'
+  | 'UNANSWERED'
+  | 'PENDING'
+  | 'GRADED_ESSAY';
 
 function getOutcome(q: Question, score?: QuestionScore): QuestionOutcome {
   if (!score) return 'UNANSWERED';
   if (!score.answered) return 'UNANSWERED';
   if (score.points === null) return 'PENDING';
+  if (q.kind === 'ESSAY') return 'GRADED_ESSAY';
   if (score.correct === true) return 'CORRECT';
   if (score.points > 0 && score.points < score.maxPoints) return 'PARTIAL';
   return 'WRONG';
 }
 
-function outcomeLabel(outcome: QuestionOutcome): { text: string; badgeClass: string } {
+function outcomeLabel(
+  outcome: QuestionOutcome,
+  q: Question,
+  score?: QuestionScore,
+): { text: string; badgeClass: string; jumpClass: string } {
   switch (outcome) {
     case 'CORRECT':
-      return { text: 'Đúng', badgeClass: 'status-badge-done' };
+      return { text: 'Đúng', badgeClass: 'status-badge-done', jumpClass: 'review-jump-correct' };
     case 'PARTIAL':
-      return { text: 'Đúng một phần', badgeClass: 'status-badge-warning' };
+      return {
+        text: 'Đúng một phần',
+        badgeClass: 'status-badge-warning',
+        jumpClass: 'review-jump-partial',
+      };
     case 'WRONG':
-      return { text: 'Sai', badgeClass: 'review-badge-wrong' };
+      return { text: 'Sai', badgeClass: 'review-badge-wrong', jumpClass: 'review-jump-wrong' };
     case 'PENDING':
-      return { text: 'Chờ chấm tự luận', badgeClass: 'status-badge-progress' };
+      return {
+        text: 'Chờ chấm tự luận',
+        badgeClass: 'status-badge-progress',
+        jumpClass: 'review-jump-pending',
+      };
+    case 'GRADED_ESSAY':
+      return {
+        text: `Đã chấm · ${score?.points ?? 0}/${score?.maxPoints ?? q.maxPoints} điểm`,
+        badgeClass: 'status-badge-done',
+        jumpClass: 'review-jump-correct',
+      };
     default:
-      return { text: 'Chưa trả lời', badgeClass: '' };
+      return { text: 'Chưa trả lời', badgeClass: '', jumpClass: 'review-jump-unanswered' };
   }
 }
 
@@ -71,6 +104,11 @@ export function AttemptReview({
   exitHref: string;
 }) {
   const [filter, setFilter] = useState<ReviewFilter>('ALL');
+  const user = useUser();
+  const queryClient = useQueryClient();
+  const isStaff = Boolean(
+    user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
+  );
 
   const reviewQuery = useQuery({
     queryKey: ['attempt-review', attemptId],
@@ -78,12 +116,54 @@ export function AttemptReview({
     retry: false,
   });
 
+  const doubtsQuery = useQuery({
+    queryKey: ['practice-attempt-doubts', attemptId],
+    queryFn: () =>
+      api<{ items: PracticeQuestionThread[] }>(`/discussions/attempt/${attemptId}`),
+    enabled: Boolean(user.data && !isStaff),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const doubtByQuestionId = useMemo(() => {
+    const map = new Map<string, PracticeQuestionThread>();
+    for (const item of doubtsQuery.data?.items ?? []) {
+      if (item.questionId) map.set(item.questionId, item);
+    }
+    return map;
+  }, [doubtsQuery.data?.items]);
+
+  const handleDoubtSent = useCallback(
+    (thread: PracticeQuestionThread) => {
+      queryClient.setQueryData<{ items: PracticeQuestionThread[] }>(
+        ['practice-attempt-doubts', attemptId],
+        (prev) => {
+          const list = prev?.items ?? [];
+          const idx = list.findIndex(
+            (item) =>
+              item.id === thread.id ||
+              (thread.questionId !== null && item.questionId === thread.questionId),
+          );
+          if (idx >= 0) {
+            const next = [...list];
+            next[idx] = thread;
+            return { items: next };
+          }
+          return { items: [...list, thread] };
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ['practice-attempt-doubts', attemptId],
+      });
+    },
+    [attemptId, queryClient],
+  );
+
   const rows = useMemo(() => {
     const data = reviewQuery.data;
     if (!data) return [];
     const scoreById = new Map(data.grade.questions.map((g) => [g.questionId, g]));
     const passageById = new Map(data.paper.passages.map((p) => [p.id, p]));
-    const seenPassages = new Set<string>();
 
     return data.paper.questions
       .filter((q) => !q.isPilot)
@@ -92,11 +172,7 @@ export function AttemptReview({
         const answer = data.answers[q.id]?.value ?? null;
         const solution = data.solutions[q.id];
         const outcome = getOutcome(q, score);
-        const passage =
-          q.groupId && passageById.has(q.groupId) && !seenPassages.has(q.groupId)
-            ? passageById.get(q.groupId)
-            : undefined;
-        if (q.groupId && passage) seenPassages.add(q.groupId);
+        const passage = q.groupId ? passageById.get(q.groupId) : undefined;
         return { q, score, answer, solution, outcome, passage };
       });
   }, [reviewQuery.data]);
@@ -107,21 +183,33 @@ export function AttemptReview({
     let unanswered = 0;
     for (const r of rows) {
       if (r.outcome === 'CORRECT') correct++;
-      else if (r.outcome === 'WRONG' || (r.outcome === 'PARTIAL' && r.q.kind !== 'ESSAY')) {
+      else if (r.outcome === 'WRONG' || r.outcome === 'PARTIAL') {
         wrong++;
       } else if (r.outcome === 'UNANSWERED') unanswered++;
     }
     return { all: rows.length, correct, wrong, unanswered };
   }, [rows]);
 
+  // Deduplicate passages AFTER filtering so reading passages never vanish when filtering "Làm sai"
   const visibleRows = useMemo(() => {
-    if (filter === 'ALL') return rows;
-    if (filter === 'CORRECT') return rows.filter((r) => r.outcome === 'CORRECT');
-    if (filter === 'WRONG')
-      return rows.filter(
-        (r) => r.outcome === 'WRONG' || (r.outcome === 'PARTIAL' && r.q.kind !== 'ESSAY'),
-      );
-    return rows.filter((r) => r.outcome === 'UNANSWERED');
+    const filtered =
+      filter === 'ALL'
+        ? rows
+        : filter === 'CORRECT'
+          ? rows.filter((r) => r.outcome === 'CORRECT')
+          : filter === 'WRONG'
+            ? rows.filter((r) => r.outcome === 'WRONG' || r.outcome === 'PARTIAL')
+            : rows.filter((r) => r.outcome === 'UNANSWERED');
+
+    const seenPassages = new Set<string>();
+    return filtered.map((row) => {
+      const displayPassage =
+        row.q.groupId && row.passage && !seenPassages.has(row.q.groupId)
+          ? row.passage
+          : undefined;
+      if (row.q.groupId && displayPassage) seenPassages.add(row.q.groupId);
+      return { ...row, displayPassage };
+    });
   }, [rows, filter]);
 
   const finalScore = result.grade.totalPoints ?? result.grade.autoPoints ?? 0;
@@ -192,15 +280,18 @@ export function AttemptReview({
 
             {visibleRows.length > 0 && (
               <nav className="review-jump-bar" aria-label="Chuyển nhanh câu hỏi">
-                {visibleRows.map(({ q, outcome }) => (
-                  <a
-                    key={q.id}
-                    href={`#review-q-${q.number}`}
-                    className={`review-jump-pill review-jump-${outcome.toLowerCase()}`}
-                  >
-                    {q.number}
-                  </a>
-                ))}
+                {visibleRows.map(({ q, outcome, score }) => {
+                  const badge = outcomeLabel(outcome, q, score);
+                  return (
+                    <a
+                      key={q.id}
+                      href={`#review-q-${q.number}`}
+                      className={`review-jump-pill ${badge.jumpClass}`}
+                    >
+                      {q.number}
+                    </a>
+                  );
+                })}
               </nav>
             )}
 
@@ -208,21 +299,21 @@ export function AttemptReview({
               <p className="detail-mode-note">Không có câu hỏi nào ở mục lọc này.</p>
             ) : (
               <div className="review-list">
-                {visibleRows.map(({ q, score, answer, solution, outcome, passage }) => {
-                  const badge = outcomeLabel(outcome);
+                {visibleRows.map(({ q, score, answer, solution, outcome, displayPassage }) => {
+                  const badge = outcomeLabel(outcome, q, score);
                   return (
                     <div key={q.id}>
-                      {passage && (
+                      {displayPassage && (
                         <aside className="review-passage" aria-label="Ngữ liệu đọc hiểu">
-                          {passage.instruction && (
-                            <div className="review-passage-head">{passage.instruction}</div>
+                          {displayPassage.instruction && (
+                            <div className="review-passage-head">{displayPassage.instruction}</div>
                           )}
                           <div className="review-passage-body">
-                            <RichContent content={passage.content} />
+                            <RichContent content={displayPassage.content} />
                           </div>
-                          {passage.citation && (
+                          {displayPassage.citation && (
                             <div className="portal-table-sub" style={{ marginTop: '8px' }}>
-                              {passage.citation}
+                              {displayPassage.citation}
                             </div>
                           )}
                         </aside>
@@ -292,6 +383,17 @@ export function AttemptReview({
                             <div className="review-section-label">Giải thích chi tiết</div>
                             <div className="review-explanation-text">{solution.explanation}</div>
                           </div>
+                        )}
+
+                        {user.data && !isStaff && (
+                          <PracticeQuestionDoubt
+                            variant="review"
+                            attemptId={attemptId}
+                            questionId={q.id}
+                            questionNumber={q.number}
+                            existingThread={doubtByQuestionId.get(q.id) ?? null}
+                            onSent={handleDoubtSent}
+                          />
                         )}
                       </article>
                     </div>
@@ -502,13 +604,26 @@ function ReviewQuestionBody({
     );
   }
 
-  // ESSAY
+  // ESSAY (text or speaking audio recording)
   const essayText = typeof answer === 'string' && answer.trim() ? answer : '';
+  const isSpeakingAudio = isSafeAudioSrc(essayText.trim());
   return (
     <div className="review-essay-block">
-      <div className="review-section-label">Bài làm của bạn</div>
+      <div className="review-section-label">
+        {isSpeakingAudio ? 'Bài ghi âm của bạn' : 'Bài làm của bạn'}
+      </div>
       <div className="review-essay-answer">
-        {essayText ? essayText : <span className="portal-table-sub">(Bỏ trống)</span>}
+        {isSpeakingAudio ? (
+          <audio
+            controls
+            src={essayText.trim()}
+            style={{ width: '100%', height: '40px' }}
+          />
+        ) : essayText ? (
+          essayText
+        ) : (
+          <span className="portal-table-sub">(Bỏ trống)</span>
+        )}
       </div>
     </div>
   );

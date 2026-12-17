@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiCookieAuth } from '@nestjs/swagger';
 import { z } from 'zod';
@@ -22,8 +33,16 @@ const answer = z
 @Controller()
 export class AttemptController {
   constructor(@Inject(AttemptService) private attempts: AttemptService) {}
-  @Get('student/attempts') mine(@Req() req: AuthRequest) {
-    return this.attempts.mine(req.user.id);
+  @Get('student/attempts') mine(
+    @Query('limit') rawLimit: string | undefined,
+    @Req() req: AuthRequest,
+  ) {
+    const { limit } = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(100).default(50),
+      })
+      .parse({ limit: rawLimit?.trim() ? rawLimit.trim() : undefined });
+    return this.attempts.mine(req.user.id, limit);
   }
   @Post('exams/:id/attempts')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -109,14 +128,8 @@ export class AttemptController {
       z.object({ idempotencyKey: key }).strict().parse(body).idempotencyKey,
     );
   }
-  @Get('attempts/:id/status') async status(@Param('id') id: string, @Req() req: AuthRequest) {
-    const a = await this.attempts.get(id, req.user.id);
-    return {
-      status: a.status,
-      deadline: a.deadline,
-      serverTime: a.serverTime,
-      revision: a.revision,
-    };
+  @Get('attempts/:id/status') status(@Param('id') id: string, @Req() req: AuthRequest) {
+    return this.attempts.status(id, req.user.id);
   }
   @Get('attempts/:id/result') result(@Param('id') id: string, @Req() req: AuthRequest) {
     return this.attempts.result(id, req.user.id);

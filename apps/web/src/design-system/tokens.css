@@ -1,7 +1,6 @@
 /* Single source of truth inherits canonical tokens from globals.css :root */
 .portal-shell {
   color: var(--text);
-  background: var(--background);
   font:
     15px/1.6 'Be Vietnam Pro',
     system-ui,
@@ -9,4 +8,7 @@
     sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+.portal-shell:not(.dialog-content):not(.first-login-modal) {
+  background: var(--background);
 }

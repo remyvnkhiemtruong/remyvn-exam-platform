@@ -54,6 +54,12 @@ const environment = {
   NODE_ENV: 'test',
   CI: '1',
   EXAM_BUILD_CPUS: process.env.EXAM_BUILD_CPUS ?? '1',
+  // Prevent local/production Google OAuth credentials from leaking into verification test runs
+  GOOGLE_CLIENT_ID: '',
+  GOOGLE_CLIENT_SECRET: '',
+  GOOGLE_REDIRECT_URI: '',
+  GOOGLE_STATE_SECRET: '',
+  GOOGLE_TOKEN_ENCRYPTION_KEY: '',
 };
 let testUrl = localServiceUrl(process.env.DATABASE_URL, { database: 'exam_test' });
 let redisUrl = process.env.REDIS_URL ? localServiceUrl(process.env.REDIS_URL) : undefined;

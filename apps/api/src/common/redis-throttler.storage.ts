@@ -15,8 +15,29 @@ type MemoryBucket = {
   blockedUntil: number;
 };
 
+const MAX_FALLBACK_KEYS = 10_000;
+
 /**
- * Distributed Redis-backed ThrottlerStorage with automatic in-memory fallback
+ * Atomic Lua script: increments hit counter, ensures TTL is set, and sets block key
+ * when totalHits > limit and blockDuration > 0. Returns { totalHits, pttl, blockPttl }.
+ */
+const THROTTLE_LUA = `
+local hits = redis.call('INCR', KEYS[1])
+local pttl = redis.call('PTTL', KEYS[1])
+if hits == 1 or pttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  pttl = tonumber(ARGV[1])
+end
+local blockPttl = redis.call('PTTL', KEYS[2])
+if hits > tonumber(ARGV[2]) and tonumber(ARGV[3]) > 0 and blockPttl < 0 then
+  redis.call('SET', KEYS[2], '1', 'PX', ARGV[3])
+  blockPttl = tonumber(ARGV[3])
+end
+return { hits, pttl, blockPttl }
+`;
+
+/**
+ * Distributed Redis-backed ThrottlerStorage with automatic bounded in-memory fallback
  * when REDIS_URL is unset or Redis is temporarily unreachable.
  */
 @Injectable()
@@ -25,8 +46,10 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
   private readonly redis: Redis | null;
   private readonly fallback = new Map<string, MemoryBucket>();
 
-  constructor(redisUrl = process.env.REDIS_URL) {
-    if (redisUrl && process.env.NODE_ENV !== 'test') {
+  constructor(redisUrl = process.env.REDIS_URL, injectedRedis?: Redis | null) {
+    if (injectedRedis !== undefined) {
+      this.redis = injectedRedis;
+    } else if (redisUrl && process.env.NODE_ENV !== 'test') {
       this.redis = new Redis(redisUrl, {
         lazyConnect: true,
         maxRetriesPerRequest: 1,
@@ -57,21 +80,31 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
     blockDuration: number,
   ): ThrottlerRecord {
     const now = Date.now();
-    if (this.fallback.size > 10_000) {
+    if (this.fallback.size >= MAX_FALLBACK_KEYS) {
       for (const [k, b] of this.fallback.entries()) {
         if (b.expiresAt <= now && b.blockedUntil <= now) this.fallback.delete(k);
       }
+      // Hard FIFO cap eviction if still >= MAX_FALLBACK_KEYS under high-cardinality flood
+      while (this.fallback.size >= MAX_FALLBACK_KEYS) {
+        const oldestKey = this.fallback.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.fallback.delete(oldestKey);
+      }
     }
     const existing = this.fallback.get(key);
+    // Preserve active block even if the shorter hit TTL window rolled over
+    const activeBlockUntil = existing && existing.blockedUntil > now ? existing.blockedUntil : 0;
     let bucket: MemoryBucket;
     if (!existing || existing.expiresAt <= now) {
-      bucket = { hits: 1, expiresAt: now + ttl, blockedUntil: 0 };
+      bucket = { hits: 1, expiresAt: now + ttl, blockedUntil: activeBlockUntil };
     } else {
-      bucket = { ...existing, hits: existing.hits + 1 };
+      bucket = { ...existing, hits: existing.hits + 1, blockedUntil: activeBlockUntil };
     }
     if (bucket.hits > limit && blockDuration > 0 && bucket.blockedUntil <= now) {
       bucket.blockedUntil = now + blockDuration;
     }
+    // Refresh insertion order for FIFO eviction fairness
+    this.fallback.delete(key);
     this.fallback.set(key, bucket);
     const isBlocked = bucket.blockedUntil > now;
     return {
@@ -97,18 +130,19 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
       if (this.redis.status === 'wait') {
         await this.redis.connect();
       }
-      const totalHits = await this.redis.incr(scopedKey);
-      let pttl = await this.redis.pttl(scopedKey);
-      if (totalHits === 1 || pttl < 0) {
-        await this.redis.pexpire(scopedKey, ttl);
-        pttl = ttl;
-      }
       const blockKey = `${scopedKey}:blocked`;
-      let blockPttl = await this.redis.pttl(blockKey);
-      if (totalHits > limit && blockDuration > 0 && blockPttl < 0) {
-        await this.redis.set(blockKey, '1', 'PX', blockDuration);
-        blockPttl = blockDuration;
-      }
+      const result = (await this.redis.eval(
+        THROTTLE_LUA,
+        2,
+        scopedKey,
+        blockKey,
+        String(ttl),
+        String(limit),
+        String(blockDuration),
+      )) as [number, number, number];
+      const totalHits = Number(result?.[0] ?? 1);
+      const pttl = Number(result?.[1] ?? ttl);
+      const blockPttl = Number(result?.[2] ?? -1);
       const isBlocked = blockPttl > 0;
       return {
         totalHits,

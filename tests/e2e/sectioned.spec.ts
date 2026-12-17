@@ -1,8 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
-import { login } from './helpers';
+import { clearInProgressAttempts, login } from './helpers';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+
+const SECTIONED_EXAM_IDS = ['hsa-practice-2026-01', 'qda-practice-2026-01'] as const;
+
+test.beforeEach(async () => {
+  await clearInProgressAttempts(SECTIONED_EXAM_IDS);
+});
 
 async function expireCurrentTestSection(page: Page) {
   const databaseUrl = process.env.DATABASE_URL;
@@ -23,7 +29,7 @@ async function expireCurrentTestSection(page: Page) {
   ) as typeof import('../../apps/api/node_modules/@prisma/client');
   const db = new PrismaClient({ datasourceUrl: databaseUrl });
   try {
-    const deadline = new Date(Date.now() - 1000);
+    const deadline = new Date(Date.now() - 5000);
     await db.examAttempt.update({
       where: { id },
       data: { deadline, phase: { ...current.phase, deadline: deadline.toISOString() } },
@@ -35,16 +41,32 @@ async function expireCurrentTestSection(page: Page) {
 
 async function enterFullscreen(page: Page) {
   await page.locator('.sr-center button, .sr-question').first().waitFor();
-  const enter = page.getByRole('button', { name: 'VÀO TOÀN MÀN HÌNH', exact: true });
-  if (await enter.isVisible()) await enter.click();
-  const fallback = page.getByRole('button', { name: 'Tiếp tục', exact: true });
-  if (await fallback.isVisible()) await fallback.click();
+  const enter = page.getByRole('button', { name: 'VÀO CHẾ ĐỘ TOÀN MÀN HÌNH', exact: true });
+  if (await enter.isVisible()) {
+    await enter.click();
+    await Promise.race([
+      page
+        .locator('.sr-center')
+        .waitFor({ state: 'hidden', timeout: 2000 })
+        .catch(() => undefined),
+      page
+        .locator('.sectioned-error')
+        .waitFor({ state: 'visible', timeout: 2000 })
+        .catch(() => undefined),
+    ]);
+  }
+  const unsupported = page.getByRole('button', { name: 'Tiếp tục làm bài', exact: true });
+  if (await unsupported.isVisible()) await unsupported.click();
+  const windowed = page.getByRole('button', { name: 'Tiếp tục trong cửa sổ', exact: true });
+  if (await windowed.isVisible()) await windowed.click();
 }
 for (const code of ['hsa', 'qda'])
   test(`${code}: real section flow, autosave, reload, choice and result`, async ({ page }) => {
     test.setTimeout(180000);
     await login(page);
-    await page.goto(`/${code}`);
+    await page.goto(`/exams/${code}-practice-2026-01`);
+    await page.getByRole('link', { name: 'Vào thi', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/${code}/instructions/${code}-practice-2026-01`));
     await page.getByRole('checkbox').check();
     await page.getByRole('button', { name: 'Bắt đầu thi', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${code}/exam-room/`));
@@ -146,6 +168,10 @@ for (const code of ['hsa', 'qda'])
       );
     }
     await expect(page).toHaveURL(new RegExp(`/${code}/results/`));
-    await expect(page.getByText('Đã nộp bài.', { exact: true })).toBeVisible();
-    await expect(page.locator('.sectioned-result tbody tr')).toHaveCount(4);
+    await expect(
+      page.getByRole('heading', { name: 'Thông tin thí sinh', exact: true }),
+    ).toBeVisible();
+    await expect(page.locator('.vsat-result-score')).toHaveText(
+      /Điểm thi:\s*\d+(?:[.,]\d+)?\s*điểm/,
+    );
   });

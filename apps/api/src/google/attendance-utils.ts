@@ -93,34 +93,59 @@ function candidateNameForms(fullName: string): string[] {
   return noHonorific && noHonorific !== norm ? [norm, noHonorific] : [norm];
 }
 
+export type MeetMatchSource = 'EMAIL' | 'GOOGLE_MEET_ID' | 'DISPLAY_NAME';
+
+export interface MeetMatchResult {
+  candidate: ClassStudentCandidate;
+  source: MeetMatchSource;
+}
+
+export interface MatchMeetParticipantOptions {
+  allowDisplayNameFallback?: boolean;
+}
+
 /**
- * Unambiguously matches a Google Meet participant to a person in the class roster:
+ * Unambiguously matches a Google Meet participant to a person in the class roster,
+ * returning both the matched candidate and which verification step succeeded:
  * 1) Exact email match (resolved via Google People API) — ignores Google display name completely!
  * 2) Exact permanent googleMeetUserId match (previously verified or auto-bound)
- * 3) Exact normalized fullName match (ignoring optional class prefix or academic honorific)
- * 4) Exact token-set match (handles "Vy Trần Phạm Tường" vs "Trần Phạm Tường Vy")
- * 5) Unambiguous >=2-token subset match (handles "Trình Nguyễn" -> "Nguyễn Đăng Trình", "Duyen Ngoc" -> "Nguyễn Ngô Ngọc Duyên")
- * 6) Compact email local-part or username match
+ *    SECURITY: If `resolvedEmails` is non-empty and matched no roster email (and no pre-bound Gaia ID matched),
+ *    returns `null` immediately — NEVER falls through to display-name matching when a verified email disagrees!
+ * 3-6) Optional display-name / token / email-local-part matching (only when `allowDisplayNameFallback` is enabled).
  */
-export function matchMeetParticipantToStudent(
+export function matchMeetParticipantDetailed(
   googleUserId: string | null,
   displayName: string,
   candidates: ClassStudentCandidate[],
   resolvedEmails: string[] = [],
-): ClassStudentCandidate | null {
+  options: MatchMeetParticipantOptions = {},
+): MeetMatchResult | null {
+  const normalizedEmails = resolvedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean);
+
   // 1. Primary: match strictly by verified email address (independent of Google display name)
-  if (resolvedEmails.length > 0) {
-    const emailSet = new Set(resolvedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean));
+  if (normalizedEmails.length > 0) {
+    const emailSet = new Set(normalizedEmails);
     const byEmail = candidates.filter((c) =>
       extractAllEmails(c.email).some((em) => emailSet.has(em)),
     );
-    if (byEmail.length === 1) return byEmail[0]!;
+    if (byEmail.length === 1) return { candidate: byEmail[0]!, source: 'EMAIL' };
+    if (byEmail.length > 1) return null;
   }
 
   // 2. Permanent Google Meet user ID binding
   if (googleUserId) {
     const byId = candidates.filter((c) => c.googleMeetUserId === googleUserId);
-    if (byId.length === 1) return byId[0]!;
+    if (byId.length === 1) return { candidate: byId[0]!, source: 'GOOGLE_MEET_ID' };
+  }
+
+  // SECURITY (A06-01): If verified email(s) disagreed with the roster, never fall back to display name
+  if (normalizedEmails.length > 0) {
+    return null;
+  }
+
+  const allowDisplayNameFallback = options.allowDisplayNameFallback ?? true;
+  if (!allowDisplayNameFallback) {
+    return null;
   }
 
   const norm = normalizeVietnameseName(displayName);
@@ -136,7 +161,7 @@ export function matchMeetParticipantToStudent(
   // 3. Exact full name
   for (const f of forms) {
     const exact = candidates.filter((c) => candidateNameForms(c.fullName).includes(f));
-    if (exact.length === 1) return exact[0]!;
+    if (exact.length === 1) return { candidate: exact[0]!, source: 'DISPLAY_NAME' };
   }
 
   // 4. Exact token set (reordered full name)
@@ -146,7 +171,7 @@ export function matchMeetParticipantToStudent(
       const tokenMatches = candidates.filter((c) =>
         candidateNameForms(c.fullName).some((cf) => tokenKey(cf) === tk),
       );
-      if (tokenMatches.length === 1) return tokenMatches[0]!;
+      if (tokenMatches.length === 1) return { candidate: tokenMatches[0]!, source: 'DISPLAY_NAME' };
     }
   }
 
@@ -160,7 +185,7 @@ export function matchMeetParticipantToStudent(
           return tokens.every((t) => cTokens.has(t));
         }),
       );
-      if (subsetMatches.length === 1) return subsetMatches[0]!;
+      if (subsetMatches.length === 1) return { candidate: subsetMatches[0]!, source: 'DISPLAY_NAME' };
     }
   }
 
@@ -172,14 +197,27 @@ export function matchMeetParticipantToStudent(
       const userCompact = c.username.toLowerCase().replace(/[^a-z0-9]/g, '');
       return locals.includes(compact) || userCompact === compact;
     });
-    if (emailMatches.length === 1) return emailMatches[0]!;
+    if (emailMatches.length === 1) return { candidate: emailMatches[0]!, source: 'DISPLAY_NAME' };
   }
 
   return null;
 }
 
+export function matchMeetParticipantToStudent(
+  googleUserId: string | null,
+  displayName: string,
+  candidates: ClassStudentCandidate[],
+  resolvedEmails: string[] = [],
+  options: MatchMeetParticipantOptions = {},
+): ClassStudentCandidate | null {
+  return (
+    matchMeetParticipantDetailed(googleUserId, displayName, candidates, resolvedEmails, options)
+      ?.candidate ?? null
+  );
+}
+
 export const EARLY_JOIN_MS = 10 * 60 * 1000; // Allow joining Google Meet 10 minutes before start
-const MAX_OVERTIME_MS = 6 * 3600_000; // Safety cap: max 6 hours past scheduled end
+export const MAX_OVERTIME_MS = 6 * 3600_000; // Safety cap: max 6 hours past scheduled end
 const STALE_MEET_CHECK_MS = 15 * 60_000; // Fail-safe if monitor stops refreshing for >15m
 const POST_END_GRACE_MS = 3 * 60_000; // Brief grace right after endsAt awaiting first Meet check
 
@@ -190,6 +228,7 @@ export interface SessionLifecycleInput {
   meetUrl?: string | null;
   teacherInMeet?: boolean;
   actualEndedAt?: Date | null;
+  endedManually?: boolean;
   meetCheckedAt?: Date | null;
 }
 
@@ -199,11 +238,16 @@ export interface SessionLifecycleInput {
  * 1) Scheduled time has ended (`now > endsAt`), AND
  * 2) Teachers have left the Google Meet room (`actualEndedAt` recorded or `!teacherInMeet`).
  * If a teacher teaches past `endsAt`, the session stays LIVE (`isOvertime: true`) until they leave.
+ * If a teacher manually ended the session (`endedManually`), it always remains ENDED.
  */
 export function computeEffectiveSessionStatus(
   session: SessionLifecycleInput,
   now: number,
 ): { status: 'UPCOMING' | 'LIVE' | 'ENDED'; isOvertime: boolean } {
+  if (session.endedManually) {
+    return { status: 'ENDED', isOvertime: false };
+  }
+
   const startMs = session.startsAt.getTime();
   const endMs = session.endsAt.getTime();
 

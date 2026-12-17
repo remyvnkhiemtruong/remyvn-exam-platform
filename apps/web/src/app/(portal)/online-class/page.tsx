@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
@@ -16,6 +16,8 @@ import {
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
+import { EnrollmentStatusBanner } from '@/components/enrollment-status-banner';
+import { Dialog } from '@/components/ui/dialog';
 import { formatDateTimeShort, formatSessionRange, formatTimeOnly } from '@/lib/format';
 
 type StudentSession = {
@@ -53,6 +55,8 @@ type StudentClassContest = {
   isPrivate: boolean;
   requiresAccessCode?: boolean;
   scoreboardAvailable?: boolean;
+  allowVirtualAfterEnd?: boolean;
+  virtualAvailable?: boolean;
   status: 'UPCOMING' | 'RUNNING' | 'ENDED';
 };
 
@@ -77,11 +81,42 @@ type OnlineClassResponse = {
   items: StudentOnlineClass[];
 };
 
+type ScoreboardResponse = {
+  contestId: string;
+  title: string;
+  status: string;
+  scoreboardPublished: boolean;
+  entries: Array<{
+    rank: number;
+    username: string;
+    fullName: string;
+    className: string;
+    score: number;
+    maxPoints: number;
+    pendingManual?: boolean;
+    elapsedSeconds: number;
+    submittedAt: string | null;
+  }>;
+};
+
 function isSafeHttpUrl(url?: string | null): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isPlaceholderMeetUrl(url?: string | null): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return (
+      parsed.hostname.toLowerCase() === 'meet.google.com' &&
+      parsed.pathname.replace(/\/+$/, '').toLowerCase() === '/new'
+    );
   } catch {
     return false;
   }
@@ -162,6 +197,18 @@ function formatAttendanceNote(item: StudentSession): string | null {
   return `Vắng mặt${suffix}`;
 }
 
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m} phút ${String(s).padStart(2, '0')} giây`;
+}
+
+const SESSION_ORDER: Record<StudentSession['status'], number> = {
+  LIVE: 0,
+  UPCOMING: 1,
+  ENDED: 2,
+};
+
 export default function OnlineClassPage() {
   const user = useUser();
   const router = useRouter();
@@ -175,61 +222,75 @@ export default function OnlineClassPage() {
     openUrl: string;
     provider: 'drive' | 'youtube';
   } | null>(null);
+  const [scoreboardContest, setScoreboardContest] = useState<StudentClassContest | null>(null);
 
   const isStaff = Boolean(
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
+  );
+  const hasEnrollmentBannerOnly = Boolean(
+    user.data &&
+      !isStaff &&
+      user.data.accessScope === 'NONE' &&
+      ((user.data.enrollmentRequests ?? []).some((r) => r.status === 'PENDING') ||
+        (user.data.enrolledClassCount ?? 0) === 0),
   );
   useEffect(() => {
     if (isStaff) router.replace('/admin');
   }, [isStaff, router]);
 
   useEffect(() => {
-    if (!replayVideo) return;
-    setVideoLoaded(false);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setReplayVideo(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKeyDown);
-    };
+    if (replayVideo) setVideoLoaded(false);
   }, [replayVideo]);
 
   const classes = useQuery({
-    queryKey: ['student-online-classes'],
+    queryKey: ['student-online-classes', user.data?.id],
     queryFn: () => api<OnlineClassResponse>('/online-classes'),
     enabled: !!user.data && !isStaff && !user.data.mustChangePassword && !user.data.mustLinkGoogle,
     refetchInterval: 30000,
   });
 
-  if (isStaff) return null;
+  const scoreboardQuery = useQuery({
+    queryKey: ['contest-scoreboard', scoreboardContest?.id],
+    queryFn: () => api<ScoreboardResponse>(`/contests/${scoreboardContest!.id}/scoreboard`),
+    enabled: Boolean(scoreboardContest?.id),
+  });
 
-  const items = classes.data?.items ?? [];
+  const items = useMemo(() => classes.data?.items ?? [], [classes.data?.items]);
   const selectedClass = items.find((c) => c.id === selectedId) ?? items[0] ?? null;
 
-  const scheduleItems: StudentSession[] = selectedClass
-    ? selectedClass.sessions.length > 0
-      ? selectedClass.sessions
-      : [
-          {
-            id: selectedClass.id,
-            title: selectedClass.title,
-            description: selectedClass.description,
-            startsAt: selectedClass.startsAt,
-            endsAt: selectedClass.endsAt,
-            status: selectedClass.status,
-            meetUrl: selectedClass.meetUrl,
-            youtubeUrl: selectedClass.youtubeUrl,
-          },
-        ]
-    : [];
+  const scheduleItems: StudentSession[] = useMemo(() => {
+    if (!selectedClass) return [];
+    const base: StudentSession[] =
+      selectedClass.sessions.length > 0
+        ? [...selectedClass.sessions]
+        : [
+            {
+              id: selectedClass.id,
+              title: selectedClass.title,
+              description: selectedClass.description,
+              startsAt: selectedClass.startsAt,
+              endsAt: selectedClass.endsAt,
+              status: selectedClass.status,
+              meetUrl: selectedClass.meetUrl,
+              youtubeUrl: selectedClass.youtubeUrl,
+            },
+          ];
+    return base.sort((a, b) => {
+      const rankDiff = SESSION_ORDER[a.status] - SESSION_ORDER[b.status];
+      if (rankDiff !== 0) return rankDiff;
+      const aTime = Date.parse(a.startsAt);
+      const bTime = Date.parse(b.startsAt);
+      return a.status === 'ENDED' ? bTime - aTime : aTime - bTime;
+    });
+  }, [selectedClass]);
+
+  if (isStaff) return null;
 
   return (
     <div className="container section">
       <PageHeading title="Lớp học" />
+
+      {user.data && <EnrollmentStatusBanner user={user.data} />}
 
       {user.isPending ? (
         <div className="skeleton-list" role="status" aria-label="Đang kiểm tra tài khoản">
@@ -260,19 +321,21 @@ export default function OnlineClassPage() {
       ) : classes.error ? (
         <Failure message={classes.error.message} onRetry={() => void classes.refetch()} />
       ) : !classes.data?.permitted ? (
-        <Empty
-          icon={<Lock size={32} aria-hidden="true" />}
-          title="Chưa được cấp quyền lớp học trực tuyến"
-          description={
-            classes.data?.reason ??
-            'Tài khoản chưa được cấp quyền tham gia lớp học trực tuyến.'
-          }
-          action={
-            <Link className="button button-primary" href="/contests">
-              Xem lịch kỳ thi
-            </Link>
-          }
-        />
+        hasEnrollmentBannerOnly ? null : (
+          <Empty
+            icon={<Lock size={32} aria-hidden="true" />}
+            title="Chưa được cấp quyền lớp học trực tuyến"
+            description={
+              classes.data?.reason ??
+              'Tài khoản chưa được cấp quyền tham gia lớp học trực tuyến.'
+            }
+            action={
+              <Link className="button button-primary" href="/contests">
+                Xem lịch kỳ thi
+              </Link>
+            }
+          />
+        )
       ) : !items.length ? (
         <Empty
           icon={<Calendar size={32} aria-hidden="true" />}
@@ -336,7 +399,12 @@ export default function OnlineClassPage() {
               </div>
 
               {activeTab === 'schedule' ? (
-                <div className="portal-table-wrap">
+                <div
+                  id="panel-class-schedule"
+                  role="tabpanel"
+                  aria-labelledby="tab-class-schedule"
+                  className="portal-table-wrap"
+                >
                   <table className="portal-table portal-table-cards">
                     <thead>
                       <tr>
@@ -355,13 +423,13 @@ export default function OnlineClassPage() {
                           Date.parse(item.actualEndedAt) > Date.parse(item.endsAt) + 2 * 60_000;
                         return (
                           <tr key={item.id}>
-                            <td>
+                            <td data-label="Buổi học">
                               <strong>{item.title}</strong>
                               {item.description && (
                                 <div className="portal-table-sub">{item.description}</div>
                               )}
                             </td>
-                            <td>
+                            <td data-label="Thời gian">
                               <div>{formatSessionRange(item.startsAt, item.endsAt)}</div>
                               {overtimeExtended && item.actualEndedAt && (
                                 <div className="portal-table-sub">
@@ -369,7 +437,7 @@ export default function OnlineClassPage() {
                                 </div>
                               )}
                             </td>
-                            <td>
+                            <td data-label="Trạng thái">
                               <span
                                 className={`status-badge ${
                                   item.status === 'LIVE'
@@ -388,13 +456,15 @@ export default function OnlineClassPage() {
                                     : 'Sắp diễn ra'}
                               </span>
                               {item.status === 'LIVE' && item.teacherInMeet && (
-                                <div className="portal-table-sub">GV đang trong phòng</div>
+                                <div className="portal-table-sub">Giáo viên đang trong phòng</div>
                               )}
                               {attNote && <div className="portal-table-sub">{attNote}</div>}
                             </td>
-                            <td style={{ textAlign: 'right' }}>
+                            <td data-label="Vào lớp / Xem lại" style={{ textAlign: 'right' }}>
                               {item.status === 'LIVE' ? (
-                                isSafeHttpUrl(item.meetUrl) ? (
+                                isPlaceholderMeetUrl(item.meetUrl) ? (
+                                  <span className="portal-table-sub">Đang tạo phòng học...</span>
+                                ) : isSafeHttpUrl(item.meetUrl) ? (
                                   <a
                                     href={item.meetUrl!}
                                     target="_blank"
@@ -457,97 +527,231 @@ export default function OnlineClassPage() {
                     </tbody>
                   </table>
                 </div>
-              ) : !selectedClass.contests.length ? (
-                <Empty
-                  icon={<Trophy size={28} aria-hidden="true" />}
-                  title="Chưa có kỳ thi nào được gán cho lớp này"
-                  description="Kỳ thi của lớp sẽ hiển thị tại đây khi được giáo viên gán."
-                />
               ) : (
-                <div className="portal-table-wrap">
-                  <table className="portal-table portal-table-cards">
-                    <thead>
-                      <tr>
-                        <th>Kỳ thi</th>
-                        <th>Khung giờ</th>
-                        <th>Trạng thái</th>
-                        <th style={{ textAlign: 'right' }}>Thao tác</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {selectedClass.contests.map((ct) => (
-                        <tr key={ct.id}>
-                          <td>
-                            <strong>{ct.title}</strong>
-                            <div className="portal-table-sub">Mã: {ct.code}</div>
-                          </td>
-                          <td>
-                            <div>{formatSessionRange(ct.startsAt, ct.endsAt)}</div>
-                            {ct.timeLimitMinutes && (
-                              <div className="portal-table-sub">{ct.timeLimitMinutes} phút</div>
-                            )}
-                          </td>
-                          <td>
-                            <span
-                              className={`status-badge ${
-                                ct.status === 'RUNNING'
-                                  ? 'status-badge-progress'
-                                  : ct.status === 'ENDED'
-                                    ? 'status-badge-done'
-                                    : ''
-                              }`}
-                            >
-                              {ct.status === 'RUNNING'
-                                ? 'Đang diễn ra'
-                                : ct.status === 'ENDED'
-                                  ? 'Đã kết thúc'
-                                  : 'Sắp diễn ra'}
-                            </span>
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            {ct.status === 'RUNNING' ? (
-                              ct.examId ? (
-                                <Link
-                                  href={`/exams/${ct.examId}`}
-                                  className="button button-primary button-small"
-                                >
-                                  Vào thi
-                                </Link>
-                              ) : (
-                                <span className="portal-table-sub">Chưa gắn đề</span>
-                              )
-                            ) : ct.status === 'UPCOMING' ? (
-                              <span className="portal-table-sub">Chờ giờ mở</span>
-                            ) : ct.scoreboardAvailable ? (
-                              <Link href="/contests" className="button button-secondary button-small">
-                                Bảng xếp hạng
-                              </Link>
-                            ) : (
-                              <span className="portal-table-sub">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div
+                  id="panel-class-contests"
+                  role="tabpanel"
+                  aria-labelledby="tab-class-contests"
+                >
+                  {!selectedClass.contests.length ? (
+                    <Empty
+                      icon={<Trophy size={28} aria-hidden="true" />}
+                      title="Chưa có kỳ thi nào được gán cho lớp này"
+                      description="Kỳ thi của lớp sẽ hiển thị tại đây khi được giáo viên gán."
+                    />
+                  ) : (
+                    <div className="portal-table-wrap">
+                      <table className="portal-table portal-table-cards">
+                        <thead>
+                          <tr>
+                            <th>Kỳ thi</th>
+                            <th>Khung giờ</th>
+                            <th>Trạng thái</th>
+                            <th style={{ textAlign: 'right' }}>Thao tác</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {selectedClass.contests.map((ct) => {
+                            const examHref = ct.examId
+                              ? `/exams/${ct.examId}?contestId=${encodeURIComponent(ct.id)}`
+                              : null;
+                            const canPractice = Boolean(
+                              ct.status === 'ENDED' &&
+                                (ct.virtualAvailable ?? ct.allowVirtualAfterEnd) &&
+                                examHref,
+                            );
+                            return (
+                              <tr key={ct.id}>
+                                <td data-label="Kỳ thi">
+                                  <strong>{ct.title}</strong>
+                                  <div className="portal-table-sub">Mã: {ct.code}</div>
+                                </td>
+                                <td data-label="Khung giờ">
+                                  <div>{formatSessionRange(ct.startsAt, ct.endsAt)}</div>
+                                  {ct.timeLimitMinutes && (
+                                    <div className="portal-table-sub">
+                                      {ct.timeLimitMinutes} phút
+                                    </div>
+                                  )}
+                                </td>
+                                <td data-label="Trạng thái">
+                                  <span
+                                    className={`status-badge ${
+                                      ct.status === 'RUNNING'
+                                        ? 'status-badge-progress'
+                                        : ct.status === 'ENDED'
+                                          ? 'status-badge-done'
+                                          : ''
+                                    }`}
+                                  >
+                                    {ct.status === 'RUNNING'
+                                      ? 'Đang diễn ra'
+                                      : ct.status === 'ENDED'
+                                        ? 'Đã kết thúc'
+                                        : 'Sắp diễn ra'}
+                                  </span>
+                                </td>
+                                <td data-label="Thao tác" style={{ textAlign: 'right' }}>
+                                  {ct.status === 'RUNNING' ? (
+                                    examHref ? (
+                                      <Link
+                                        href={examHref}
+                                        className="button button-primary button-small"
+                                      >
+                                        Vào thi
+                                      </Link>
+                                    ) : (
+                                      <span className="portal-table-sub">Chưa gắn đề</span>
+                                    )
+                                  ) : ct.status === 'UPCOMING' ? (
+                                    examHref ? (
+                                      <Link
+                                        href={examHref}
+                                        className="button button-secondary button-small"
+                                      >
+                                        Phòng chờ
+                                      </Link>
+                                    ) : (
+                                      <span className="portal-table-sub">Chờ giờ mở</span>
+                                    )
+                                  ) : (
+                                    <div
+                                      className="portal-table-badges"
+                                      style={{ justifyContent: 'flex-end' }}
+                                    >
+                                      {canPractice && examHref && (
+                                        <Link
+                                          href={examHref}
+                                          className="button button-secondary button-small"
+                                        >
+                                          Luyện tập
+                                        </Link>
+                                      )}
+                                      {ct.scoreboardAvailable && (
+                                        <button
+                                          type="button"
+                                          className="button button-secondary button-small"
+                                          onClick={() => setScoreboardContest(ct)}
+                                        >
+                                          Bảng xếp hạng
+                                        </button>
+                                      )}
+                                      {!canPractice && !ct.scoreboardAvailable && (
+                                        <span className="portal-table-sub">—</span>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </section>
           )}
         </div>
       )}
-      {replayVideo && (
+
+      <Dialog
+        open={Boolean(scoreboardContest)}
+        onOpenChange={(open) => {
+          if (!open) setScoreboardContest(null);
+        }}
+        size="lg"
+        hideHeader
+        title={scoreboardContest ? `Bảng xếp hạng · ${scoreboardContest.title}` : 'Bảng xếp hạng'}
+      >
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Xem lại bài giảng: ${replayVideo.title}`}
-          className="portal-modal-overlay"
-          onClick={() => setReplayVideo(null)}
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            marginBottom: '16px',
+          }}
         >
-          <div
-            className="portal-modal-card portal-modal-video"
-            onClick={(e) => e.stopPropagation()}
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>{scoreboardContest?.title}</h2>
+            <div className="portal-table-sub">Bảng xếp hạng</div>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Đóng bảng xếp hạng"
+            onClick={() => setScoreboardContest(null)}
           >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
+
+        {scoreboardQuery.isPending ? (
+          <p className="detail-mode-note">Đang tải bảng xếp hạng...</p>
+        ) : scoreboardQuery.error ? (
+          <Failure
+            message={scoreboardQuery.error.message}
+            onRetry={() => void scoreboardQuery.refetch()}
+          />
+        ) : !scoreboardQuery.data?.entries.length ? (
+          <p className="detail-mode-note">Chưa có thí sinh nào nộp bài trong kỳ thi này.</p>
+        ) : (
+          <div className="portal-table-wrap">
+            <table className="portal-table portal-table-cards">
+              <thead>
+                <tr>
+                  <th>Hạng</th>
+                  <th>Thí sinh</th>
+                  <th>Lớp</th>
+                  <th>Điểm</th>
+                  <th>Thời gian</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scoreboardQuery.data.entries.map((row) => (
+                  <tr key={`${row.rank}-${row.username}`}>
+                    <td data-label="Hạng">
+                      <strong>#{row.rank}</strong>
+                    </td>
+                    <td data-label="Thí sinh">
+                      <strong>{row.fullName}</strong>
+                      <div className="portal-table-sub">{row.username}</div>
+                    </td>
+                    <td data-label="Lớp">{row.className || '—'}</td>
+                    <td data-label="Điểm" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      <strong>
+                        {row.score} / {row.maxPoints}
+                      </strong>
+                      {row.pendingManual && (
+                        <div style={{ marginTop: '4px' }}>
+                          <span className="status-badge status-badge-warning">
+                            Chờ chấm bài tự luận
+                          </span>
+                        </div>
+                      )}
+                    </td>
+                    <td data-label="Thời gian">{formatDuration(row.elapsedSeconds)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(replayVideo)}
+        onOpenChange={(open) => {
+          if (!open) setReplayVideo(null);
+        }}
+        size="video"
+        hideHeader
+        title={replayVideo ? `Xem lại bài giảng: ${replayVideo.title}` : 'Xem lại bài giảng'}
+      >
+        {replayVideo && (
+          <>
             <div
               style={{
                 display: 'flex',
@@ -622,9 +826,9 @@ export default function OnlineClassPage() {
                 Nếu khung phát yêu cầu đăng nhập, chọn <strong>Mở cửa sổ mới</strong> bằng đúng Gmail đã liên kết.
               </div>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Dialog>
     </div>
   );
 }

@@ -1,12 +1,31 @@
 import { test, expect } from '@playwright/test';
-import { login, enterPaper } from './helpers';
+import { clearInProgressAttempts, enterPaper, login } from './helpers';
+
+const SHORT_ANSWER_SUBJECTS = [
+  'toan',
+  'tieng-anh',
+  'vat-li',
+  'hoa-hoc',
+  'sinh-hoc',
+  'lich-su',
+  'dia-li',
+] as const;
+
+const VSAT_EXAM_IDS = ['ngu-van', ...SHORT_ANSWER_SUBJECTS].map(
+  (subject) => `vsat-${subject}-illustration-2026`,
+);
+
+test.beforeEach(async () => {
+  await clearInProgressAttempts(VSAT_EXAM_IDS);
+});
+
 test('full literature flow, autosave, refresh, partial answers, offline retry and pending essay', async ({
   page,
   context,
 }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Các kỳ thi', exact: true })).toBeVisible();
-  await expect(page.locator('.exam-type')).toHaveCount(6);
+  await expect(page).toHaveURL(/\/contests$/);
+  await expect(page.getByRole('heading', { name: 'Kỳ thi', exact: true })).toBeVisible();
   await login(page);
   await enterPaper(page);
   await page.getByRole('radio', { name: 'Câu 1, ý 1: Sai', exact: true }).check();
@@ -26,15 +45,15 @@ test('full literature flow, autosave, refresh, partial answers, offline retry an
   await page
     .getByRole('textbox', { name: 'Bài tự luận câu 21' })
     .fill('Tôi tự xây dựng lập luận và kiểm chứng thông tin trước khi sử dụng công cụ số.');
-  await expect(page.locator('.word-count')).not.toHaveText('0 chữ');
+  await expect(page.locator('.word-count')).toContainText(/[1-9]\d*\s+từ/);
   await page.getByRole('button', { name: 'NỘP BÀI', exact: true }).click();
   await page.getByRole('button', { name: 'Xác nhận nộp bài', exact: true }).click();
   await expect(page).toHaveURL(/\/vsat\/results\//);
-  await expect(page.getByText(/Chờ chấm tự luận/)).toBeVisible();
+  await expect(page.locator('.vsat-result-score')).toHaveText('Chờ chấm bài tự luận');
   await page.goto(url);
   await expect(page).toHaveURL(/\/vsat\/results\//);
 });
-for (const subject of ['toan', 'tieng-anh', 'vat-li', 'hoa-hoc', 'sinh-hoc', 'lich-su', 'dia-li'])
+for (const subject of SHORT_ANSWER_SUBJECTS)
   test(`starts and submits ${subject} with short answers`, async ({ page }) => {
     await login(page);
     await enterPaper(page, subject);
@@ -42,7 +61,11 @@ for (const subject of ['toan', 'tieng-anh', 'vat-li', 'hoa-hoc', 'sinh-hoc', 'li
     await page.getByRole('textbox', { name: 'Trả lời ngắn câu 21' }).fill('-1/2');
     await page.getByRole('button', { name: 'NỘP BÀI', exact: true }).click();
     await page.getByRole('button', { name: 'Xác nhận nộp bài', exact: true }).click();
-    await expect(page).toHaveURL(/\/results\//);
-    await expect(page.getByText('ĐÃ NỘP BÀI', { exact: true })).toBeVisible();
-    await expect(page.locator('.result-score')).toHaveText(/\d+(?:[.,]\d+)?\s*\/\s*150/);
+    await expect(page).toHaveURL(/\/vsat\/results\//);
+    await expect(
+      page.getByRole('heading', { name: 'Thông tin thí sinh', exact: true }),
+    ).toBeVisible();
+    await expect(page.locator('.vsat-result-score')).toHaveText(
+      /Điểm thi:\s*\d+(?:[.,]\d+)?\s*điểm/,
+    );
   });

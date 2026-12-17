@@ -8,6 +8,8 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
+import { NotificationService } from '../notifications/notification.service.ts';
+import { isStudentEligibleForClass } from '../online-classes/online-class.service.ts';
 
 export interface CreateContestInput {
   code: string;
@@ -28,10 +30,32 @@ export interface CreateContestInput {
   published?: boolean;
 }
 
+export type UpdateContestInput = Partial<CreateContestInput> & {
+  endNow?: boolean;
+};
+
 function contestStatus(startsAt: Date, endsAt: Date, now: number): 'UPCOMING' | 'RUNNING' | 'ENDED' {
   if (now < startsAt.getTime()) return 'UPCOMING';
   if (now <= endsAt.getTime()) return 'RUNNING';
   return 'ENDED';
+}
+
+function matchesExamAccessGrants(
+  grants: Array<{ userId: string | null; className: string | null; grade: number | null }>,
+  actor: { id: string; grade: number | null; className: string | null },
+  allowGroupGrants: boolean,
+): boolean {
+  return grants.some(
+    (g) =>
+      Boolean(g.userId && g.userId === actor.id) ||
+      (allowGroupGrants &&
+        (Boolean(
+          g.className &&
+            actor.className &&
+            g.className.trim().toUpperCase() === actor.className.trim().toUpperCase(),
+        ) ||
+          (g.grade !== null && actor.grade !== null && g.grade === actor.grade))),
+  );
 }
 
 function buildClassStudentFilter(cls: {
@@ -70,7 +94,52 @@ function buildClassStudentFilter(cls: {
 
 @Injectable()
 export class ContestService {
-  constructor(@Inject(DbService) private db: DbService) {}
+  constructor(
+    @Inject(DbService) private db: DbService,
+    @Inject(NotificationService) private notifications: NotificationService,
+  ) {}
+
+  private async notifyClassContestAssigned(
+    tx: Prisma.TransactionClient,
+    contest: { code: string; title: string; onlineClassId: string | null },
+  ) {
+    if (!contest.onlineClassId) return;
+    const members = await tx.onlineClassMember.findMany({
+      where: { classId: contest.onlineClassId, user: { active: true } },
+      select: { userId: true },
+    });
+    if (members.length === 0) return;
+    await this.notifications.createForUsers(
+      members.map((m) => m.userId),
+      {
+        type: 'CONTEST_ASSIGNED',
+        title: `Kỳ thi mới: ${contest.title}`,
+        body: `Kỳ thi ${contest.code} đã được giao cho lớp học của bạn.`,
+        href: '/online-class',
+      },
+      tx,
+    );
+  }
+
+  private async assertExamAttachable(examId: string, isAdmin: boolean) {
+    const exam = await this.db.exam.findUnique({
+      where: { id: examId },
+      select: { id: true, kind: true, published: true, lifecycleStatus: true },
+    });
+    if (!exam) throw new BadRequestException('Đề thi được chọn không tồn tại.');
+    if (!isAdmin) {
+      if (
+        exam.kind === 'OFFICIAL' ||
+        exam.kind === 'INTERNAL' ||
+        exam.lifecycleStatus === 'ARCHIVED' ||
+        !exam.published
+      ) {
+        throw new ForbiddenException(
+          'Giáo viên chỉ được gắn đề thi đã phát hành (không thuộc đề chính thức, nội bộ hoặc đã lưu trữ).',
+        );
+      }
+    }
+  }
 
   private async assertTeacherOwnsClass(actorId: string, classId: string) {
     const assigned = await this.db.onlineClassTeacher.findUnique({
@@ -135,13 +204,27 @@ export class ContestService {
   async listPublic(userId: string, roles: string[]) {
     const isAdmin = roles.includes('ADMIN');
     const isTeacher = roles.includes('TEACHER');
-    const actor =
-      isAdmin || isTeacher
-        ? null
-        : await this.db.user.findUnique({
-            where: { id: userId },
-            select: { active: true, examAccess: true, grade: true, className: true },
-          });
+    let actor: {
+      id: string;
+      active: boolean;
+      examAccess: boolean;
+      grade: number | null;
+      className: string | null;
+    } | null = null;
+    let enrolledClassCount = 0;
+    if (!isAdmin && !isTeacher) {
+      const [u, classCount] = await Promise.all([
+        this.db.user.findUnique({
+          where: { id: userId },
+          select: { id: true, active: true, examAccess: true, grade: true, className: true },
+        }),
+        this.db.onlineClassMember.count({
+          where: { userId, onlineClass: { published: true } },
+        }),
+      ]);
+      actor = u;
+      enrolledClassCount = classCount;
+    }
     const rows = await this.db.contest.findMany({
       where: { published: true },
       orderBy: { startsAt: 'desc' },
@@ -157,38 +240,79 @@ export class ContestService {
     const examIds = Array.from(
       new Set(rows.map((c) => c.examId).filter((id): id is string => Boolean(id))),
     );
-    const examAccessCodes = examIds.length
+    const examMap = examIds.length
       ? new Map(
           (
             await this.db.exam.findMany({
               where: { id: { in: examIds } },
-              select: { id: true, accessCode: true },
+              select: {
+                id: true,
+                accessCode: true,
+                accessMode: true,
+                lifecycleStatus: true,
+                type: { select: { status: true } },
+                accessGrants: { select: { userId: true, className: true, grade: true } },
+              },
             })
-          ).map((e) => [e.id, e.accessCode]),
+          ).map((e) => [e.id, e]),
         )
-      : new Map<string, string | null>();
+      : new Map<
+          string,
+          {
+            id: string;
+            accessCode: string | null;
+            accessMode: string;
+            lifecycleStatus: string;
+            type: { status: string };
+            accessGrants: Array<{ userId: string | null; className: string | null; grade: number | null }>;
+          }
+        >();
 
     const now = Date.now();
     const visible = rows.filter((c) => {
+      const linkedExam = c.examId ? (examMap.get(c.examId) ?? null) : null;
+      if (c.examId) {
+        if (
+          !linkedExam ||
+          linkedExam.type.status !== 'ACTIVE' ||
+          linkedExam.lifecycleStatus === 'ARCHIVED'
+        ) {
+          return false;
+        }
+      }
       if (isAdmin) return true;
       if (isTeacher) {
         if (c.onlineClass) return c.onlineClass.teachers.length > 0;
         return c.createdById === userId;
       }
       if (!actor || !actor.active) return false;
+      const isMember = Boolean(c.onlineClass && c.onlineClass.members.length > 0);
       if (c.onlineClass) {
         if (!c.onlineClass.published) return false;
-        const isMember = c.onlineClass.members.length > 0;
-        const gradeOk = actor.grade !== null && c.onlineClass.allowedGrades.includes(actor.grade);
-        const classOk =
-          Boolean(actor.className?.trim()) &&
-          c.onlineClass.allowedClasses.some(
-            (cls) => cls.trim().toUpperCase() === actor.className!.trim().toUpperCase(),
-          );
-        return (
-          isMember ||
-          (actor.examAccess && (c.onlineClass.accessMode !== 'RESTRICTED' || gradeOk || classOk))
+        if (!isStudentEligibleForClass(c.onlineClass, actor, isMember)) return false;
+        const hasExamGrant = Boolean(
+          linkedExam &&
+            matchesExamAccessGrants(linkedExam.accessGrants, actor, actor.examAccess || isMember),
         );
+        if (linkedExam?.accessMode === 'RESTRICTED' && !isMember && !hasExamGrant) {
+          return false;
+        }
+        return true;
+      }
+      // Standalone contest: enforce RESTRICTED exam access grants and isPrivate consistently
+      const hasExamGrant = Boolean(
+        linkedExam &&
+          matchesExamAccessGrants(
+            linkedExam.accessGrants,
+            actor,
+            actor.examAccess || enrolledClassCount > 0,
+          ),
+      );
+      if (linkedExam?.accessMode === 'RESTRICTED') {
+        return hasExamGrant;
+      }
+      if (c.isPrivate) {
+        return actor.examAccess;
       }
       return actor.examAccess;
     });
@@ -196,7 +320,7 @@ export class ContestService {
       serverTime: new Date(now).toISOString(),
       items: visible.map((c) => {
         const status = contestStatus(c.startsAt, c.endsAt, now);
-        const examCode = c.examId ? examAccessCodes.get(c.examId) : null;
+        const examCode = c.examId ? (examMap.get(c.examId)?.accessCode ?? null) : null;
         return {
           id: c.id,
           code: c.code,
@@ -241,12 +365,13 @@ export class ContestService {
     if (endsAt.getTime() <= startsAt.getTime()) {
       throw new BadRequestException('Thời điểm kết thúc kỳ thi phải sau thời điểm bắt đầu.');
     }
+    const now = Date.now();
+    const isFixedWindow = endsAt.getUTCFullYear() < 2090;
+    if (input.answersPublished === true && isFixedWindow && now <= endsAt.getTime()) {
+      throw new BadRequestException('Chỉ được công bố đáp án sau khi kỳ thi đã kết thúc.');
+    }
     if (input.examId?.trim()) {
-      const examExists = await this.db.exam.findUnique({
-        where: { id: input.examId.trim() },
-        select: { id: true },
-      });
-      if (!examExists) throw new BadRequestException('Đề thi được chọn không tồn tại.');
+      await this.assertExamAttachable(input.examId.trim(), isAdmin);
     }
     if (input.onlineClassId) {
       const clsExists = await this.db.onlineClass.findUnique({
@@ -278,6 +403,9 @@ export class ContestService {
             published: input.published ?? true,
           },
         });
+        if (row.onlineClassId && row.published) {
+          await this.notifyClassContestAssigned(tx, row);
+        }
         await tx.auditLog.create({
           data: {
             userId: actorId,
@@ -301,20 +429,32 @@ export class ContestService {
     actorId: string,
     actorRoles: string[],
     id: string,
-    input: Partial<CreateContestInput>,
+    input: UpdateContestInput,
   ) {
     const existing = await this.db.contest.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy kỳ thi.');
     await this.assertCanManageContest(actorId, actorRoles, existing);
 
     const isAdmin = actorRoles.includes('ADMIN');
+    const effectiveOnlineClassId =
+      input.onlineClassId !== undefined ? input.onlineClassId : existing.onlineClassId;
+    const definedKeys = Object.entries(input)
+      .filter(([, value]) => value !== undefined)
+      .map(([key]) => key);
+    const isHideOnlyRequest =
+      definedKeys.length === 1 && definedKeys[0] === 'published' && input.published === false;
+    if (!isAdmin && !effectiveOnlineClassId && !isHideOnlyRequest) {
+      if (input.onlineClassId === null && existing.onlineClassId !== null) {
+        throw new ForbiddenException(
+          'Chỉ quản trị viên mới được chuyển kỳ thi thành kỳ thi toàn hệ thống.',
+        );
+      }
+      throw new ForbiddenException(
+        'Kỳ thi chưa được gán lớp học trực tuyến. Giáo viên vui lòng gán kỳ thi vào lớp mình phụ trách trước khi cập nhật hoặc hiển thị.',
+      );
+    }
     if (input.onlineClassId !== undefined && input.onlineClassId !== existing.onlineClassId) {
-      if (!isAdmin) {
-        if (!input.onlineClassId) {
-          throw new ForbiddenException(
-            'Chỉ quản trị viên mới được chuyển kỳ thi thành kỳ thi toàn hệ thống.',
-          );
-        }
+      if (!isAdmin && input.onlineClassId) {
         await this.assertTeacherOwnsClass(actorId, input.onlineClassId);
       }
       if (input.onlineClassId) {
@@ -326,26 +466,40 @@ export class ContestService {
       }
     }
 
-    if (input.examId !== undefined && input.examId?.trim()) {
-      const examExists = await this.db.exam.findUnique({
-        where: { id: input.examId.trim() },
-        select: { id: true },
-      });
-      if (!examExists) throw new BadRequestException('Đề thi được chọn không tồn tại.');
+    const nextExamId = input.examId !== undefined ? input.examId?.trim() || null : undefined;
+    if (nextExamId !== undefined && nextExamId !== existing.examId && nextExamId !== null) {
+      await this.assertExamAttachable(nextExamId, isAdmin);
     }
 
+    const now = Date.now();
     const startsAt = input.startsAt ? new Date(input.startsAt) : existing.startsAt;
-    const endsAt = input.endsAt ? new Date(input.endsAt) : existing.endsAt;
+    let endsAt: Date;
+    if (input.endNow === true) {
+      if (existing.endsAt.getTime() < now) {
+        throw new BadRequestException('Kỳ thi đã kết thúc trước đó.');
+      }
+      const serverEndMs = now - 1;
+      if (serverEndMs <= startsAt.getTime()) {
+        throw new BadRequestException('Kỳ thi chưa bắt đầu nên không thể kết thúc ngay.');
+      }
+      endsAt = new Date(serverEndMs);
+    } else {
+      endsAt = input.endsAt ? new Date(input.endsAt) : existing.endsAt;
+    }
     if (endsAt.getTime() <= startsAt.getTime()) {
       throw new BadRequestException('Thời điểm kết thúc kỳ thi phải sau thời điểm bắt đầu.');
     }
 
-    const now = Date.now();
     if (input.scoreboardPublished === true && now <= endsAt.getTime()) {
       throw new BadRequestException(
         'Chỉ được công bố bảng xếp hạng sau khi kỳ thi đã kết thúc.',
       );
     }
+    const isFixedWindow = endsAt.getUTCFullYear() < 2090;
+    if (input.answersPublished === true && isFixedWindow && now <= endsAt.getTime()) {
+      throw new BadRequestException('Chỉ được công bố đáp án sau khi kỳ thi đã kết thúc.');
+    }
+
     const nextScoreboardPublished =
       endsAt.getTime() > now
         ? false
@@ -353,7 +507,19 @@ export class ContestService {
           ? input.scoreboardPublished
           : undefined;
     const nextAnswersPublished =
-      input.answersPublished !== undefined ? input.answersPublished : undefined;
+      isFixedWindow && endsAt.getTime() > now
+        ? false
+        : input.answersPublished !== undefined
+          ? input.answersPublished
+          : undefined;
+
+    // Detaching a contest from an online class forces published=false unless admin explicitly sets published=true
+    const detachedFromClass = existing.onlineClassId !== null && input.onlineClassId === null;
+    const nextPublished = detachedFromClass
+      ? input.published === true
+        ? true
+        : false
+      : input.published;
 
     const updated = await this.db.$transaction(async (tx) => {
       const row = await tx.contest.update({
@@ -361,10 +527,10 @@ export class ContestService {
         data: {
           ...(input.title !== undefined ? { title: input.title.trim() } : {}),
           ...(input.description !== undefined ? { description: input.description.trim() } : {}),
-          ...(input.examId !== undefined ? { examId: input.examId?.trim() || null } : {}),
+          ...(nextExamId !== undefined ? { examId: nextExamId } : {}),
           ...(input.onlineClassId !== undefined ? { onlineClassId: input.onlineClassId } : {}),
           ...(input.startsAt !== undefined ? { startsAt } : {}),
-          ...(input.endsAt !== undefined ? { endsAt } : {}),
+          ...(input.endsAt !== undefined || input.endNow === true ? { endsAt } : {}),
           ...(input.timeLimitMinutes !== undefined ? { timeLimitMinutes: input.timeLimitMinutes } : {}),
           ...(input.isPrivate !== undefined ? { isPrivate: input.isPrivate } : {}),
           ...(input.accessCode !== undefined
@@ -385,9 +551,16 @@ export class ContestService {
           ...(input.allowVirtualAfterEnd !== undefined
             ? { allowVirtualAfterEnd: input.allowVirtualAfterEnd }
             : {}),
-          ...(input.published !== undefined ? { published: input.published } : {}),
+          ...(nextPublished !== undefined ? { published: nextPublished } : {}),
         },
       });
+      const becamePublishedClassContest =
+        row.onlineClassId !== null &&
+        row.published === true &&
+        !(existing.onlineClassId === row.onlineClassId && existing.published);
+      if (becamePublishedClassContest) {
+        await this.notifyClassContestAssigned(tx, row);
+      }
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -420,6 +593,21 @@ export class ContestService {
       },
     });
     if (!c) throw new NotFoundException('Không tìm thấy kỳ thi.');
+
+    const linkedExam = c.examId
+      ? await this.db.exam.findUnique({
+          where: { id: c.examId },
+          select: {
+            id: true,
+            accessCode: true,
+            accessMode: true,
+            lifecycleStatus: true,
+            type: { select: { status: true } },
+            accessGrants: { select: { userId: true, className: true, grade: true } },
+          },
+        })
+      : null;
+
     const now = Date.now();
     const status = contestStatus(c.startsAt, c.endsAt, now);
     const isAdmin = actorRoles.includes('ADMIN');
@@ -428,39 +616,106 @@ export class ContestService {
     if (isAdmin) {
       // Full visibility
     } else if (isTeacher) {
-      const teachesClass = Boolean(c.onlineClass && c.onlineClass.teachers.length > 0);
-      const ownsStandalone = !c.onlineClassId && c.createdById === actorId;
-      if (!teachesClass && !ownsStandalone) {
+      if (!c.onlineClassId || !c.onlineClass) {
+        throw new ForbiddenException(
+          'Kỳ thi chưa được gán lớp học trực tuyến — vui lòng gán vào lớp bạn phụ trách để xem bảng xếp hạng.',
+        );
+      }
+      const teachesClass = c.onlineClass.teachers.length > 0;
+      if (!teachesClass) {
         throw new ForbiddenException('Bạn không được phân công quản lý kỳ thi này.');
       }
     } else {
       if (!c.published) throw new NotFoundException('Không tìm thấy kỳ thi.');
+      if (
+        c.examId &&
+        (!linkedExam ||
+          linkedExam.type.status !== 'ACTIVE' ||
+          linkedExam.lifecycleStatus === 'ARCHIVED')
+      ) {
+        throw new NotFoundException('Kỳ thi hoặc đề thi hiện không khả dụng.');
+      }
       const actor = await this.db.user.findUnique({
         where: { id: actorId },
-        select: { active: true, examAccess: true, grade: true, className: true },
+        select: { id: true, active: true, examAccess: true, grade: true, className: true },
       });
       if (!actor || !actor.active) {
         throw new ForbiddenException('Tài khoản không hợp lệ hoặc đã bị khóa.');
       }
+      const isMember = Boolean(
+        c.onlineClass && c.onlineClass.members.some((m) => m.userId === actorId),
+      );
+
       if (c.onlineClass) {
         if (!c.onlineClass.published) {
           throw new ForbiddenException('Lớp học trực tuyến của kỳ thi này hiện đang ẩn.');
         }
-        const isMember = c.onlineClass.members.some((m) => m.userId === actorId);
-        const gradeOk = actor.grade !== null && c.onlineClass.allowedGrades.includes(actor.grade);
-        const classOk =
-          Boolean(actor.className?.trim()) &&
-          c.onlineClass.allowedClasses.some(
-            (cl) => cl.trim().toUpperCase() === actor.className!.trim().toUpperCase(),
-          );
-        const allowed =
-          isMember ||
-          (actor.examAccess && (c.onlineClass.accessMode !== 'RESTRICTED' || gradeOk || classOk));
-        if (!allowed) {
+        if (!isStudentEligibleForClass(c.onlineClass, actor, isMember)) {
           throw new ForbiddenException('Bạn không thuộc danh sách được phép xem kỳ thi này.');
         }
-      } else if (!actor.examAccess) {
-        throw new ForbiddenException('Tài khoản chưa được cấp quyền xem kỳ thi này.');
+        const hasExamGrant = Boolean(
+          linkedExam &&
+            matchesExamAccessGrants(linkedExam.accessGrants, actor, actor.examAccess || isMember),
+        );
+        if (linkedExam?.accessMode === 'RESTRICTED' && !isMember && !hasExamGrant) {
+          throw new ForbiddenException('Đề thi của kỳ thi này chỉ mở cho học sinh được phân quyền.');
+        }
+      } else {
+        const enrolledClassCount = actor.examAccess
+          ? 0
+          : await this.db.onlineClassMember.count({
+              where: { userId: actorId, onlineClass: { published: true } },
+            });
+        const hasExamGrant = Boolean(
+          linkedExam &&
+            matchesExamAccessGrants(
+              linkedExam.accessGrants,
+              actor,
+              actor.examAccess || enrolledClassCount > 0,
+            ),
+        );
+        const hasDirectUserGrant = Boolean(
+          linkedExam?.accessGrants.some((g) => g.userId === actor.id),
+        );
+        if (linkedExam?.accessMode === 'RESTRICTED') {
+          if (!hasExamGrant) {
+            throw new ForbiddenException('Đề thi của kỳ thi này chỉ mở cho học sinh được phân quyền.');
+          }
+        } else if (!actor.examAccess) {
+          throw new ForbiddenException('Tài khoản chưa được cấp quyền xem kỳ thi này.');
+        }
+        // Private access-code-gated standalone contest scoreboard: require participation or explicit per-user grant
+        const hasAccessCode = Boolean(c.accessCode?.trim() || linkedExam?.accessCode?.trim());
+        if (c.isPrivate && hasAccessCode && !hasDirectUserGrant) {
+          const participated = await this.db.examAttempt.findFirst({
+            where: {
+              userId: actorId,
+              isPreview: false,
+              OR: [
+                {
+                  contestId: c.id,
+                  ...(c.examId ? { version: { examId: c.examId } } : {}),
+                  startedAt: { lte: c.endsAt },
+                },
+                ...(c.examId
+                  ? [
+                      {
+                        contestId: null,
+                        version: { examId: c.examId },
+                        startedAt: { gte: c.startsAt, lte: c.endsAt },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+            select: { id: true },
+          });
+          if (!participated) {
+            throw new ForbiddenException(
+              'Bảng xếp hạng kỳ thi riêng tư chỉ hiển thị cho thí sinh đã tham dự.',
+            );
+          }
+        }
       }
 
       if (!(status === 'ENDED' && c.scoreboardPublished)) {
@@ -502,18 +757,26 @@ export class ContestService {
         isPreview: false,
         mode: 'SIMULATION',
         status: { in: ['SUBMITTED', 'EXPIRED'] },
+        version: { examId: c.examId },
         user: userFilter,
         OR: [
-          { contestId: c.id },
+          {
+            contestId: c.id,
+            startedAt: { lte: c.endsAt },
+          },
           {
             contestId: null,
-            version: { examId: c.examId },
             startedAt: { gte: c.startsAt, lte: c.endsAt },
           },
         ],
       },
       orderBy: [{ submittedAt: 'asc' }, { id: 'asc' }],
-      include: {
+      select: {
+        id: true,
+        startedAt: true,
+        submittedAt: true,
+        deadline: true,
+        grade: true,
         user: { select: { id: true, username: true, fullName: true, className: true } },
         version: { select: { maxPoints: true } },
       },
@@ -601,6 +864,15 @@ export class ContestService {
     if (!existing) throw new NotFoundException('Không tìm thấy kỳ thi.');
     await this.assertCanManageContest(actorId, actorRoles, existing);
     await this.db.$transaction(async (tx) => {
+      const hasStudentAttempt = await tx.examAttempt.findFirst({
+        where: { contestId: id, isPreview: false },
+        select: { id: true },
+      });
+      if (hasStudentAttempt) {
+        throw new ConflictException(
+          'Không thể xóa kỳ thi đã có học sinh làm bài. Hãy ẩn hoặc kết thúc kỳ thi.',
+        );
+      }
       await tx.contest.delete({ where: { id } });
       await tx.auditLog.create({
         data: {

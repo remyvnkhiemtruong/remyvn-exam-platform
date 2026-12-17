@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
+  ExternalLink,
   Lock,
   MessageSquare,
   Plus,
@@ -16,6 +17,7 @@ import {
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
 import { Empty, Failure, PageHeading } from '@/components/common';
+import { EnrollmentStatusBanner } from '@/components/enrollment-status-banner';
 import { RichContent } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
 import { formatDateTimeShort } from '@/lib/format';
 
@@ -64,17 +66,20 @@ const STATUS_META: Record<
   { label: string; badgeClass: string }
 > = {
   OPEN: { label: 'Chờ trả lời', badgeClass: 'status-badge-progress' },
-  ANSWERED: { label: 'GV đã trả lời', badgeClass: 'status-badge-done' },
+  ANSWERED: { label: 'Giáo viên đã trả lời', badgeClass: 'status-badge-done' },
   RESOLVED: { label: 'Đã giải quyết', badgeClass: '' },
 };
 
-export default function DiscussionsPage() {
+function DiscussionsContent() {
   const user = useUser();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const queryClient = useQueryClient();
 
+  const threadParam = searchParams.get('thread')?.trim() || null;
+
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'ANSWERED' | 'RESOLVED'>('ALL');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(threadParam);
   const [composerOpen, setComposerOpen] = useState(false);
 
   // Composer fields
@@ -83,25 +88,23 @@ export default function DiscussionsPage() {
   const [teacherId, setTeacherId] = useState('');
   const [onlineClassId, setOnlineClassId] = useState('');
 
-  // Reply state
-  const [replyDraft, setReplyDraft] = useState('');
+  // Reply state keyed per thread ID so drafts never leak across threads
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const isStaff = Boolean(
     user.data?.roles.includes('ADMIN') || user.data?.roles.includes('TEACHER'),
   );
+  const isUnapproved = Boolean(user.data && !isStaff && user.data.accessScope === 'NONE');
 
   useEffect(() => {
     if (isStaff) router.replace('/admin?tab=discussions');
   }, [isStaff, router]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const sp = new URLSearchParams(window.location.search);
-    const initialThread = sp.get('thread');
-    if (initialThread) setSelectedId(initialThread);
-  }, []);
+    if (threadParam) setSelectedId(threadParam);
+  }, [threadParam]);
 
   const enabledStudent =
     Boolean(user.data) &&
@@ -112,7 +115,7 @@ export default function DiscussionsPage() {
   const recipientsQuery = useQuery({
     queryKey: ['student-discussion-recipients'],
     queryFn: () => api<RecipientsResponse>('/discussions/recipients'),
-    enabled: enabledStudent,
+    enabled: enabledStudent && !isUnapproved,
     staleTime: 60_000,
   });
 
@@ -127,18 +130,19 @@ export default function DiscussionsPage() {
   });
 
   const items = listQuery.data?.items ?? [];
-  const activeId = selectedId && items.some((t) => t.id === selectedId)
-    ? selectedId
-    : (items[0]?.id ?? null);
+  const activeId = selectedId ?? items[0]?.id ?? null;
 
   const detailQuery = useQuery({
     queryKey: ['student-discussion-detail', activeId],
     queryFn: () => api<DiscussionDetail>(`/discussions/${activeId}`),
     enabled: enabledStudent && Boolean(activeId),
     refetchInterval: 20_000,
+    retry: false,
   });
 
   if (isStaff) return null;
+
+  const currentReplyDraft = activeId ? (replyDrafts[activeId] ?? '') : '';
 
   async function refreshAll(nextSelectedId?: string) {
     if (nextSelectedId) setSelectedId(nextSelectedId);
@@ -177,6 +181,7 @@ export default function DiscussionsPage() {
       setComposerOpen(false);
       setStatusFilter('ALL');
       setNotice({ kind: 'success', text: 'Đã gửi câu hỏi đến giáo viên.' });
+      router.replace(`/discussions?thread=${encodeURIComponent(created.id)}`, { scroll: false });
       await refreshAll(created.id);
     } catch (err) {
       setNotice({
@@ -190,16 +195,23 @@ export default function DiscussionsPage() {
 
   async function handleReply(e: FormEvent) {
     e.preventDefault();
-    if (!activeId || !replyDraft.trim()) return;
+    if (!activeId) return;
+    const text = (replyDrafts[activeId] ?? '').trim();
+    if (!text) return;
+    const threadId = activeId;
     setBusy(true);
     setNotice(null);
     try {
-      await api(`/discussions/${activeId}/messages`, {
+      await api(`/discussions/${threadId}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ content: replyDraft.trim() }),
+        body: JSON.stringify({ content: text }),
       });
-      setReplyDraft('');
-      await refreshAll(activeId);
+      setReplyDrafts((prev) => {
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      await refreshAll(threadId);
     } catch (err) {
       setNotice({
         kind: 'error',
@@ -238,12 +250,16 @@ export default function DiscussionsPage() {
   }
 
   const detail = detailQuery.data ?? null;
+  const typeSlug = (detail?.exam?.typeCode || 'VSAT').toLowerCase();
+  const hasContextBox = Boolean(
+    detail && (detail.questionNumber !== null || detail.exam || detail.attemptId),
+  );
 
   return (
     <div className="container section">
       <div className="portal-page-bar">
         <PageHeading title="Trao đổi với giáo viên" />
-        {user.data && (
+        {user.data && !isUnapproved && (
           <button
             type="button"
             className="button button-primary button-small"
@@ -265,6 +281,8 @@ export default function DiscussionsPage() {
         )}
       </div>
 
+      {user.data && <EnrollmentStatusBanner user={user.data} />}
+
       {notice && (
         <div
           role="alert"
@@ -283,6 +301,11 @@ export default function DiscussionsPage() {
           <div className="skeleton-row" />
           <div className="skeleton-row" />
         </div>
+      ) : user.isError ? (
+        <Failure
+          message="Không thể kiểm tra tài khoản. Vui lòng kiểm tra kết nối mạng và thử lại."
+          onRetry={() => void user.refetch()}
+        />
       ) : !user.data ? (
         <Empty
           icon={<Lock size={32} aria-hidden="true" />}
@@ -296,7 +319,13 @@ export default function DiscussionsPage() {
         />
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '20px' }}>
-          {composerOpen && (
+          {isUnapproved && (items.length > 0 || Boolean(activeId)) && (
+            <p className="detail-mode-note" style={{ margin: 0 }}>
+              Tính năng đặt câu hỏi mới sẽ mở sau khi Quản trị viên duyệt yêu cầu tham gia lớp của
+              bạn.
+            </p>
+          )}
+          {composerOpen && !isUnapproved && (
             <section
               style={{
                 background: 'var(--surface)',
@@ -406,7 +435,7 @@ export default function DiscussionsPage() {
               [
                 ['ALL', 'Tất cả'],
                 ['OPEN', 'Chờ trả lời'],
-                ['ANSWERED', 'GV đã trả lời'],
+                ['ANSWERED', 'Giáo viên đã trả lời'],
                 ['RESOLVED', 'Đã giải quyết'],
               ] as const
             ).map(([val, label]) => (
@@ -416,7 +445,11 @@ export default function DiscussionsPage() {
                 role="tab"
                 aria-selected={statusFilter === val}
                 className="portal-tab"
-                onClick={() => setStatusFilter(val)}
+                onClick={() => {
+                  setStatusFilter(val);
+                  setSelectedId(null);
+                  router.replace('/discussions', { scroll: false });
+                }}
               >
                 {label}
               </button>
@@ -430,63 +463,95 @@ export default function DiscussionsPage() {
             </div>
           ) : listQuery.error ? (
             <Failure message={listQuery.error.message} onRetry={() => void listQuery.refetch()} />
-          ) : !items.length ? (
+          ) : !items.length && !activeId ? (
             <Empty
               icon={<MessageSquare size={32} aria-hidden="true" />}
-              title="Chưa có cuộc trao đổi nào"
-              description="Bấm «Đặt câu hỏi mới» hoặc dùng nút «Hỏi giáo viên» ngay trên từng câu hỏi khi luyện tập."
+              title={
+                isUnapproved
+                  ? 'Tính năng trao đổi mở sau khi được duyệt vào lớp'
+                  : 'Chưa có cuộc trao đổi nào'
+              }
+              description={
+                isUnapproved
+                  ? 'Bạn sẽ có thể đặt câu hỏi và trao đổi trực tiếp với giáo viên ngay sau khi Quản trị viên duyệt yêu cầu tham gia lớp.'
+                  : 'Bấm «Đặt câu hỏi» hoặc dùng nút «Hỏi giáo viên» ngay trên từng câu hỏi khi luyện tập hoặc xem lại bài làm.'
+              }
               action={
-                <button
-                  type="button"
-                  className="button button-primary button-small"
-                  onClick={() => setComposerOpen(true)}
-                >
-                  <Plus size={15} aria-hidden="true" /> Đặt câu hỏi mới
-                </button>
+                isUnapproved ? undefined : (
+                  <button
+                    type="button"
+                    className="button button-primary button-small"
+                    onClick={() => setComposerOpen(true)}
+                  >
+                    <Plus size={15} aria-hidden="true" /> Đặt câu hỏi
+                  </button>
+                )
               }
             />
           ) : (
             <div className="discussion-split">
               {/* Thread list */}
               <div className="discussion-list">
-                {items.map((t) => {
-                  const isActive = t.id === activeId;
-                  const meta = STATUS_META[t.status];
-                  const metaParts = [
-                    t.questionNumber !== null ? `Câu ${t.questionNumber}` : '',
-                    t.teacher?.fullName ?? '',
-                    t.onlineClass?.title ?? '',
-                  ].filter(Boolean);
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`discussion-list-item ${isActive ? 'active' : ''}`}
-                      onClick={() => setSelectedId(t.id)}
-                    >
-                      <div className="discussion-list-head">
-                        <span className={`status-badge ${meta.badgeClass}`}>{meta.label}</span>
-                        <span className="portal-table-sub">
-                          {formatDateTimeShort(t.lastMessageAt)}
-                        </span>
-                      </div>
-                      <strong className="discussion-list-title">{t.title}</strong>
-                      {metaParts.length > 0 && (
-                        <div className="discussion-list-meta">{metaParts.join(' · ')}</div>
-                      )}
-                      {t.lastMessage && (
-                        <div className="discussion-list-preview">{t.lastMessage.content}</div>
-                      )}
-                    </button>
-                  );
-                })}
+                {items.length === 0 ? (
+                  <div className="portal-table-sub" style={{ padding: '14px' }}>
+                    Không có cuộc trao đổi nào ở mục lọc hiện tại.
+                  </div>
+                ) : (
+                  items.map((t) => {
+                    const isActive = t.id === activeId;
+                    const meta = STATUS_META[t.status];
+                    const metaParts = [
+                      t.questionNumber !== null ? `Câu ${t.questionNumber}` : '',
+                      t.teacher?.fullName ?? '',
+                      t.onlineClass?.title ?? '',
+                    ].filter(Boolean);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`discussion-list-item ${isActive ? 'active' : ''}`}
+                        onClick={() => {
+                          setSelectedId(t.id);
+                          router.replace(`/discussions?thread=${encodeURIComponent(t.id)}`, {
+                            scroll: false,
+                          });
+                        }}
+                      >
+                        <div className="discussion-list-head">
+                          <span className={`status-badge ${meta.badgeClass}`}>{meta.label}</span>
+                          <span className="portal-table-sub">
+                            {formatDateTimeShort(t.lastMessageAt)}
+                          </span>
+                        </div>
+                        <strong className="discussion-list-title">{t.title}</strong>
+                        {metaParts.length > 0 && (
+                          <div className="discussion-list-meta">{metaParts.join(' · ')}</div>
+                        )}
+                        {t.lastMessage && (
+                          <div className="discussion-list-preview">{t.lastMessage.content}</div>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
               </div>
 
               {/* Active conversation */}
               <div className="discussion-detail">
-                {detailQuery.isPending || !detail ? (
+                {detailQuery.isPending ? (
                   <div className="portal-table-sub" style={{ padding: '24px' }}>
                     Đang tải cuộc trao đổi...
+                  </div>
+                ) : detailQuery.error ? (
+                  <div style={{ padding: '16px' }}>
+                    <Failure
+                      message={detailQuery.error.message}
+                      onRetry={() => void detailQuery.refetch()}
+                    />
+                  </div>
+                ) : !detail ? (
+                  <div className="portal-table-sub" style={{ padding: '24px' }}>
+                    Chọn một cuộc trao đổi để xem chi tiết.
                   </div>
                 ) : (
                   <>
@@ -497,7 +562,7 @@ export default function DiscussionsPage() {
                           <span className={`status-badge ${STATUS_META[detail.status].badgeClass}`}>
                             {STATUS_META[detail.status].label}
                           </span>
-                          {detail.teacher && <span>GV: {detail.teacher.fullName}</span>}
+                          {detail.teacher && <span>Giáo viên: {detail.teacher.fullName}</span>}
                           {detail.onlineClass && <span>· {detail.onlineClass.title}</span>}
                         </div>
                       </div>
@@ -523,11 +588,44 @@ export default function DiscussionsPage() {
                       </button>
                     </div>
 
-                    {detail.questionNumber !== null && (
+                    {hasContextBox && (
                       <div className="discussion-question-box">
-                        <div className="discussion-question-label">
-                          Ngữ cảnh câu hỏi luyện tập · Câu {detail.questionNumber}
-                          {detail.exam ? ` — ${detail.exam.title}` : ''}
+                        <div
+                          className="discussion-question-label"
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                          }}
+                        >
+                          <span>
+                            {detail.questionNumber !== null
+                              ? `Ngữ cảnh câu hỏi · Câu ${detail.questionNumber}`
+                              : 'Ngữ cảnh bài thi'}
+                            {detail.exam ? ` — ${detail.exam.title}` : ''}
+                          </span>
+                          <span style={{ display: 'inline-flex', gap: '10px', flexWrap: 'wrap' }}>
+                            {detail.attemptId && (
+                              <Link
+                                href={`/${typeSlug}/results/${detail.attemptId}`}
+                                className="text-link"
+                                style={{ fontSize: '0.8rem' }}
+                              >
+                                Xem kết quả bài làm <ExternalLink size={12} aria-hidden="true" />
+                              </Link>
+                            )}
+                            {detail.exam && (
+                              <Link
+                                href={`/exams/${detail.exam.id}`}
+                                className="text-link"
+                                style={{ fontSize: '0.8rem' }}
+                              >
+                                Xem đề thi <ExternalLink size={12} aria-hidden="true" />
+                              </Link>
+                            )}
+                          </span>
                         </div>
                         {detail.questionExcerpt && (
                           <div className="discussion-question-excerpt">
@@ -539,15 +637,19 @@ export default function DiscussionsPage() {
 
                     <div className="discussion-messages">
                       {detail.messages.map((m) => {
-                        const isTeacher = m.authorRole !== 'STUDENT';
+                        const isStaffAuthor = m.authorRole !== 'STUDENT';
+                        const staffRoleLabel =
+                          m.authorRole === 'ADMIN' ? 'Quản trị viên' : 'Giáo viên';
                         return (
                           <div
                             key={m.id}
-                            className={`discussion-bubble ${isTeacher ? 'teacher' : 'student'}`}
+                            className={`discussion-bubble ${isStaffAuthor ? 'teacher' : 'student'}`}
                           >
                             <div className="discussion-bubble-head">
                               <strong>
-                                {isTeacher ? `${m.authorName} · Giáo viên` : 'Bạn'}
+                                {isStaffAuthor
+                                  ? `${m.authorName} · ${staffRoleLabel}`
+                                  : 'Bạn'}
                               </strong>
                               <span>{formatDateTimeShort(m.createdAt)}</span>
                             </div>
@@ -563,18 +665,23 @@ export default function DiscussionsPage() {
                     >
                       <textarea
                         className="portal-input"
+                        aria-label="Nhập nội dung phản hồi cho giáo viên"
                         rows={3}
                         maxLength={4000}
                         disabled={busy}
                         placeholder="Nhập câu hỏi tiếp theo hoặc phản hồi cho giáo viên..."
-                        value={replyDraft}
-                        onChange={(e) => setReplyDraft(e.target.value)}
+                        value={currentReplyDraft}
+                        onChange={(e) => {
+                          if (!activeId) return;
+                          const val = e.target.value;
+                          setReplyDrafts((prev) => ({ ...prev, [activeId]: val }));
+                        }}
                       />
                       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                         <button
                           type="submit"
                           className="button button-primary button-small"
-                          disabled={busy || !replyDraft.trim()}
+                          disabled={busy || !currentReplyDraft.trim()}
                         >
                           <Send size={14} aria-hidden="true" />{' '}
                           {busy ? 'Đang gửi...' : 'Gửi tin nhắn'}
@@ -589,5 +696,22 @@ export default function DiscussionsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function DiscussionsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="container section">
+          <div className="skeleton-list" role="status">
+            <div className="skeleton-row" />
+            <div className="skeleton-row" />
+          </div>
+        </div>
+      }
+    >
+      <DiscussionsContent />
+    </Suspense>
   );
 }

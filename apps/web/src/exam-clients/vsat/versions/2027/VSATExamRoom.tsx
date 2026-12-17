@@ -1,13 +1,14 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { useExamStore } from '@/stores/exam-store';
+import type { Paper } from '@/lib/types';
 import { Dialog } from '@/components/ui/dialog';
 import type { PracticeQuestionThread } from '@/components/practice-question-doubt';
-import { useExamSession } from './hooks/use-exam-session';
+import { useExamSession, type ExamRoomCode } from './hooks/use-exam-session';
 import { VSATHeader } from './components/header';
 import { VSATFooter } from './components/footer';
 import { VSATQuestionCard } from './components/question-card';
@@ -17,23 +18,54 @@ import { progress } from '../../../../../../../packages/exam-core/src/index.ts';
 import './styles/tokens.css';
 import './styles/vsat.css';
 
+function SubmitConfirmSummary({ paper }: { paper: Paper }) {
+  const answers = useExamStore((s) => s.answers);
+  const stats = progress(paper, answers);
+  return (
+    <dl className="submit-summary">
+      <div>
+        <dt>Tổng số câu</dt>
+        <dd>{stats.total}</dd>
+      </div>
+      <div>
+        <dt>Đã hoàn thành</dt>
+        <dd>{stats.completed}</dd>
+      </div>
+      <div>
+        <dt>Chưa hoàn thành</dt>
+        <dd>{stats.total - stats.completed}</dd>
+      </div>
+      <div>
+        <dt>Đánh dấu xem lại</dt>
+        <dd>{stats.flagged}</dd>
+      </div>
+    </dl>
+  );
+}
+
 export function VSATExamRoom({
   attemptId,
   examCode = 'VSAT',
 }: {
   attemptId: string;
-  examCode?: 'VSAT' | 'VACT' | 'HSCA' | 'THPT';
+  examCode?: ExamRoomCode;
 }) {
-  const session = useExamSession(attemptId, examCode),
-    attempt = useExamStore((s) => s.attempt),
-    answers = useExamStore((s) => s.answers),
-    router = useRouter(),
-    queryClient = useQueryClient();
-  const [confirm, setConfirm] = useState(false),
-    [leaving, setLeaving] = useState(false),
-    [leaveError, setLeaveError] = useState('');
+  const session = useExamSession(attemptId, examCode);
+  const attempt = useExamStore((s) => s.attempt);
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const [confirm, setConfirm] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [leaveError, setLeaveError] = useState('');
+  const [headerHeight, setHeaderHeight] = useState(74);
+  const [viewportHeight, setViewportHeight] = useState(800);
+  const roomRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const initialScrolledAttemptRef = useRef<string | null>(null);
 
   const isPracticeMode = attempt?.mode === 'PRACTICE';
+  const isSimulationMode = attempt?.mode === 'SIMULATION';
+
   const practiceDoubtsQuery = useQuery({
     queryKey: ['practice-attempt-doubts', attemptId],
     queryFn: () =>
@@ -50,42 +82,126 @@ export function VSATExamRoom({
     return map;
   }, [practiceDoubtsQuery.data?.items]);
 
+  const handleDoubtSent = useCallback(
+    (thread: PracticeQuestionThread) => {
+      queryClient.setQueryData<{ items: PracticeQuestionThread[] }>(
+        ['practice-attempt-doubts', attemptId],
+        (prev) => {
+          const list = prev?.items ?? [];
+          const idx = list.findIndex(
+            (item) =>
+              item.id === thread.id ||
+              (thread.questionId !== null && item.questionId === thread.questionId),
+          );
+          if (idx >= 0) {
+            const next = [...list];
+            next[idx] = thread;
+            return { items: next };
+          }
+          return { items: [...list, thread] };
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ['practice-attempt-doubts', attemptId],
+      });
+    },
+    [attemptId, queryClient],
+  );
+
+  const handleOpenLeave = useCallback(() => {
+    setLeaveError('');
+    setLeaving(true);
+  }, []);
+
+  const handleOpenConfirm = useCallback(() => {
+    setConfirm(true);
+  }, []);
+
   const slug = examCode.toLowerCase();
   const isStaff = Boolean(
     attempt?.candidate.roles?.includes('ADMIN') || attempt?.candidate.roles?.includes('TEACHER'),
   );
   const backHref = isStaff ? '/admin' : '/student';
 
+  // Measure actual header height into --vsat-header-h so error banner, scroll-margin, and observer stay aligned
   useEffect(() => {
     if (!session.ready || !attempt) return;
+    const headerEl = headerRef.current;
+    const roomEl = roomRef.current;
+    if (!headerEl || !roomEl) return;
+
+    const syncHeight = () => {
+      const measured = Math.max(56, Math.ceil(headerEl.getBoundingClientRect().height));
+      roomEl.style.setProperty('--vsat-header-h', `${measured}px`);
+      setHeaderHeight((prev) => (prev === measured ? prev : measured));
+    };
+
+    syncHeight();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncHeight);
+      ro.observe(headerEl);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncHeight);
+    return () => window.removeEventListener('resize', syncHeight);
+  }, [session.ready, attempt]);
+
+  // Track viewport height so IntersectionObserver rootMargin always stays positive-height
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewport = () => {
+      const nextHeight = window.innerHeight;
+      setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
+
+  // Track visible question for navigator highlight and restore initial position once
+  useEffect(() => {
+    if (!session.ready || !attempt) return;
+    const topMargin = Math.max(0, Math.min(headerHeight + 12, Math.max(0, viewportHeight - 40)));
+    const bottomMargin = Math.max(0, Math.floor((viewportHeight - topMargin) * 0.45));
     const observer = new IntersectionObserver(
       (entries) => {
         const visible = entries
           .filter((e) => e.isIntersecting)
           .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-        if (visible)
+        if (visible) {
           useExamStore
             .getState()
             .setCurrent(Number((visible.target as HTMLElement).dataset.question));
+        }
       },
-      { rootMargin: '-85px 0px -55% 0px', threshold: 0 },
+      { rootMargin: `-${topMargin}px 0px -${bottomMargin}px 0px`, threshold: 0 },
     );
     document.querySelectorAll('[data-question]').forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, [session.ready, attempt, headerHeight, viewportHeight]);
+
+  useEffect(() => {
+    if (!session.ready || !attempt) return;
+    if (initialScrolledAttemptRef.current === attempt.id) return;
+    const firstQuestionNumber = attempt.paper.questions[0]?.number ?? 1;
     const currentQ = useExamStore.getState().current || attempt.currentQuestion;
-    const timer = setTimeout(
-      () => document.getElementById(`question-${currentQ}`)?.scrollIntoView({ block: 'start' }),
-      80,
-    );
-    return () => {
-      observer.disconnect();
-      clearTimeout(timer);
-    };
+    if (currentQ <= firstQuestionNumber) {
+      initialScrolledAttemptRef.current = attempt.id;
+      return;
+    }
+    const timer = setTimeout(() => {
+      initialScrolledAttemptRef.current = attempt.id;
+      document.getElementById(`question-${currentQ}`)?.scrollIntoView({ block: 'start' });
+    }, 80);
+    return () => clearTimeout(timer);
   }, [session.ready, attempt]);
 
   // Guard browser Back button so students don't accidentally exit mid-exam
   useEffect(() => {
     if (!session.ready || !attempt) return;
-    window.history.pushState({ examRoomGuard: true }, '');
+    if (!(window.history.state as { examRoomGuard?: boolean } | null)?.examRoomGuard) {
+      window.history.pushState({ examRoomGuard: true }, '');
+    }
     const onPopState = () => {
       const st = useExamStore.getState();
       if (st.attempt?.status === 'IN_PROGRESS' && !st.locked) {
@@ -98,7 +214,7 @@ export function VSATExamRoom({
     return () => window.removeEventListener('popstate', onPopState);
   }, [session.ready, attempt]);
 
-  if (!session.ready || !attempt)
+  if (!session.ready || !attempt) {
     return (
       <div className="room-loading">
         <h1>Phòng thi {formatExamCode(examCode)}</h1>
@@ -125,37 +241,52 @@ export function VSATExamRoom({
         )}
       </div>
     );
-
-  const stats = progress(attempt.paper, answers);
+  }
 
   return (
-    <div className="vsat-room">
+    <div ref={roomRef} className="vsat-room">
       <VSATHeader
+        headerRef={headerRef}
         attempt={attempt}
-        seconds={session.seconds}
-        onBack={() => {
-          setLeaveError('');
-          setLeaving(true);
-        }}
-        onSubmit={() => setConfirm(true)}
-        disabled={session.submitting || session.seconds === 0}
+        getRemaining={session.getRemaining}
+        onBack={handleOpenLeave}
+        onSubmit={handleOpenConfirm}
+        disabled={session.submitting || session.expired}
       />
-      {session.error && (
-        <div
-          className="room-error"
-          role="alert"
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}
-        >
+      {(session.error || session.conflict) && (
+        <div className="room-error" role="alert">
           <span>{session.error}</span>
-          {session.seconds === 0 && !session.submitting && (
-            <button
-              type="button"
-              className="button button-danger button-small"
-              onClick={() => void session.submit(true)}
-            >
-              Thử nộp bài lại
-            </button>
-          )}
+          <div className="room-error-actions">
+            {session.conflict && (
+              <>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  disabled={session.resolvingConflict}
+                  onClick={() => void session.resolveUseServer()}
+                >
+                  {session.resolvingConflict ? 'Đang xử lý...' : 'Tải lại bản trên máy chủ'}
+                </button>
+                <button
+                  type="button"
+                  className="button button-primary button-small"
+                  disabled={session.resolvingConflict}
+                  onClick={() => void session.resolveForceLocal()}
+                >
+                  {session.resolvingConflict ? 'Đang xử lý...' : 'Gửi đè bản nháp cục bộ'}
+                </button>
+              </>
+            )}
+            {session.expired && !session.submitting && (
+              <button
+                type="button"
+                className="button button-danger button-small"
+                onClick={() => void session.submit(true)}
+              >
+                Thử nộp bài lại
+              </button>
+            )}
+          </div>
         </div>
       )}
       <main className="vsat-content" aria-label="Nội dung đề thi">
@@ -177,17 +308,23 @@ export function VSATExamRoom({
                 if (q.groupId) groupIds.add(q.groupId);
                 return (
                   <div key={q.id}>
-                    {passage && <VSATReadingPassage passage={passage} />}
+                    {passage && (
+                      <VSATReadingPassage
+                        passage={passage}
+                        audioContext={{
+                          storageKeyPrefix: `${attempt.id}:passage:${passage.id}`,
+                          simulation: isSimulationMode,
+                        }}
+                      />
+                    )}
                     <VSATQuestionCard
                       question={q}
+                      attemptId={attempt.id}
+                      simulation={isSimulationMode}
                       submitting={session.submitting}
                       practiceAttemptId={isPracticeMode ? attempt.id : undefined}
                       existingDoubt={isPracticeMode ? (doubtByQuestionId.get(q.id) ?? null) : null}
-                      onDoubtSent={() => {
-                        void queryClient.invalidateQueries({
-                          queryKey: ['practice-attempt-doubts', attemptId],
-                        });
-                      }}
+                      onDoubtSent={isPracticeMode ? handleDoubtSent : undefined}
                     />
                   </div>
                 );
@@ -206,24 +343,7 @@ export function VSATExamRoom({
         description="Sau khi nộp thành công, bạn không thể sửa bài."
         room
       >
-        <dl className="submit-summary">
-          <div>
-            <dt>Tổng số câu</dt>
-            <dd>{stats.total}</dd>
-          </div>
-          <div>
-            <dt>Đã hoàn thành</dt>
-            <dd>{stats.completed}</dd>
-          </div>
-          <div>
-            <dt>Chưa hoàn thành</dt>
-            <dd>{stats.total - stats.completed}</dd>
-          </div>
-          <div>
-            <dt>Đánh dấu xem lại</dt>
-            <dd>{stats.flagged}</dd>
-          </div>
-        </dl>
+        {confirm && <SubmitConfirmSummary paper={attempt.paper} />}
         {session.error && (
           <p role="alert" className="field-error">
             {session.error}
@@ -241,8 +361,8 @@ export function VSATExamRoom({
           <button
             type="button"
             className="button button-danger"
-            disabled={session.submitting}
-            onClick={() => void session.submit(session.seconds === 0)}
+            disabled={session.submitting || session.conflict}
+            onClick={() => void session.submit(session.expired)}
           >
             {session.submitting ? 'Đang xác nhận...' : 'Xác nhận nộp bài'}
           </button>
@@ -264,7 +384,11 @@ export function VSATExamRoom({
           </p>
         )}
         <div className="dialog-actions">
-          <button type="button" className="button button-secondary" onClick={() => setLeaving(false)}>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => setLeaving(false)}
+          >
             Tiếp tục làm bài
           </button>
           {leaveError && (
@@ -283,7 +407,9 @@ export function VSATExamRoom({
               setLeaveError('');
               void session
                 .flush()
-                .then(() => router.push(backHref))
+                .then((stillActive) => {
+                  if (stillActive) router.push(backHref);
+                })
                 .catch((err) =>
                   setLeaveError(
                     err instanceof Error

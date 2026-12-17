@@ -1,30 +1,21 @@
-import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
-import { ApiTags, ApiQuery } from '@nestjs/swagger';
+import { Controller, Get, Inject, Param, Query, Req, UseGuards } from '@nestjs/common';
+import { ApiCookieAuth, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
-import { AuthService, type AuthRequest } from '../auth/auth.service.ts';
+import { AuthGuard } from '../auth/auth.guard.ts';
+import type { AuthRequest } from '../auth/auth.service.ts';
 import { CatalogService } from './catalog.service.ts';
 
 @ApiTags('Catalog')
+@ApiCookieAuth('exam_session')
+@UseGuards(AuthGuard)
 @Controller()
 export class CatalogController {
-  constructor(
-    @Inject(CatalogService) private catalog: CatalogService,
-    @Inject(AuthService) private auth: AuthService,
-  ) {}
+  constructor(@Inject(CatalogService) private catalog: CatalogService) {}
 
-  private async resolveOptionalActor(req: AuthRequest): Promise<{
-    actorId?: string;
-    isStaff: boolean;
-  }> {
-    try {
-      await this.auth.authenticate(req);
-      const isStaff = Boolean(
-        req.user?.roles.includes('ADMIN') || req.user?.roles.includes('TEACHER'),
-      );
-      return { actorId: req.user?.id, isStaff };
-    } catch {
-      return { actorId: undefined, isStaff: false };
-    }
+  private actor(req: AuthRequest): { actorId: string; isAdmin: boolean; isTeacher: boolean } {
+    const isAdmin = req.user.roles.includes('ADMIN');
+    const isTeacher = !isAdmin && req.user.roles.includes('TEACHER');
+    return { actorId: req.user.id, isAdmin, isTeacher };
   }
 
   @Get('exam-types')
@@ -44,8 +35,8 @@ export class CatalogController {
 
   @Get('exams')
   @ApiQuery({ name: 'page', required: false, type: Number })
-  async list(@Query() query: unknown, @Req() req: AuthRequest) {
-    const { actorId, isStaff } = await this.resolveOptionalActor(req);
+  list(@Query() query: unknown, @Req() req: AuthRequest) {
+    const { actorId, isAdmin, isTeacher } = this.actor(req);
     return this.catalog.list(
       z
         .object({
@@ -61,14 +52,25 @@ export class CatalogController {
         })
         .strict()
         .parse(query),
-      isStaff,
+      isAdmin,
       actorId,
+      isTeacher,
     );
   }
 
   @Get('exams/:id')
-  async detail(@Param('id') id: string, @Req() req: AuthRequest) {
-    const { actorId, isStaff } = await this.resolveOptionalActor(req);
-    return this.catalog.detail(id, isStaff, actorId);
+  @ApiQuery({ name: 'contestId', required: false, type: String })
+  detail(
+    @Param('id') id: string,
+    @Query('contestId') contestId: string | undefined,
+    @Req() req: AuthRequest,
+  ) {
+    const { actorId, isAdmin, isTeacher } = this.actor(req);
+    const parsedContestId = z
+      .string()
+      .uuid()
+      .optional()
+      .parse(contestId?.trim() ? contestId.trim() : undefined);
+    return this.catalog.detail(id, isAdmin, actorId, parsedContestId, isTeacher);
   }
 }

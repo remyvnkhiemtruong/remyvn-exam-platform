@@ -71,6 +71,16 @@ for (const file of required)
   if (!files.includes(file)) throw new Error(`Deployment filter omitted required file: ${file}`);
 if (!files.some((file) => /^apps\/api\/prisma\/migrations\/[^/]+\/migration\.sql$/.test(file)))
   throw new Error('No database migrations packaged.');
+for (const file of files) {
+  if (/^infrastructure\/deploy\/.*\.sh$/i.test(file)) {
+    const raw = fs.readFileSync(path.join(root, file));
+    if (raw.includes(0x0d)) {
+      throw new Error(
+        `Deployment shell script contains CR (\\r) / CRLF bytes; convert to LF before packaging: ${file}`,
+      );
+    }
+  }
+}
 const manifest = path.join(output, 'files.txt');
 fs.writeFileSync(manifest, files.join('\n') + '\n');
 const archive = path.join(output, 'source.tar.gz');

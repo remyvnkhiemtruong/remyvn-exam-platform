@@ -20,7 +20,7 @@ model User {
   email String?
   schoolName String?
   note String?
-  googleMeetUserId String?
+  googleMeetUserId String? @unique
   googleAccountId String? @unique
   googleEmail String?
   googleLinkedAt DateTime?
@@ -40,8 +40,9 @@ model User {
   discussionMessages DiscussionMessage[]
   notifications Notification[]
   enrollmentRequests ClassEnrollmentRequest[]
+  uploadAssets UploadAsset[]
   @@index([grade,className,examAccess])
-  @@index([googleMeetUserId])
+  @@index([roles], type: Gin, map: "User_roles_gin_idx")
 }
 model Session {
   id String @id @default(uuid())
@@ -136,6 +137,7 @@ model ExamAttempt {
   phase Json?
   contestId String?
   isPreview Boolean @default(false)
+  pendingManual Boolean @default(false)
   hardDeadline DateTime?
   revisions AnswerRevision[]
   submission Submission?
@@ -148,6 +150,7 @@ model ExamAttempt {
   @@index([contestId])
   @@index([userId,status,mode])
   @@index([isPreview,status,startedAt])
+  @@index([pendingManual,isPreview,startedAt])
 }
 model AnswerRevision {
   id String @id @default(uuid())
@@ -175,6 +178,7 @@ model AuditLog {
   metadata Json @default("{}")
   createdAt DateTime @default(now())
   @@index([userId,createdAt])
+  @@index([event,createdAt])
   @@index([resourceId])
   @@index([createdAt])
 }
@@ -287,6 +291,7 @@ model OnlineClassSession {
   attendanceSyncedAt DateTime?
   teacherInMeet Boolean @default(false)
   actualEndedAt DateTime?
+  endedManually Boolean @default(false)
   meetCheckedAt DateTime?
   attendances OnlineClassAttendance[]
   createdAt DateTime @default(now())
@@ -314,8 +319,8 @@ model OnlineClassAttendance {
   note String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  @@unique([sessionId,userId])
   @@index([sessionId,status])
-  @@index([sessionId,userId])
   @@index([sessionId,googleUserId])
 }
 
@@ -409,6 +414,8 @@ model Notification {
   readAt DateTime?
   createdAt DateTime @default(now())
   @@index([userId,readAt,createdAt])
+  @@index([userId,createdAt])
+  @@index([readAt,createdAt])
 }
 
 model StudentRoster {
@@ -422,6 +429,22 @@ model StudentRoster {
   createdAt DateTime @default(now())
   @@unique([normalizedName,normalizedClass])
   @@index([normalizedClass])
+  @@index([className,fullName])
+}
+
+model UploadAsset {
+  id String @id @default(uuid())
+  filename String @unique
+  ownerId String
+  owner User @relation(fields:[ownerId],references:[id],onDelete:Cascade)
+  scope String
+  attemptId String?
+  questionId String?
+  mime String
+  sizeBytes Int
+  createdAt DateTime @default(now())
+  @@index([ownerId,scope])
+  @@index([attemptId,questionId])
 }
 
 model ClassEnrollmentRequest {

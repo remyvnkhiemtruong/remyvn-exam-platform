@@ -1,5 +1,5 @@
 'use client';
-import { useState, useRef, useMemo } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -10,10 +10,7 @@ import {
 } from '@/components/practice-question-doubt';
 import { Content } from '@/exam-clients/sectioned/Content';
 import { stripLeadingPrefix } from '@/exam-clients/vsat/versions/2027/renderers/rich-content';
-
-const PROMPT_PREFIX_RE = /^\s*(?:(?:câu|bài)\s*(?:hỏi\s*)?\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)/i;
-const OPTION_PREFIX_RE =
-  /^\s*(?:[A-Ha-h][.):]|\([A-Ha-h]\)(?:[.:]|(?!\s+(?:(?:và|hoặc|or|and)(?:\s|$)|[+=*/\-<>]))))\s+(?=\S)/i;
+import { VSATExamRoom } from '@/exam-clients/vsat/versions/2027/VSATExamRoom';
 import {
   useSectionSession,
   useRemaining,
@@ -22,6 +19,9 @@ import {
 import { formatTime } from '../../../../../../../packages/exam-core/src/index.ts';
 import { sectionedConfig } from '../../../../../../../packages/exam-config/src/sectioned.ts';
 import './room.css';
+
+const PROMPT_PREFIX_RE = /^\s*(?:(?:câu|bài)\s*(?:hỏi\s*)?\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)/i;
+const OPTION_PREFIX_RE = /^\s*(?:[A-Ha-h][.):]|\([A-Ha-h]\)[.:])\s+(?=\S)/i;
 
 function ExamTimer({ session }: { session: SectionSession }) {
   const seconds = useRemaining(session.remaining);
@@ -36,6 +36,7 @@ function ExamTimer({ session }: { session: SectionSession }) {
     </span>
   );
 }
+
 function PreparationCountdown({ session }: { session: SectionSession }) {
   const seconds = useRemaining(session.remaining);
   return (
@@ -44,6 +45,7 @@ function PreparationCountdown({ session }: { session: SectionSession }) {
     </p>
   );
 }
+
 export function HsaQdaExamRenderer({
   attemptId,
   code,
@@ -57,10 +59,12 @@ export function HsaQdaExamRenderer({
   const [fontSize, setFontSize] = useState(14);
   const finishButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
+
   const a = s.attempt;
   const phase = a?.phase;
   const questions = a?.paper.questions ?? [];
   const isPracticeMode = a?.mode === 'PRACTICE';
+
   const practiceDoubtsQuery = useQuery({
     queryKey: ['practice-attempt-doubts', attemptId],
     queryFn: () =>
@@ -68,6 +72,7 @@ export function HsaQdaExamRenderer({
     enabled: Boolean(a && isPracticeMode),
     staleTime: 30_000,
   });
+
   const doubtByQuestionId = useMemo(() => {
     const map = new Map<string, PracticeQuestionThread>();
     for (const item of practiceDoubtsQuery.data?.items ?? []) {
@@ -75,8 +80,63 @@ export function HsaQdaExamRenderer({
     }
     return map;
   }, [practiceDoubtsQuery.data?.items]);
-  const title = a?.paper.sections.find((section) => section.id === phase?.section)?.title;
+
+  const handleDoubtSent = useCallback(
+    (thread: PracticeQuestionThread) => {
+      queryClient.setQueryData<{ items: PracticeQuestionThread[] }>(
+        ['practice-attempt-doubts', attemptId],
+        (prev) => {
+          const list = prev?.items ?? [];
+          const idx = list.findIndex(
+            (item) =>
+              item.id === thread.id ||
+              (thread.questionId !== null && item.questionId === thread.questionId),
+          );
+          if (idx >= 0) {
+            const next = [...list];
+            next[idx] = thread;
+            return { items: next };
+          }
+          return { items: [...list, thread] };
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ['practice-attempt-doubts', attemptId],
+      });
+    },
+    [attemptId, queryClient],
+  );
+
+  if (s.nonSectioned) {
+    return <VSATExamRoom attemptId={attemptId} examCode={code} />;
+  }
+
+  const currentSectionMeta = a?.paper.sections.find((section) => section.id === phase?.section);
+  const title = currentSectionMeta?.title;
+  const totalSections = a?.paper.sections.length || 3;
+  const sectionMinutes =
+    phase?.section !== undefined
+      ? (a?.paper.sectioned?.minutes?.[phase.section - 1] ??
+        sectionedConfig[code].minutes[phase.section - 1] ??
+        Math.round((a?.exam.minutes ?? 0) / totalSections))
+      : undefined;
+  const sectionMaxPoints = currentSectionMeta?.maxPoints;
+  const sectionQuestionCount =
+    phase?.section !== undefined
+      ? a?.paper.questions.filter((q) => q.section === phase.section && !q.isPilot).length ||
+        (a && a.exam.maxPoints > 0 && sectionMaxPoints !== undefined
+          ? Math.round((a.exam.questionCount * sectionMaxPoints) / a.exam.maxPoints)
+          : undefined)
+      : undefined;
+
+  const introSummaryParts = [
+    sectionQuestionCount ? `${sectionQuestionCount} câu tính điểm` : null,
+    sectionMinutes ? `${sectionMinutes} phút` : null,
+    sectionMaxPoints !== undefined ? `${sectionMaxPoints} điểm` : null,
+  ].filter(Boolean);
+
   const blank = questions.filter((q) => !String(s.answers[q.id]?.value ?? '').trim());
+  const inputsDisabled = s.blocked || s.sectionExpired;
 
   const blocks = questions.flatMap((q, index) => {
     if (q.groupId && questions[index - 1]?.groupId === q.groupId) return [];
@@ -90,6 +150,7 @@ export function HsaQdaExamRenderer({
       },
     ];
   });
+
   const renderQuestion = (q: (typeof questions)[number]) => (
     <article
       key={q.id}
@@ -105,7 +166,7 @@ export function HsaQdaExamRenderer({
         <Content value={stripLeadingPrefix(q.prompt, PROMPT_PREFIX_RE)} />
       </div>
       {q.kind === 'SINGLE_CHOICE' ? (
-        <fieldset disabled={s.blocked || !s.remaining()}>
+        <fieldset disabled={inputsDisabled}>
           <legend className="sr-only">Trả lời câu {q.number}</legend>
           {q.options?.map((o) => (
             <label key={o.id}>
@@ -125,11 +186,14 @@ export function HsaQdaExamRenderer({
           Đáp án câu {q.number}
           <input
             className="sectioned-short"
-            inputMode={q.input?.kind === 'NUMBER' ? 'decimal' : 'text'}
-            disabled={s.blocked || !s.remaining()}
+            type="text"
+            inputMode="text"
+            disabled={inputsDisabled}
             value={String(s.answers[q.id]?.value ?? '')}
             maxLength={q.input?.maxLength}
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
             spellCheck={false}
             onChange={(e) => s.answer(q.id, e.target.value)}
           />
@@ -139,9 +203,10 @@ export function HsaQdaExamRenderer({
         </label>
       )}
       <button
+        type="button"
         className="sectioned-mark"
         aria-pressed={!!s.answers[q.id]?.flagged}
-        disabled={s.blocked || !s.remaining()}
+        disabled={inputsDisabled}
         onClick={() =>
           s.answer(q.id, String(s.answers[q.id]?.value ?? ''), !s.answers[q.id]?.flagged)
         }
@@ -154,15 +219,12 @@ export function HsaQdaExamRenderer({
           questionId={q.id}
           questionNumber={q.number}
           existingThread={doubtByQuestionId.get(q.id) ?? null}
-          onSent={() => {
-            void queryClient.invalidateQueries({
-              queryKey: ['practice-attempt-doubts', attemptId],
-            });
-          }}
+          onSent={handleDoubtSent}
         />
       )}
     </article>
   );
+
   return (
     <div
       className={`sectioned-room ${slug}-room`}
@@ -199,6 +261,7 @@ export function HsaQdaExamRenderer({
           <nav className="sectioned-nav" aria-label="Chọn câu">
             {questions.map((q) => (
               <button
+                type="button"
                 key={q.id}
                 onClick={() => s.go(q.number)}
                 aria-current={s.current === q.number ? 'step' : undefined}
@@ -215,7 +278,12 @@ export function HsaQdaExamRenderer({
       <aside className="sectioned-answers sr-answers" aria-label="Đáp án của bạn">
         <h2>Trả lời của bạn</h2>
         {questions.map((q) => (
-          <button key={q.id} onClick={() => s.go(q.number)} aria-label={`Đến câu ${q.number}`}>
+          <button
+            type="button"
+            key={q.id}
+            onClick={() => s.go(q.number)}
+            aria-label={`Đến câu ${q.number}`}
+          >
             <span>{q.number}.</span> <b>{String(s.answers[q.id]?.value ?? '') || '−'}</b>
             {s.answers[q.id]?.flagged ? ' *' : ''}
           </button>
@@ -237,7 +305,11 @@ export function HsaQdaExamRenderer({
             {s.error}
           </p>
         )}
-        {s.blocked && <button onClick={() => location.reload()}>Tải lại bài đã lưu</button>}
+        {s.blocked && (
+          <button type="button" onClick={() => location.reload()}>
+            Tải lại bài đã lưu
+          </button>
+        )}
         {!a ? (
           <p role="status">
             Đang tải bài…{' '}
@@ -247,7 +319,7 @@ export function HsaQdaExamRenderer({
           <section className="sectioned-gate sr-center" role="alert">
             <h1>CẢNH BÁO!</h1>
             <p>Bạn đã rời màn hình làm bài. Đồng hồ vẫn tiếp tục chạy.</p>
-            <button className="sectioned-blue" onClick={s.acknowledgeInterruption}>
+            <button type="button" className="sectioned-blue" onClick={s.acknowledgeInterruption}>
               TÔI ĐÃ HIỂU
             </button>
           </section>
@@ -293,6 +365,7 @@ export function HsaQdaExamRenderer({
             <p>Hết thời gian lựa chọn, chế độ luyện tập chọn ngẫu nhiên một phương án.</p>
             <PreparationCountdown session={s} />
             <button
+              type="button"
               className="sectioned-green"
               disabled={!s.branch || s.busy}
               onClick={() => void s.advance()}
@@ -302,16 +375,22 @@ export function HsaQdaExamRenderer({
           </section>
         ) : phase?.stage === 'INTRO' ? (
           <section className="sectioned-intro">
-            <p>PHẦN {phase.section} / 3</p>
+            <p>
+              PHẦN {phase.section} / {totalSections}
+            </p>
             <h1>{title}</h1>
             {phase.branch && <h2>{a.choices?.find((b) => b.id === phase.branch)?.title}</h2>}
-            <p>
-              50 câu tính điểm · {sectionedConfig[code].minutes[phase.section - 1]} phút · 50 điểm
-            </p>
+            {introSummaryParts.length > 0 && <p>{introSummaryParts.join(' · ')}</p>}
+            {currentSectionMeta?.instruction && <p>{currentSectionMeta.instruction}</p>}
             <p>Không thể quay lại phần đã kết thúc.</p>
             <p>Phần thi tự bắt đầu khi hết thời gian chờ.</p>
             <PreparationCountdown session={s} />
-            <button className="sectioned-green" disabled={s.busy} onClick={() => void s.advance()}>
+            <button
+              type="button"
+              className="sectioned-green"
+              disabled={s.busy}
+              onClick={() => void s.advance()}
+            >
               BẮT ĐẦU
             </button>
           </section>
@@ -333,8 +412,10 @@ export function HsaQdaExamRenderer({
             ))}
             <div className="sectioned-end">
               <button
+                type="button"
                 className="sectioned-red"
                 ref={finishButton}
+                disabled={s.busy || inputsDisabled}
                 onClick={() => setConfirmedSection(phase.section)}
               >
                 KẾT THÚC
@@ -369,8 +450,9 @@ export function HsaQdaExamRenderer({
             </p>
             {s.error && <p role="alert">{s.error}</p>}
             <button
+              type="button"
               className="sectioned-blue"
-              disabled={s.busy || s.blocked}
+              disabled={s.busy || inputsDisabled}
               onClick={() =>
                 void s.advance().then((ok) => {
                   if (ok) setConfirmedSection(null);

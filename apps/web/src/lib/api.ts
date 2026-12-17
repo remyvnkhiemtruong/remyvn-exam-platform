@@ -6,43 +6,172 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
 let csrfToken = '';
+let unauthorizedHandler: (() => void) | null = null;
+let csrfBootstrapPromise: Promise<string> | null = null;
+
 export function setCsrfToken(token: string) {
   csrfToken = token;
 }
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`/api/v1${path}`, {
-    ...options,
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
-      ...options.headers,
-    },
-  });
-  const data: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const message =
-      data && typeof data === 'object' && 'error' in data
-        ? (data as { error: { message?: string } }).error?.message
-        : null;
-    throw new ApiError(response.status, message ?? 'Không thể kết nối hệ thống. Vui lòng thử lại.');
-  }
-  return data as T;
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
 }
-export async function publicApi<T>(path: string): Promise<T> {
-  const response = await fetch(
-    `${process.env.API_INTERNAL_URL ?? 'http://127.0.0.1:4000'}/api/v1${path}`,
-    { cache: 'no-store', signal: AbortSignal.timeout(5000) },
+
+function normalizePath(path: string): string {
+  const withoutQuery = path.split('?')[0] ?? path;
+  return withoutQuery.replace(/\/+$/, '').toLowerCase();
+}
+
+function isMutatingMethod(method?: string): boolean {
+  const upper = (method ?? 'GET').toUpperCase();
+  return upper === 'POST' || upper === 'PATCH' || upper === 'PUT' || upper === 'DELETE';
+}
+
+function isCsrfExemptPath(normalizedPath: string): boolean {
+  return normalizedPath === '/auth/login' || normalizedPath === '/auth/register-temp';
+}
+
+function isCsrfErrorMessage(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('csrf') ||
+    lower.includes('xác thực thao tác') ||
+    lower.includes('phiên xác thực')
   );
-  if (!response.ok) {
-    const data = await response.json().catch(() => null);
-    const message =
-      data && typeof data === 'object' && 'error' in data
-        ? (data as { error: { message?: string } }).error?.message
-        : null;
-    throw new ApiError(response.status, message ?? 'Không tải được nội dung. Vui lòng thử lại.');
+}
+
+function extractErrorMessage(data: unknown, fallback: string): string {
+  const msg =
+    data && typeof data === 'object' && 'error' in data
+      ? (data as { error?: { message?: unknown } }).error?.message
+      : null;
+  return typeof msg === 'string' && msg.trim().length > 0 ? msg : fallback;
+}
+
+function defaultTimeoutSignal(ms: number): AbortSignal | undefined {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(ms)
+    : undefined;
+}
+
+function isTimeoutOrAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name) : '';
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
+function isNetworkError(err: unknown): boolean {
+  if (err instanceof TypeError) return true;
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name) : '';
+  if (name === 'TypeError') return true;
+  const message = 'message' in err ? String((err as { message?: unknown }).message) : '';
+  return /failed to fetch|load failed|networkerror|fetch failed|network request failed/i.test(
+    message,
+  );
+}
+
+export type ApiRequestInit = RequestInit & {
+  timeoutMs?: number;
+};
+
+async function refreshCsrfToken(): Promise<string> {
+  if (csrfBootstrapPromise) return csrfBootstrapPromise;
+  csrfBootstrapPromise = (async () => {
+    try {
+      const response = await fetch('/api/v1/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: defaultTimeoutSignal(10_000),
+      });
+      if (!response.ok) return '';
+      const data: unknown = await response.json().catch(() => null);
+      const nextToken =
+        data &&
+        typeof data === 'object' &&
+        'csrfToken' in data &&
+        typeof (data as { csrfToken?: unknown }).csrfToken === 'string'
+          ? (data as { csrfToken: string }).csrfToken
+          : '';
+      if (nextToken) csrfToken = nextToken;
+      return nextToken;
+    } catch {
+      return '';
+    } finally {
+      csrfBootstrapPromise = null;
+    }
+  })();
+  return csrfBootstrapPromise;
+}
+
+export async function api<T>(path: string, options: ApiRequestInit = {}): Promise<T> {
+  const { timeoutMs = 15_000, ...fetchOptions } = options;
+  const normalizedPath = normalizePath(path);
+  const mutating = isMutatingMethod(fetchOptions.method);
+  const needsCsrf = mutating && !isCsrfExemptPath(normalizedPath);
+
+  if (needsCsrf && !csrfToken) {
+    await refreshCsrfToken();
   }
-  return response.json() as Promise<T>;
+
+  const execute = async (): Promise<Response> => {
+    const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
+    const signal =
+      fetchOptions.signal ?? (timeoutMs > 0 ? defaultTimeoutSignal(timeoutMs) : undefined);
+    try {
+      return await fetch(`/api/v1${path}`, {
+        ...fetchOptions,
+        signal,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
+          ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+          ...fetchOptions.headers,
+        },
+      });
+    } catch (err) {
+      if (isTimeoutOrAbortError(err)) {
+        throw new ApiError(408, 'Hết thời gian chờ phản hồi từ máy chủ. Vui lòng thử lại.');
+      }
+      if (err instanceof ApiError) throw err;
+      if (isNetworkError(err)) {
+        throw new ApiError(
+          0,
+          'Không thể kết nối máy chủ. Vui lòng kiểm tra kết nối mạng và thử lại.',
+        );
+      }
+      throw err;
+    }
+  };
+
+  let response = await execute();
+  let data: unknown = await response.json().catch(() => null);
+
+  if (!response.ok && response.status === 403 && needsCsrf) {
+    const initialMsg = extractErrorMessage(data, '');
+    if (isCsrfErrorMessage(initialMsg)) {
+      const refreshed = await refreshCsrfToken();
+      if (refreshed && !fetchOptions.signal?.aborted) {
+        response = await execute();
+        data = await response.json().catch(() => null);
+      }
+    }
+  }
+
+  if (!response.ok) {
+    if (
+      response.status === 401 &&
+      normalizedPath !== '/auth/login' &&
+      normalizedPath !== '/auth/me'
+    ) {
+      unauthorizedHandler?.();
+    }
+    const message = extractErrorMessage(data, 'Không thể kết nối hệ thống. Vui lòng thử lại.');
+    throw new ApiError(response.status, message);
+  }
+
+  return data as T;
 }

@@ -23,42 +23,61 @@ UPDATE "QuestionBankItem" SET "tags" = ARRAY[]::TEXT[] WHERE "tags" IS NULL;
 ALTER TABLE "QuestionBankItem" ALTER COLUMN "tags" SET NOT NULL;
 ALTER TABLE "QuestionBankItem" ALTER COLUMN "difficulty" SET DEFAULT 'STANDARD';
 
--- 5. OnlineClassSession: autoMeetEnabled, backoff tracking, unique googleDriveFileId, schedule indexes
-ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "autoMeetEnabled" BOOLEAN NOT NULL DEFAULT false;
-ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "googleSyncAttempts" INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "googleSyncNextAt" TIMESTAMP(3);
-ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "googleSyncError" TEXT;
-CREATE UNIQUE INDEX IF NOT EXISTS "OnlineClassSession_googleDriveFileId_key"
-  ON "OnlineClassSession"("googleDriveFileId");
-CREATE INDEX IF NOT EXISTS "OnlineClassSession_startsAt_endsAt_idx"
-  ON "OnlineClassSession"("startsAt", "endsAt");
-CREATE INDEX IF NOT EXISTS "OnlineClassSession_endsAt_idx"
-  ON "OnlineClassSession"("endsAt");
+-- 5. OnlineClassSession: guard for clean migration replay ordering (created in 202612140001_online_class_sessions_and_contests)
+DO $$
+BEGIN
+  IF to_regclass('public."OnlineClassSession"') IS NOT NULL THEN
+    ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "autoMeetEnabled" BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "googleSyncAttempts" INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "googleSyncNextAt" TIMESTAMP(3);
+    ALTER TABLE "OnlineClassSession" ADD COLUMN IF NOT EXISTS "googleSyncError" TEXT;
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'OnlineClassSession' AND column_name = 'googleDriveFileId'
+    ) THEN
+      CREATE UNIQUE INDEX IF NOT EXISTS "OnlineClassSession_googleDriveFileId_key"
+        ON "OnlineClassSession"("googleDriveFileId");
+    END IF;
+    CREATE INDEX IF NOT EXISTS "OnlineClassSession_startsAt_endsAt_idx"
+      ON "OnlineClassSession"("startsAt", "endsAt");
+    CREATE INDEX IF NOT EXISTS "OnlineClassSession_endsAt_idx"
+      ON "OnlineClassSession"("endsAt");
+  END IF;
+END
+$$;
 
 -- 6. AuditLog: createdAt index for dashboard queries
 CREATE INDEX IF NOT EXISTS "AuditLog_createdAt_idx" ON "AuditLog"("createdAt");
 
 -- 7. PostgreSQL runtime role grants for exam_app (when present in production)
 DO $$
+DECLARE
+  tbl TEXT;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'exam_app') THEN
-    ALTER DEFAULT PRIVILEGES FOR ROLE exam_owner IN SCHEMA public
-      GRANT SELECT, INSERT, UPDATE ON TABLES TO exam_app;
-    ALTER DEFAULT PRIVILEGES FOR ROLE exam_owner IN SCHEMA public
-      GRANT USAGE, SELECT ON SEQUENCES TO exam_app;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'exam_owner') THEN
+      ALTER DEFAULT PRIVILEGES FOR ROLE exam_owner IN SCHEMA public
+        GRANT SELECT, INSERT, UPDATE ON TABLES TO exam_app;
+      ALTER DEFAULT PRIVILEGES FOR ROLE exam_owner IN SCHEMA public
+        GRANT USAGE, SELECT ON SEQUENCES TO exam_app;
+    END IF;
     GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO exam_app;
     GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO exam_app;
-    GRANT DELETE ON TABLE
-      "Session",
-      "QuestionBankItem",
-      "ExamAccessGrant",
-      "GoogleIntegration",
-      "OnlineClass",
-      "OnlineClassSession",
-      "OnlineClassMember",
-      "OnlineClassTeacher",
-      "Contest"
-    TO exam_app;
+    FOREACH tbl IN ARRAY ARRAY[
+      'Session',
+      'QuestionBankItem',
+      'ExamAccessGrant',
+      'GoogleIntegration',
+      'OnlineClass',
+      'OnlineClassSession',
+      'OnlineClassMember',
+      'OnlineClassTeacher',
+      'Contest'
+    ] LOOP
+      IF to_regclass('public."' || tbl || '"') IS NOT NULL THEN
+        EXECUTE format('GRANT DELETE ON TABLE %I TO exam_app', tbl);
+      END IF;
+    END LOOP;
   END IF;
 END
 $$;

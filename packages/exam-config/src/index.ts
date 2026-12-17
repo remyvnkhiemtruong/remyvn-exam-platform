@@ -54,8 +54,18 @@ export const thptSubjects: Subject[] = makeSubjects([
   ['thpt-vat-li', 'Vật lí', 50, 28, 10, 'Atom'],
   ['thpt-hoa-hoc', 'Hóa học', 50, 28, 10, 'FlaskConical'],
   ['thpt-sinh-hoc', 'Sinh học', 50, 28, 10, 'Dna'],
+  ['thpt-lich-su', 'Lịch sử', 50, 28, 10, 'Landmark'],
+  ['thpt-dia-li', 'Địa lí', 50, 28, 10, 'Globe'],
   ['thpt-tieng-anh', 'Tiếng Anh', 50, 40, 10, 'Languages'],
   ['thpt-ngu-van', 'Ngữ văn', 120, 2, 10, 'BookOpen'],
+]);
+
+export const hsaSubjects: Subject[] = makeSubjects([
+  ['hsa-tong-hop', 'Tổng hợp HSA (Toán · Ngôn ngữ · Tự chọn)', 195, 150, 150, 'Compass'],
+]);
+
+export const qdaSubjects: Subject[] = makeSubjects([
+  ['qda-tong-hop', 'Tổng hợp QDA (Toán · Ngôn ngữ · Tự chọn)', 195, 150, 150, 'Compass'],
 ]);
 
 export const vsatScoring: ScoringRule = {
@@ -109,7 +119,7 @@ export const thptChoiceScoring: ScoringRule = {
   matchingItem: 0.25,
   singleChoice: 0.25,
   shortAnswer: 0.25,
-  essay: 6,
+  essay: 5,
 };
 
 export const sectionedScoring: ScoringRule = {
@@ -208,7 +218,7 @@ export const registry: ExamType[] = [
     status: 'ACTIVE',
     structureVersion: '2026-reference-v1',
     uiVersion: '2025-screenshot-v1',
-    subjects: [],
+    subjects: hsaSubjects,
     modes: ['PRACTICE', 'SIMULATION'],
     navigation: 'SEQUENTIAL_SECTIONS',
     timing: 'SERVER_SECTION_DEADLINES',
@@ -223,7 +233,7 @@ export const registry: ExamType[] = [
     status: 'ACTIVE',
     structureVersion: '2026-reference-v1',
     uiVersion: '2025-screenshot-v1',
-    subjects: [],
+    subjects: qdaSubjects,
     modes: ['PRACTICE', 'SIMULATION'],
     navigation: 'SEQUENTIAL_SECTIONS',
     timing: 'SERVER_SECTION_DEADLINES',
@@ -289,6 +299,14 @@ export const ATTEMPT_STATUS_LABELS: Record<string, string> = {
   EXPIRED: 'Đã hết giờ',
 };
 
+export const LIFECYCLE_STATUS_LABELS: Record<string, string> = {
+  DRAFT: 'Bản nháp',
+  REVIEW: 'Chờ duyệt',
+  APPROVED: 'Đã duyệt',
+  PUBLISHED: 'Đã phát hành',
+  ARCHIVED: 'Đã lưu trữ',
+};
+
 export const AUDIT_EVENT_LABELS: Record<string, string> = {
   LOGIN: 'Đăng nhập',
   LOGOUT: 'Đăng xuất',
@@ -297,6 +315,14 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   ATTEMPT_STARTED: 'Bắt đầu làm bài',
   ATTEMPT_SUBMITTED: 'Nộp bài thi',
   ATTEMPT_EXPIRED: 'Hết giờ làm bài',
+  SECTION_ADVANCED: 'Chuyển phần thi',
+  SECTION_AUTO_ADVANCED: 'Tự động chuyển phần thi khi hết giờ',
+  CLIENT_HIDDEN: 'Thí sinh chuyển khỏi cửa sổ thi',
+  CLIENT_BLUR: 'Thí sinh mất tiêu điểm cửa sổ thi',
+  CLIENT_FULLSCREEN_EXIT: 'Thí sinh thoát toàn màn hình',
+  CLIENT_OFFLINE: 'Thí sinh mất kết nối mạng',
+  CLIENT_ONLINE: 'Thí sinh kết nối lại mạng',
+  ACCESS_CODE_FAILED: 'Nhập sai mã truy cập phòng thi',
   ADMIN_ATTEMPT_GRADED: 'Chấm điểm bài tự luận',
   ADMIN_USER_CREATED: 'Tạo tài khoản',
   ADMIN_USER_UPDATED: 'Cập nhật tài khoản',
@@ -309,6 +335,9 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   ADMIN_BANK_SYNCED_FROM_EXAMS: 'Đồng bộ ngân hàng câu hỏi',
   ADMIN_BANK_BULK_IMPORT: 'Nhập hàng loạt câu hỏi',
   ADMIN_QUESTION_DELETED: 'Xóa câu hỏi',
+  ADMIN_IMAGE_UPLOADED: 'Tải lên hình ảnh đề thi',
+  ADMIN_AUDIO_UPLOADED: 'Tải lên âm thanh đề thi',
+  STUDENT_SPEAKING_AUDIO_UPLOADED: 'Học sinh tải lên bài ghi âm nói',
   ADMIN_CONTEST_CREATED: 'Tạo kỳ thi',
   ADMIN_CONTEST_UPDATED: 'Cập nhật kỳ thi',
   ADMIN_CONTEST_DELETED: 'Xóa kỳ thi',
@@ -327,13 +356,28 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   ADMIN_GOOGLE_MEET_SYNCED: 'Tạo/đồng bộ Google Meet & mời email',
   ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED: 'Đồng bộ bản ghi Drive & phân quyền email',
   ADMIN_GOOGLE_MEET_ATTENDANCE_SYNCED: 'Đồng bộ điểm danh Google Meet',
-  ADMIN_ATTENDANCE_UPDATED_MANUAL: 'Cập nhật điểm danh thủ công',
-  ADMIN_ATTENDANCE_PARTICIPANT_LINKED: 'Ghép tài khoản Google Meet với học sinh',
+  ADMIN_ONLINE_CLASS_ATTENDANCE_UPDATED: 'Cập nhật điểm danh thủ công',
+  ADMIN_ONLINE_CLASS_ATTENDANCE_LINKED: 'Ghép tài khoản Google Meet với học sinh',
   AUTO_SESSION_ENDED_AFTER_TEACHER_LEFT: 'Tự kết thúc buổi học khi giáo viên rời Meet',
   STUDENT_DISCUSSION_CREATED: 'Học sinh gửi câu hỏi trao đổi',
   ADMIN_DISCUSSION_REPLIED: 'Giáo viên trả lời thắc mắc',
   USER_GOOGLE_LINKED: 'Liên kết tài khoản Google',
   ADMIN_USER_GOOGLE_UNLINKED: 'Gỡ liên kết Google của tài khoản',
+  LOGIN_FAILED: 'Đăng nhập thất bại',
+  SELF_REGISTER_ROSTER: 'Học sinh đăng ký nhận tài khoản',
+  TEMP_PASSWORD_ISSUED: 'Cấp lại mật khẩu tạm',
+  STUDENT_ENROLLMENT_REQUESTED: 'Gửi yêu cầu tham gia lớp học',
+  ADMIN_ROSTER_BULK_IMPORTED: 'Nhập danh sách tra cứu học sinh',
+  ADMIN_ROSTER_DELETED: 'Xóa bản ghi tra cứu học sinh',
+  ADMIN_ENROLLMENT_APPROVED: 'Duyệt học sinh vào lớp',
+  ADMIN_ENROLLMENT_REJECTED: 'Từ chối yêu cầu vào lớp',
+  ADMIN_EXAM_CLONED: 'Nhân bản đề thi',
+  ADMIN_EXAM_EXPORTED: 'Xuất JSON đề thi',
+  ADMIN_EXAM_LIFECYCLE_CHANGED: 'Chuyển trạng thái vòng đời đề thi',
+  ADMIN_QUESTION_UPDATED: 'Cập nhật câu hỏi ngân hàng',
+  ADMIN_QUESTION_CLONED: 'Nhân bản câu hỏi ngân hàng',
+  ADMIN_QUESTION_RESTORED: 'Khôi phục câu hỏi đã lưu trữ',
+  ADMIN_ATTEMPTS_EXPORTED: 'Xuất bảng điểm CSV',
 };
 
 export {

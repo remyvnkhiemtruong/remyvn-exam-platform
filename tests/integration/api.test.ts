@@ -36,6 +36,39 @@ async function start(agent: Agent, csrf: string) {
       .expect(201)
   ).body.id as string;
 }
+const INTEGRATION_TEST_USERNAMES = ['student.dev', 'other.dev'] as const;
+const INTEGRATION_TEST_EXAM_IDS = [
+  'vsat-toan-illustration-2026',
+  'hsa-practice-2026-01',
+  'qda-practice-2026-01',
+] as const;
+
+async function cleanupTestAttempts(
+  prisma: InstanceType<typeof DbService>,
+  examIds: readonly string[] = INTEGRATION_TEST_EXAM_IDS,
+) {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (
+    !databaseUrl ||
+    process.env.NODE_ENV === 'production' ||
+    !new URL(databaseUrl).pathname.endsWith('_test')
+  ) {
+    throw new Error('Test attempt cleanup requires the dedicated _test database.');
+  }
+  const baseWhere = {
+    status: 'IN_PROGRESS',
+    user: { username: { in: [...INTEGRATION_TEST_USERNAMES] } },
+    version: { examId: { in: [...examIds] } },
+  };
+  await prisma.examAttempt.deleteMany({
+    where: { ...baseWhere, submission: { is: null } },
+  });
+  await prisma.examAttempt.updateMany({
+    where: baseWhere,
+    data: { status: 'EXPIRED', submittedAt: new Date() },
+  });
+}
+
 beforeAll(async () => {
   if (!process.env.DATABASE_URL) throw new Error('Use a dedicated test PostgreSQL database.');
   if (
@@ -48,19 +81,27 @@ beforeAll(async () => {
   app = await createApp();
   await app.init();
   db = app.get(DbService);
+  await cleanupTestAttempts(db);
 });
 afterAll(async () => {
+  if (db) {
+    await cleanupTestAttempts(db);
+  }
   await app?.close();
 });
 describe('real PostgreSQL API', () => {
-  it('returns the registry, eight subjects and paginated catalog without answer keys', async () => {
-    const types = await request(app.getHttpServer()).get('/api/v1/exam-types').expect(200);
+  it('requires auth for catalog routes and returns registry, eight subjects and paginated catalog without answer keys', async () => {
+    await request(app.getHttpServer()).get('/api/v1/exam-types').expect(401);
+    await request(app.getHttpServer()).get('/api/v1/exam-types/VSAT/subjects').expect(401);
+    await request(app.getHttpServer()).get('/api/v1/exams?pageSize=2').expect(401);
+
+    const a = client();
+    await login(a);
+    const types = await a.get('/api/v1/exam-types').expect(200);
     expect(types.body).toHaveLength(6);
-    const subjects = await request(app.getHttpServer())
-      .get('/api/v1/exam-types/VSAT/subjects')
-      .expect(200);
+    const subjects = await a.get('/api/v1/exam-types/VSAT/subjects').expect(200);
     expect(subjects.body).toHaveLength(8);
-    const catalog = await request(app.getHttpServer()).get('/api/v1/exams?pageSize=2').expect(200);
+    const catalog = await a.get('/api/v1/exams?pageSize=2').expect(200);
     expect(catalog.body.items).toHaveLength(2);
     expect(JSON.stringify(catalog.body)).not.toContain('answerKey');
   });
@@ -145,7 +186,7 @@ describe('real PostgreSQL API', () => {
     const a = client(),
       csrf = await login(a),
       id = await start(a, csrf);
-    await db.examAttempt.update({ where: { id }, data: { deadline: new Date(Date.now() - 1000) } });
+    await db.examAttempt.update({ where: { id }, data: { deadline: new Date(Date.now() - 5000) } });
     await a
       .patch(`/api/v1/attempts/${id}/answers`)
       .set('Origin', origin)
@@ -156,14 +197,18 @@ describe('real PostgreSQL API', () => {
     expect(state.status).toBe('EXPIRED');
     expect(state.grade).not.toBeNull();
   });
-  it('does not reveal a review before publication time', async () => {
+  it('enforces reviewPolicy AT_TIME and NEVER even when answersPublished is true', async () => {
     const a = client(),
       csrf = await login(a),
       id = await start(a, csrf);
     const examId = 'vsat-toan-illustration-2026';
     await db.exam.update({
       where: { id: examId },
-      data: { reviewPolicy: 'AT_TIME', releaseAt: new Date(Date.now() + 86400000) },
+      data: {
+        answersPublished: true,
+        reviewPolicy: 'AT_TIME',
+        releaseAt: new Date(Date.now() + 86400000),
+      },
     });
     try {
       await a
@@ -172,11 +217,41 @@ describe('real PostgreSQL API', () => {
         .set('X-CSRF-Token', csrf)
         .send({ idempotencyKey: randomUUID() })
         .expect(201);
+
+      // answersPublished=true + AT_TIME + future releaseAt -> 403
+      await a.get(`/api/v1/attempts/${id}/review`).expect(403);
+
+      // answersPublished=true + AT_TIME + past releaseAt -> 200 with verified solutions
+      await db.exam.update({
+        where: { id: examId },
+        data: {
+          answersPublished: true,
+          reviewPolicy: 'AT_TIME',
+          releaseAt: new Date(Date.now() - 60_000),
+        },
+      });
+      const review = await a.get(`/api/v1/attempts/${id}/review`).expect(200);
+      expect(review.body.paper.questions.length).toBeGreaterThan(0);
+      expect(review.body.grade).toBeDefined();
+      for (const q of review.body.paper.questions as Array<{ id: string }>) {
+        expect(review.body.solutions[q.id]).toBeDefined();
+        expect(review.body.solutions[q.id].value).not.toBeUndefined();
+      }
+
+      // answersPublished=true + NEVER -> 403
+      await db.exam.update({
+        where: { id: examId },
+        data: {
+          answersPublished: true,
+          reviewPolicy: 'NEVER',
+          releaseAt: new Date(Date.now() - 60_000),
+        },
+      });
       await a.get(`/api/v1/attempts/${id}/review`).expect(403);
     } finally {
       await db.exam.update({
         where: { id: examId },
-        data: { reviewPolicy: 'AFTER_SUBMISSION', releaseAt: null },
+        data: { reviewPolicy: 'AFTER_SUBMISSION', answersPublished: false, releaseAt: null },
       });
     }
   });
@@ -261,7 +336,7 @@ describe('real PostgreSQL API', () => {
           changes: { [firstId]: { value: 'A', flagged: false } },
         })
         .expect(400);
-      const past = new Date(Date.now() - 1000);
+      const past = new Date(Date.now() - 5000);
       await db.examAttempt.update({
         where: { id },
         data: { deadline: past, phase: { ...current.phase, deadline: past.toISOString() } },
@@ -290,6 +365,7 @@ describe('real PostgreSQL API', () => {
   it('HSA chooses a branch after the second section and prevents another account from advancing', async () => {
     const phaseApp = await createApp();
     await phaseApp.init();
+    let hsaAttemptId: string | undefined;
     try {
       const agent = request.agent(phaseApp.getHttpServer()),
         csrf = await login(agent);
@@ -299,7 +375,8 @@ describe('real PostgreSQL API', () => {
         .set('X-CSRF-Token', csrf)
         .send({ mode: 'SIMULATION', idempotencyKey: randomUUID() })
         .expect(201);
-      const id = started.body.id;
+      const id = started.body.id as string;
+      hsaAttemptId = id;
       let current = (await agent.get(`/api/v1/attempts/${id}`)).body;
       expect(current.phase.stage).toBe('INTRO');
       const other = request.agent(phaseApp.getHttpServer()),
@@ -327,6 +404,12 @@ describe('real PostgreSQL API', () => {
       expect(current.phase.stage).toBe('CHOICE');
       expect(current.choices).toHaveLength(11);
     } finally {
+      if (hsaAttemptId) {
+        await db.examAttempt.deleteMany({
+          where: { id: hsaAttemptId, submission: { is: null } },
+        });
+      }
+      await cleanupTestAttempts(db, ['hsa-practice-2026-01']);
       await phaseApp.close();
     }
   });

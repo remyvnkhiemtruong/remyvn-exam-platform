@@ -6,13 +6,15 @@ services:
       [
         postgres,
         -c,
-        shared_buffers=128MB,
+        shared_buffers=48MB,
         -c,
-        work_mem=4MB,
+        maintenance_work_mem=24MB,
         -c,
-        effective_cache_size=256MB,
+        work_mem=2MB,
         -c,
-        max_connections=50,
+        max_connections=30,
+        -c,
+        effective_cache_size=128MB,
       ]
     environment:
       POSTGRES_USER: exam_owner
@@ -20,7 +22,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     volumes: [database:/var/lib/postgresql/data]
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 192m
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: '3' }
@@ -31,10 +33,21 @@ services:
       retries: 30
   redis:
     image: redis:7-alpine
-    command: [redis-server, --appendonly, 'yes', --maxmemory, 64mb, --maxmemory-policy, allkeys-lru]
+    command:
+      [
+        redis-server,
+        --maxmemory,
+        32mb,
+        --maxmemory-policy,
+        allkeys-lru,
+        --save,
+        '',
+        --appendonly,
+        'no',
+      ]
     volumes: [redis:/data]
     restart: unless-stopped
-    mem_limit: 96m
+    mem_limit: 64m
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: '3' }
@@ -50,9 +63,9 @@ services:
       dockerfile: infrastructure/docker/api.Dockerfile
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgresql://exam_app:${APP_DB_PASSWORD:?}@db:5432/exam?schema=public&connection_limit=5
+      DATABASE_URL: postgresql://exam_app:${APP_DB_PASSWORD:?}@db:5432/exam?schema=public&connection_limit=8&pool_timeout=15&connect_timeout=5
       REDIS_URL: redis://redis:6379
-      WEB_ORIGIN: https://thi.tmkhiem.id.vn,https://${PUBLIC_IP:?}:8443
+      WEB_ORIGIN: ${WEB_ORIGIN:-https://thi.tmkhiem.id.vn,https://thi.tmkhiem.id.vn:8443,https://${PUBLIC_IP:?}:8443}
       EXAM_UPLOAD_DIR: /var/lib/exam-uploads
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
@@ -60,6 +73,7 @@ services:
       GOOGLE_TOKEN_ENCRYPTION_KEY: ${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-https://thi.tmkhiem.id.vn/api/v1/admin/google/callback}
       NODE_OPTIONS: --max-old-space-size=256
+      UV_THREADPOOL_SIZE: '4'
     volumes: [uploads:/var/lib/exam-uploads]
     ports: ['127.0.0.1:4100:4000']
     depends_on:
@@ -80,9 +94,10 @@ services:
           -e,
           "fetch('http://127.0.0.1:4000/api/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
         ]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 20
+      start_period: 30s
+      retries: 10
   web:
     image: thi-tmkhiem-web:local
     build:
@@ -92,14 +107,14 @@ services:
       NODE_ENV: production
       API_INTERNAL_URL: http://api:4000
       NEXT_TELEMETRY_DISABLED: '1'
-      NODE_OPTIONS: --max-old-space-size=256
+      NODE_OPTIONS: --max-old-space-size=160
     ports: ['127.0.0.1:3100:3000']
     depends_on:
       api: { condition: service_healthy }
     restart: unless-stopped
     init: true
     stop_grace_period: 20s
-    mem_limit: 384m
+    mem_limit: 256m
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: '3' }
@@ -109,14 +124,16 @@ services:
           CMD,
           node,
           -e,
-          "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
         ]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 20
+      start_period: 30s
+      retries: 10
   migrate:
     image: thi-tmkhiem-api:local
     profiles: [tools]
+    mem_limit: 256m
     environment:
       DATABASE_URL: postgresql://exam_owner:${POSTGRES_PASSWORD:?}@db:5432/exam?schema=public
     command:
@@ -124,6 +141,7 @@ services:
   provision:
     image: thi-tmkhiem-api:local
     profiles: [tools]
+    mem_limit: 256m
     env_file: ${ACCOUNTS_ENV:?}
     environment:
       NODE_ENV: production

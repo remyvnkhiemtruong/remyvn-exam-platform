@@ -12,7 +12,13 @@ export function proxy(request: NextRequest) {
     pathname === '/login' ||
     pathname === '/login/' ||
     pathname === '/dang-ky' ||
-    pathname === '/dang-ky/';
+    pathname === '/dang-ky/' ||
+    pathname === '/policy' ||
+    pathname === '/policy/' ||
+    pathname === '/help' ||
+    pathname === '/help/' ||
+    pathname === '/api/health' ||
+    pathname === '/api/health/';
   const hasSessionCookie = Boolean(request.cookies.get('exam_session')?.value?.trim());
   if (!isPublicRoute && !isPublicAsset && !hasSessionCookie) {
     const loginUrl = request.nextUrl.clone();

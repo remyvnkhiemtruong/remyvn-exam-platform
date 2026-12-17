@@ -32,6 +32,8 @@ type AdminClassSession = {
   youtubeUrl: string | null;
   googleEventId?: string | null;
   googleDriveFileId?: string | null;
+  googleSyncError?: string | null;
+  autoMeetEnabled?: boolean;
   minAttendanceMinutes?: number;
   attendanceSyncedAt?: string | null;
   attendancePresentCount?: number;
@@ -133,6 +135,12 @@ type ContestOption = {
 function toLocalInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function googleSyncSignal(): AbortSignal | undefined {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(90_000)
+    : undefined;
 }
 
 export function OnlineClassesPanel() {
@@ -238,6 +246,7 @@ export function OnlineClassesPanel() {
   const teachersQuery = useQuery({
     queryKey: ['admin-online-class-teachers'],
     queryFn: () => api<{ items: AssignedTeacher[] }>('/admin/online-classes/teachers'),
+    enabled: isSuperAdmin,
   });
 
   const listQuery = useQuery({
@@ -314,6 +323,7 @@ export function OnlineClassesPanel() {
     void queryClient.invalidateQueries({ queryKey: ['admin-contests'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-attempts'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-attempts-badge'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-attempt-grade'] });
     if (selectedClass?.id) {
       void queryClient.invalidateQueries({
@@ -447,7 +457,7 @@ export function OnlineClassesPanel() {
         title: title.trim(),
         subjectName: subjectName.trim(),
         teacherName: (teacherName.trim() || selectedTeacherNames || 'Giáo viên phụ trách').trim(),
-        ...(isSuperAdmin || !editingId ? { teacherIds: selectedTeacherIds } : {}),
+        ...(isSuperAdmin ? { teacherIds: selectedTeacherIds } : {}),
         description: description.trim(),
         startsAt: new Date(startsAt).toISOString(),
         endsAt: new Date(endsAt).toISOString(),
@@ -507,7 +517,11 @@ export function OnlineClassesPanel() {
         endsAt: new Date(sessionEndsAt).toISOString(),
         meetUrl: (sessionMeetUrl.trim() || existingSession?.meetUrl || cls.meetUrl).trim(),
         ...(!editingSessionId
-          ? { autoMeetEnabled: Boolean(autoCreateGoogleMeet && !sessionMeetUrl.trim()) }
+          ? {
+              autoMeetEnabled: Boolean(
+                googleQuery.data?.connected && autoCreateGoogleMeet && !sessionMeetUrl.trim(),
+              ),
+            }
           : {}),
       };
       if (editingSessionId) {
@@ -521,18 +535,22 @@ export function OnlineClassesPanel() {
           method: 'POST',
           body: JSON.stringify(body),
         });
-        if (
-          created?.id &&
-          googleQuery.data?.connected &&
+        const startsAtMs = new Date(sessionStartsAt).getTime();
+        const wantsAutoMeet =
+          Boolean(created?.id) &&
+          Boolean(googleQuery.data?.connected) &&
           autoCreateGoogleMeet &&
-          !sessionMeetUrl.trim()
-        ) {
+          !sessionMeetUrl.trim();
+        const withinImmediateWindow = startsAtMs - Date.now() <= 35 * 60_000;
+
+        if (wantsAutoMeet && withinImmediateWindow) {
           try {
             const g = await api<{
               invitedCount: number;
               missingEmailCount: number;
             }>(`/admin/online-classes/${cls.id}/sessions/${created.id}/google-meet`, {
               method: 'POST',
+              signal: googleSyncSignal(),
             });
             const warn =
               g.missingEmailCount > 0
@@ -548,6 +566,11 @@ export function OnlineClassesPanel() {
               text: `Đã thêm buổi học "${body.title}", nhưng tạo Google Meet tự động thất bại: ${gErr instanceof Error ? gErr.message : 'Lỗi kết nối Google.'} Bạn có thể bấm "Tạo Meet + Mời email" để thử lại.`,
             });
           }
+        } else if (wantsAutoMeet) {
+          setNotice({
+            kind: 'success',
+            text: `Đã thêm buổi học "${body.title}". Hệ thống sẽ tự động tạo phòng Google Meet và gửi lời mời email trước giờ học 30 phút.`,
+          });
         } else {
           setNotice({ kind: 'success', text: `Đã thêm buổi học "${body.title}" vào lớp.` });
         }
@@ -566,6 +589,7 @@ export function OnlineClassesPanel() {
 
   async function handleAddMember(e: FormEvent, cls: AdminOnlineClass) {
     e.preventDefault();
+    if (!isSuperAdmin) return;
     const rawVal = memberMode === 'grade' ? memberInput || '12' : memberInput.trim();
     if (!rawVal) return;
     setBusy(true);
@@ -774,7 +798,10 @@ export function OnlineClassesPanel() {
     setBusy(true);
     setNotice(null);
     try {
-      const res = await api<{ url: string }>('/admin/google/auth-url');
+      const res = await api<{ url: string }>('/admin/google/auth-url', {
+        method: 'POST',
+        body: '{}',
+      });
       window.location.assign(res.url);
     } catch (err) {
       setNotice({
@@ -815,6 +842,7 @@ export function OnlineClassesPanel() {
         autoRecordingEnabled?: boolean;
       }>(`/admin/online-classes/${clsId}/sessions/${session.id}/google-meet`, {
         method: 'POST',
+        signal: googleSyncSignal(),
       });
       const recNote = res.autoRecordingEnabled
         ? ' Đã bật tự động ghi hình Meet.'
@@ -851,23 +879,50 @@ export function OnlineClassesPanel() {
         fileName: string;
         previewUrl: string;
         grantedEmailsCount: number;
+        revokedCount?: number;
+        revokeFailedCount?: number;
+        failedCount?: number;
         missingEmailCount: number;
+        googleSyncError?: string | null;
       }>(`/admin/online-classes/${clsId}/sessions/${session.id}/google-sync-recording`, {
         method: 'POST',
         body: JSON.stringify(
           manualDriveLinkOrId?.trim() ? { driveLinkOrId: manualDriveLinkOrId.trim() } : {},
         ),
+        signal: googleSyncSignal(),
       });
-      const warn =
-        res.missingEmailCount > 0
-          ? ` Lưu ý: có ${res.missingEmailCount} học sinh chưa có email.`
-          : '';
       setDriveSyncId(null);
       setDriveLinkDraft('');
-      setNotice({
-        kind: 'success',
-        text: `Đã đồng bộ video Drive${res.fileName ? ` "${res.fileName}"` : ''}, khóa tải xuống và cấp quyền xem cho ${res.grantedEmailsCount} email học sinh.${warn}`,
-      });
+      const failedCount = res.failedCount ?? 0;
+      const revokeFailedCount = res.revokeFailedCount ?? 0;
+      const syncErr = res.googleSyncError?.trim() || '';
+      if (failedCount > 0 || revokeFailedCount > 0 || syncErr) {
+        const parts = [
+          `Đã đồng bộ video Drive${res.fileName ? ` "${res.fileName}"` : ''} và cấp quyền xem cho ${res.grantedEmailsCount} email.`,
+        ];
+        if (failedCount > 0) {
+          parts.push(`Cảnh báo: ${failedCount} email cấp quyền thất bại.`);
+        }
+        if (revokeFailedCount > 0) {
+          parts.push(`Cảnh báo: ${revokeFailedCount} quyền truy cập cũ thu hồi thất bại.`);
+        }
+        if (res.missingEmailCount > 0) {
+          parts.push(`Có ${res.missingEmailCount} học sinh chưa có email.`);
+        }
+        if (syncErr) {
+          parts.push(`Lỗi Google: ${syncErr}`);
+        }
+        setNotice({ kind: 'error', text: parts.join(' ') });
+      } else {
+        const warn =
+          res.missingEmailCount > 0
+            ? ` Lưu ý: có ${res.missingEmailCount} học sinh chưa có email.`
+            : '';
+        setNotice({
+          kind: 'success',
+          text: `Đã đồng bộ video Drive${res.fileName ? ` "${res.fileName}"` : ''}, khóa tải xuống và cấp quyền xem cho ${res.grantedEmailsCount} email học sinh.${warn}`,
+        });
+      }
       refresh();
     } catch (err) {
       setNotice({
@@ -1062,7 +1117,7 @@ export function OnlineClassesPanel() {
                 onChange={(e) => setSubjectName(e.target.value)}
               />
             </label>
-            {(isSuperAdmin || !editingId) && (
+            {isSuperAdmin && (
               <div className="admin-form-full">
                 <div style={{ fontWeight: 600, fontSize: '0.84rem', marginBottom: '6px' }}>
                   Phân công giáo viên giảng dạy (chọn 1 hoặc nhiều)
@@ -1246,6 +1301,7 @@ export function OnlineClassesPanel() {
             <input
               className="admin-input"
               style={{ maxWidth: '240px' }}
+              aria-label="Tìm kiếm lớp học theo tên, môn hoặc giáo viên"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Tìm lớp học, môn, giáo viên..."
@@ -1253,6 +1309,7 @@ export function OnlineClassesPanel() {
             <select
               className="admin-select"
               style={{ maxWidth: '165px' }}
+              aria-label="Lọc lớp học theo trạng thái"
               value={statusFilter}
               onChange={(e) =>
                 setStatusFilter(e.target.value as 'ALL' | 'LIVE' | 'UPCOMING' | 'ENDED')
@@ -1362,6 +1419,7 @@ export function OnlineClassesPanel() {
                               label: 'Xóa lớp học',
                               danger: true,
                               dividerBefore: true,
+                              hidden: !isSuperAdmin && (item.teachers?.length ?? 0) > 1,
                               onClick: () => void handleDelete(item),
                             },
                           ]}
@@ -1566,8 +1624,8 @@ export function OnlineClassesPanel() {
                         checked={autoCreateGoogleMeet}
                         onChange={(e) => setAutoCreateGoogleMeet(e.target.checked)}
                       />
-                      Tự động tạo phòng Google Meet mới và gửi lời mời đến toàn bộ email học sinh
-                      trong lớp (khi để trống ô liên kết phòng học)
+                      Tự động tạo phòng Google Meet &amp; mời email học sinh (tạo ngay nếu buổi học
+                      bắt đầu trong 35 phút, hoặc tự động trước giờ học 30 phút)
                     </label>
                   )}
                   <div className="admin-form-full admin-actions-inline">
@@ -1617,6 +1675,7 @@ export function OnlineClassesPanel() {
                               <input
                                 className="admin-input"
                                 type="url"
+                                aria-label="Liên kết video YouTube hoặc Google Drive"
                                 value={youtubeDraft}
                                 onChange={(e) => setYoutubeDraft(e.target.value)}
                                 placeholder="https://www.youtube.com/watch?v=... hoặc liên kết Google Drive"
@@ -1662,6 +1721,7 @@ export function OnlineClassesPanel() {
                                   <input
                                     className="admin-input"
                                     style={{ maxWidth: '280px' }}
+                                    aria-label="Liên kết hoặc mã tệp Google Drive"
                                     value={driveLinkDraft}
                                     onChange={(e) => setDriveLinkDraft(e.target.value)}
                                     placeholder="Hoặc dán liên kết hoặc mã tệp Google Drive..."
@@ -1726,9 +1786,21 @@ export function OnlineClassesPanel() {
                             if (s.googleDriveFileId) notes.push('Video Drive');
                             else if (s.youtubeUrl) notes.push('Có video');
                             else if (s.googleEventId) notes.push('Đã mời Meet');
-                            return notes.length > 0 ? (
-                              <div className="admin-sub">{notes.join(' · ')}</div>
-                            ) : null;
+                            return (
+                              <>
+                                {notes.length > 0 && (
+                                  <div className="admin-sub">{notes.join(' · ')}</div>
+                                )}
+                                {s.googleSyncError && (
+                                  <div
+                                    className="admin-sub"
+                                    style={{ color: 'var(--portal-error)', fontWeight: 600 }}
+                                  >
+                                    Lỗi đồng bộ Google: {s.googleSyncError}
+                                  </div>
+                                )}
+                              </>
+                            );
                           })()}
                         </td>
                         <td>
@@ -1840,55 +1912,71 @@ export function OnlineClassesPanel() {
                   marginBottom: '16px',
                 }}
               >
-                <form
-                  className="admin-actions-inline"
-                  onSubmit={(e) => void handleAddMember(e, selectedClass)}
-                >
-                  <select
-                    className="admin-select"
-                    style={{ maxWidth: '200px' }}
-                    value={memberMode}
-                    onChange={(e) => {
-                      const next = e.target.value as 'username' | 'className' | 'grade';
-                      setMemberMode(next);
-                      setMemberInput(next === 'grade' ? '12' : '');
-                    }}
+                {isSuperAdmin ? (
+                  <form
+                    className="admin-actions-inline"
+                    onSubmit={(e) => void handleAddMember(e, selectedClass)}
                   >
-                    <option value="username">Thêm theo Tên đăng nhập</option>
-                    <option value="className">Thêm cả Lớp (VD: 12A1)</option>
-                    <option value="grade">Thêm cả Khối (10/11/12)</option>
-                  </select>
-                  {memberMode === 'grade' ? (
                     <select
                       className="admin-select"
-                      style={{ maxWidth: '160px' }}
-                      value={memberInput || '12'}
-                      onChange={(e) => setMemberInput(e.target.value)}
+                      style={{ maxWidth: '200px' }}
+                      aria-label="Chọn cách thêm học sinh vào lớp"
+                      value={memberMode}
+                      onChange={(e) => {
+                        const next = e.target.value as 'username' | 'className' | 'grade';
+                        setMemberMode(next);
+                        setMemberInput(next === 'grade' ? '12' : '');
+                      }}
                     >
-                      <option value="10">Khối 10</option>
-                      <option value="11">Khối 11</option>
-                      <option value="12">Khối 12</option>
+                      <option value="username">Thêm theo Tên đăng nhập</option>
+                      <option value="className">Thêm cả Lớp (VD: 12A1)</option>
+                      <option value="grade">Thêm cả Khối (10/11/12)</option>
                     </select>
-                  ) : (
-                    <input
-                      className="admin-input"
-                      style={{ maxWidth: '240px' }}
-                      required
-                      value={memberInput}
-                      onChange={(e) => setMemberInput(e.target.value)}
-                      placeholder={
-                        memberMode === 'username' ? 'VD: hocsinh.remy2026' : 'VD: 12A1'
-                      }
-                    />
-                  )}
-                  <button type="submit" className="button button-primary button-small" disabled={busy}>
-                    <UserPlus size={14} aria-hidden="true" /> Thêm vào lớp
-                  </button>
-                </form>
+                    {memberMode === 'grade' ? (
+                      <select
+                        className="admin-select"
+                        style={{ maxWidth: '160px' }}
+                        aria-label="Chọn khối lớp để thêm"
+                        value={memberInput || '12'}
+                        onChange={(e) => setMemberInput(e.target.value)}
+                      >
+                        <option value="10">Khối 10</option>
+                        <option value="11">Khối 11</option>
+                        <option value="12">Khối 12</option>
+                      </select>
+                    ) : (
+                      <input
+                        className="admin-input"
+                        style={{ maxWidth: '240px' }}
+                        aria-label={
+                          memberMode === 'className'
+                            ? 'Nhập tên lớp ở trường để thêm học sinh'
+                            : 'Nhập tên đăng nhập học sinh để thêm vào lớp'
+                        }
+                        required
+                        value={memberInput}
+                        onChange={(e) => setMemberInput(e.target.value)}
+                        placeholder={memberMode === 'username' ? 'VD: hocsinh.12a1' : 'VD: 12A1'}
+                      />
+                    )}
+                    <button
+                      type="submit"
+                      className="button button-primary button-small"
+                      disabled={busy}
+                    >
+                      <UserPlus size={14} aria-hidden="true" /> Thêm vào lớp
+                    </button>
+                  </form>
+                ) : (
+                  <p className="admin-sub" style={{ margin: 0 }}>
+                    Giáo viên vui lòng duyệt yêu cầu tham gia lớp của học sinh tại mục Tài khoản &amp; Phân quyền.
+                  </p>
+                )}
 
                 <input
                   className="admin-input"
                   style={{ maxWidth: '220px' }}
+                  aria-label="Lọc học sinh trong lớp"
                   value={memberSearch}
                   onChange={(e) => setMemberSearch(e.target.value)}
                   placeholder="Lọc học sinh trong lớp..."
@@ -1978,6 +2066,7 @@ export function OnlineClassesPanel() {
                 <select
                   className="admin-select"
                   style={{ maxWidth: '380px' }}
+                  aria-label="Chọn kỳ thi để gán vào lớp"
                   value={assignContestId}
                   onChange={(e) => setAssignContestId(e.target.value)}
                 >

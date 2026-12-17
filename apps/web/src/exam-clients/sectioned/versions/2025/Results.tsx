@@ -2,10 +2,14 @@
 import Link from 'next/link';
 import { useSectionResult } from '@/exam-clients/sectioned/use-result';
 import './results.css';
+
 export function SectionedResults({ attemptId, code }: { attemptId: string; code: 'HSA' | 'QDA' }) {
   const slug = code.toLowerCase();
   const query = useSectionResult(attemptId, code);
   const r = query.data;
+  const scoredQuestions = r
+    ? r.grade.questions.filter((q) => q.maxPoints > 0 || q.points === null)
+    : [];
   return (
     <main className="sectioned-result">
       <h1>KẾT QUẢ BÀI THI {code}</h1>
@@ -36,20 +40,37 @@ export function SectionedResults({ attemptId, code }: { attemptId: string; code:
               {r.grade.sections.map((s) => (
                 <tr key={s.id}>
                   <th scope="row">
-                    {r.exam.sections.find((section) => section.id === s.id)?.title}
+                    {r.exam.sections.find((section) => section.id === s.id)?.title ??
+                      `Phần ${s.id}`}
                   </th>
-                  <td>{r.grade.questions.filter((q) => q.section === s.id).length}</td>
-                  <td>{s.pendingManual ? 'Chờ chấm' : `${s.points}/${s.maxPoints}`}</td>
-                  <td>{s.maxPoints ? Math.round((s.points / s.maxPoints) * 100) : 0}%</td>
+                  <td>{scoredQuestions.filter((q) => q.section === s.id).length}</td>
+                  <td>
+                    {!r.canReview
+                      ? 'Chờ công bố'
+                      : s.pendingManual
+                        ? 'Chờ chấm'
+                        : `${s.points}/${s.maxPoints}`}
+                  </td>
+                  <td>
+                    {!r.canReview || s.pendingManual
+                      ? '—'
+                      : s.maxPoints > 0
+                        ? `${Math.round((s.points / s.maxPoints) * 100)}%`
+                        : '0%'}
+                  </td>
                 </tr>
               ))}
               <tr>
                 <th scope="row">Tổng</th>
-                <td>{r.grade.questions.length}</td>
+                <td>{scoredQuestions.length}</td>
                 <td>
                   {r.grade.totalPoints ?? 'Chờ chấm'}/{r.grade.maxPoints}
                 </td>
-                <td>{Math.round(((r.grade.totalPoints ?? 0) / r.grade.maxPoints) * 100)}%</td>
+                <td>
+                  {r.grade.maxPoints > 0 && r.grade.totalPoints !== null
+                    ? `${Math.round((r.grade.totalPoints / r.grade.maxPoints) * 100)}%`
+                    : '—'}
+                </td>
               </tr>
             </tbody>
           </table>

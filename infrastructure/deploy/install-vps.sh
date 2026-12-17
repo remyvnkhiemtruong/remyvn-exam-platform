@@ -46,7 +46,20 @@ fi
 if [[ ! -f "$base/production.env" ]]; then
   db_password=$(openssl rand -hex 24)
   app_password=$(openssl rand -hex 24)
-  printf 'PUBLIC_IP=%s\nPOSTGRES_PASSWORD=%s\nAPP_DB_PASSWORD=%s\nACCOUNTS_ENV=%s/accounts.env\n' "$ip" "$db_password" "$app_password" "$base" > "$base/production.env"
+  google_enc_key=$(openssl rand -hex 32)
+  printf 'PUBLIC_IP=%s\nPOSTGRES_PASSWORD=%s\nAPP_DB_PASSWORD=%s\nGOOGLE_TOKEN_ENCRYPTION_KEY=%s\nACCOUNTS_ENV=%s/accounts.env\n' \
+    "$ip" "$db_password" "$app_password" "$google_enc_key" "$base" > "$base/production.env"
+fi
+if ! grep -Eq '^GOOGLE_TOKEN_ENCRYPTION_KEY=.+' "$base/production.env"; then
+  google_enc_key=$(openssl rand -hex 32)
+  if grep -Eq '^GOOGLE_TOKEN_ENCRYPTION_KEY=' "$base/production.env"; then
+    sed -i "s|^GOOGLE_TOKEN_ENCRYPTION_KEY=.*|GOOGLE_TOKEN_ENCRYPTION_KEY=${google_enc_key}|" "$base/production.env"
+  else
+    if [[ -s "$base/production.env" && -n "$(tail -c1 "$base/production.env")" ]]; then
+      printf '\n' >> "$base/production.env"
+    fi
+    printf 'GOOGLE_TOKEN_ENCRYPTION_KEY=%s\n' "$google_enc_key" >> "$base/production.env"
+  fi
 fi
 if [[ ! -f "$base/accounts.env" ]]; then
   printf 'STUDENT_USERNAME=hocsinh\nSTUDENT_PASSWORD=%s\nTEACHER_USERNAME=giaovien\nTEACHER_PASSWORD=%s\n' "$(openssl rand -hex 12)" "$(openssl rand -hex 12)" > "$base/accounts.env"
@@ -56,9 +69,10 @@ set -a
 source "$base/production.env"
 set +a
 [[ "$APP_DB_PASSWORD" =~ ^[a-f0-9]{48}$ ]] || fail 'Unexpected database secret format.'
+[[ -n "${GOOGLE_TOKEN_ENCRYPTION_KEY:-}" ]] || fail 'Missing GOOGLE_TOKEN_ENCRYPTION_KEY in production.env.'
 compose() { docker compose --env-file "$base/production.env" -f "$release/infrastructure/deploy/compose.yml" "$@"; }
 compose config --quiet
-# Build separately: the inspected VPS has 2 GB RAM and existing applications.
+# Build separately: the inspected VPS has 1-2 GB RAM and existing applications.
 compose build api
 compose build web
 compose up -d --wait db redis
@@ -84,12 +98,19 @@ GRANT DELETE ON TABLE
   "OnlineClassAttendance",
   "OnlineClassMember",
   "OnlineClassTeacher",
-  "Contest"
+  "Contest",
+  "DiscussionThread",
+  "DiscussionMessage",
+  "Notification",
+  "StudentRoster",
+  "ClassEnrollmentRequest",
+  "UploadAsset"
 TO exam_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO exam_app;
 SQL
 compose run --rm --no-deps provision
-compose up -d --wait api web
+compose up -d --wait api
+compose up -d --wait web
 # Test new configuration atomically, restoring only our own file on failure.
 if [[ -f "$nginx_site" ]]; then cp -p "$nginx_site" "$base/nginx.previous.conf"; fi
 install -m 644 "$release/infrastructure/deploy/nginx.conf" "$nginx_site"

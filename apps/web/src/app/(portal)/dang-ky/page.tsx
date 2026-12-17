@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, RefreshCw } from 'lucide-react';
 import { api } from '@/lib/api';
 import { site } from '@/lib/site';
 
@@ -14,13 +14,14 @@ type PublicClassItem = {
   teacherName: string;
 };
 
-type TempAccountResult = {
+type RegisterTempResult = {
   username: string;
   password: string;
   fullName: string;
   className: string;
   grade: number | null;
   onlineClass: PublicClassItem;
+  enrollmentPending?: boolean;
 };
 
 export default function TempRegisterPage() {
@@ -29,13 +30,14 @@ export default function TempRegisterPage() {
   const [onlineClassId, setOnlineClassId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [created, setCreated] = useState<TempAccountResult | null>(null);
+  const [created, setCreated] = useState<RegisterTempResult | null>(null);
   const [copiedField, setCopiedField] = useState<'username' | 'password' | null>(null);
 
   const classesQuery = useQuery({
     queryKey: ['public-classes'],
     queryFn: () => api<{ items: PublicClassItem[] }>('/auth/public-classes'),
   });
+  const classItems = classesQuery.data?.items ?? [];
 
   useEffect(() => {
     const items = classesQuery.data?.items ?? [];
@@ -65,7 +67,7 @@ export default function TempRegisterPage() {
     }
     setBusy(true);
     try {
-      const res = await api<TempAccountResult>('/auth/register-temp', {
+      const res = await api<RegisterTempResult>('/auth/register-temp', {
         method: 'POST',
         body: JSON.stringify({
           fullName: fullName.trim(),
@@ -165,10 +167,23 @@ export default function TempRegisterPage() {
             </div>
           </div>
 
-          <p className="portal-table-sub" style={{ margin: 0, lineHeight: 1.55 }}>
-            Lưu lại thông tin trên trước khi rời trang. Hãy đăng nhập, đổi mật khẩu mới và liên kết
-            tài khoản Google — sau đó thông tin sẽ tự động gửi đến quản trị viên để duyệt vào lớp.
-          </p>
+          {created.enrollmentPending ? (
+            <div className="enrollment-register-note" role="status">
+              <strong>Yêu cầu tham gia lớp đang chờ duyệt</strong>
+              <p className="portal-table-sub" style={{ margin: '4px 0 0', lineHeight: 1.55 }}>
+                Lưu lại thông tin trên trước khi rời trang. Hãy đăng nhập, đổi mật khẩu mới và liên
+                kết tài khoản Google — yêu cầu tham gia lớp{' '}
+                <strong>{created.onlineClass.title}</strong> đã được gửi đến Quản trị viên. Sau khi
+                được duyệt, bạn sẽ thấy lịch học Google Meet và kỳ thi của lớp.
+              </p>
+            </div>
+          ) : (
+            <p className="portal-table-sub" style={{ margin: 0, lineHeight: 1.55 }}>
+              Lưu lại thông tin trên trước khi rời trang. Hãy đăng nhập, đổi mật khẩu mới và liên
+              kết tài khoản Google để bắt đầu tham gia lớp{' '}
+              <strong>{created.onlineClass.title}</strong> và làm bài thi ngay.
+            </p>
+          )}
 
           <Link
             className="button button-primary"
@@ -205,20 +220,43 @@ export default function TempRegisterPage() {
           </label>
           <label>
             Lớp học trực tuyến
-            <select
-              className="portal-input"
-              required
-              value={onlineClassId}
-              onChange={(e) => setOnlineClassId(e.target.value)}
-              disabled={classesQuery.isPending}
-            >
-              {classesQuery.isPending && <option value="">Đang tải danh sách lớp...</option>}
-              {(classesQuery.data?.items ?? []).map((cls) => (
-                <option key={cls.id} value={cls.id}>
-                  {cls.title} ({cls.subjectName})
-                </option>
-              ))}
-            </select>
+            {classesQuery.isPending ? (
+              <div className="enrollment-form-status" role="status">
+                Đang tải danh sách lớp...
+              </div>
+            ) : classesQuery.isError ? (
+              <div className="enrollment-form-error-row" role="alert">
+                <span>Không thể tải danh sách lớp học. Vui lòng thử lại.</span>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  style={{ width: 'auto' }}
+                  disabled={classesQuery.isFetching}
+                  onClick={() => void classesQuery.refetch()}
+                >
+                  <RefreshCw size={14} aria-hidden="true" /> Thử lại
+                </button>
+              </div>
+            ) : classItems.length === 0 ? (
+              <div className="enrollment-form-status">
+                Hiện chưa có lớp học nào đang mở đăng ký. Vui lòng liên hệ giáo viên hoặc quản trị
+                viên.
+              </div>
+            ) : (
+              <select
+                className="portal-input"
+                required
+                value={onlineClassId}
+                onChange={(e) => setOnlineClassId(e.target.value)}
+                disabled={busy}
+              >
+                {classItems.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.title} ({cls.subjectName})
+                  </option>
+                ))}
+              </select>
+            )}
           </label>
 
           {error && (
@@ -231,7 +269,7 @@ export default function TempRegisterPage() {
             type="submit"
             className="button button-primary"
             style={{ width: '100%', justifyContent: 'center' }}
-            disabled={busy || classesQuery.isPending || !onlineClassId}
+            disabled={busy || classesQuery.isPending || classesQuery.isError || !onlineClassId}
           >
             {busy ? 'Đang tra cứu...' : 'Nhận tài khoản'}
           </button>

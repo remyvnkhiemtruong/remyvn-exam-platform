@@ -1,9 +1,11 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
+  ExternalLink,
   MessageSquare,
   RefreshCw,
   RotateCcw,
@@ -75,23 +77,35 @@ const STATUS_META: Record<
   RESOLVED: { label: 'Đã giải quyết', tagClass: 'admin-tag-muted' },
 };
 
+function authorRoleLabel(role: 'STUDENT' | 'TEACHER' | 'ADMIN'): string {
+  if (role === 'ADMIN') return 'Quản trị viên';
+  if (role === 'TEACHER') return 'Giáo viên';
+  return 'Học sinh';
+}
+
 export function DiscussionsPanel() {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'ANSWERED' | 'RESOLVED'>('ALL');
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'PRACTICE' | 'GENERAL'>('ALL');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [replyDraft, setReplyDraft] = useState('');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const listQuery = useQuery({
-    queryKey: ['admin-discussions', statusFilter, sourceFilter, search],
+    queryKey: ['admin-discussions', statusFilter, sourceFilter, debouncedSearch],
     queryFn: () => {
       const sp = new URLSearchParams();
       if (statusFilter !== 'ALL') sp.set('status', statusFilter);
       if (sourceFilter !== 'ALL') sp.set('source', sourceFilter);
-      if (search.trim()) sp.set('q', search.trim());
+      if (debouncedSearch) sp.set('q', debouncedSearch);
       const qs = sp.toString();
       return api<AdminDiscussionListResponse>(`/admin/discussions${qs ? `?${qs}` : ''}`);
     },
@@ -107,6 +121,11 @@ export function DiscussionsPanel() {
   };
   const activeId =
     selectedId && items.some((t) => t.id === selectedId) ? selectedId : (items[0]?.id ?? null);
+  const replyDraft = activeId ? (replyDrafts[activeId] ?? '') : '';
+
+  useEffect(() => {
+    setNotice(null);
+  }, [activeId]);
 
   const detailQuery = useQuery({
     queryKey: ['admin-discussion-detail', activeId],
@@ -128,12 +147,13 @@ export function DiscussionsPanel() {
     if (!activeId || !replyDraft.trim()) return;
     setBusy(true);
     setNotice(null);
+    const targetId = activeId;
     try {
-      await api(`/admin/discussions/${activeId}/messages`, {
+      await api(`/admin/discussions/${targetId}/messages`, {
         method: 'POST',
         body: JSON.stringify({ content: replyDraft.trim() }),
       });
-      setReplyDraft('');
+      setReplyDrafts((prev) => ({ ...prev, [targetId]: '' }));
       setNotice({ kind: 'success', text: 'Đã gửi phản hồi cho học sinh.' });
       await refreshAll();
     } catch (err) {
@@ -179,7 +199,7 @@ export function DiscussionsPanel() {
     <div className="admin-section">
       {notice && (
         <div
-          role="alert"
+          role={notice.kind === 'error' ? 'alert' : 'status'}
           className={`admin-notice ${notice.kind === 'success' ? 'admin-notice-success' : 'admin-notice-error'}`}
         >
           {notice.text}
@@ -224,6 +244,7 @@ export function DiscussionsPanel() {
           />
           <input
             className="admin-input"
+            aria-label="Tìm kiếm câu hỏi trao đổi"
             style={{ paddingLeft: '30px' }}
             placeholder="Tìm học sinh, câu hỏi..."
             value={search}
@@ -258,7 +279,17 @@ export function DiscussionsPanel() {
           <p className="admin-sub">Đang tải danh sách câu hỏi từ học sinh...</p>
         </section>
       ) : listQuery.error ? (
-        <div className="admin-notice admin-notice-error">{listQuery.error.message}</div>
+        <div role="alert" className="admin-notice admin-notice-error">
+          {listQuery.error.message}{' '}
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            style={{ marginLeft: '8px' }}
+            onClick={() => void listQuery.refetch()}
+          >
+            Thử lại
+          </button>
+        </div>
       ) : !items.length ? (
         <section className="admin-card" style={{ textAlign: 'center', padding: '40px 20px' }}>
           <MessageSquare
@@ -287,7 +318,10 @@ export function DiscussionsPanel() {
                   key={t.id}
                   type="button"
                   className={`discussion-list-item ${isActive ? 'active' : ''}`}
-                  onClick={() => setSelectedId(t.id)}
+                  onClick={() => {
+                    setSelectedId(t.id);
+                    setNotice(null);
+                  }}
                 >
                   <div className="discussion-list-head">
                     <span className={`admin-tag ${meta.tagClass}`}>{meta.label}</span>
@@ -304,9 +338,29 @@ export function DiscussionsPanel() {
           </div>
 
           <div className="discussion-detail">
-            {detailQuery.isPending || !detail ? (
+            {detailQuery.error ? (
+              <div style={{ padding: '20px' }}>
+                <div role="alert" className="admin-notice admin-notice-error">
+                  {detailQuery.error instanceof Error
+                    ? detailQuery.error.message
+                    : 'Không tải được chi tiết trao đổi.'}{' '}
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    style={{ marginLeft: '8px' }}
+                    onClick={() => void detailQuery.refetch()}
+                  >
+                    Thử lại
+                  </button>
+                </div>
+              </div>
+            ) : detailQuery.isPending ? (
               <div className="admin-sub" style={{ padding: '24px' }}>
                 Đang tải chi tiết trao đổi...
+              </div>
+            ) : !detail ? (
+              <div className="admin-sub" style={{ padding: '24px' }}>
+                Chọn một cuộc trao đổi để xem chi tiết.
               </div>
             ) : (
               <>
@@ -347,11 +401,33 @@ export function DiscussionsPanel() {
                   </div>
                 </div>
 
-                {detail.questionNumber !== null && (
+                {(detail.questionNumber !== null || detail.exam) && (
                   <div className="discussion-question-box">
-                    <div className="discussion-question-label">
-                      Câu hỏi học sinh thắc mắc khi luyện tập · Câu {detail.questionNumber}
-                      {detail.exam ? ` — ${detail.exam.title}` : ''}
+                    <div
+                      className="discussion-question-label"
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                      }}
+                    >
+                      <span>
+                        {detail.questionNumber !== null
+                          ? `Câu hỏi học sinh thắc mắc khi luyện tập · Câu ${detail.questionNumber}`
+                          : 'Đề thi liên quan'}
+                        {detail.exam ? ` — ${detail.exam.title}` : ''}
+                      </span>
+                      {detail.exam && (
+                        <Link
+                          href={`/exams/${detail.exam.id}`}
+                          className="button button-secondary button-small"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          <ExternalLink size={12} aria-hidden="true" /> Xem đề thi
+                        </Link>
+                      )}
                     </div>
                     {detail.questionExcerpt && (
                       <div className="discussion-question-excerpt">
@@ -363,15 +439,15 @@ export function DiscussionsPanel() {
 
                 <div className="discussion-messages">
                   {detail.messages.map((m) => {
-                    const isTeacher = m.authorRole !== 'STUDENT';
+                    const isStaff = m.authorRole !== 'STUDENT';
                     return (
                       <div
                         key={m.id}
-                        className={`discussion-bubble ${isTeacher ? 'teacher' : 'student'}`}
+                        className={`discussion-bubble ${isStaff ? 'teacher' : 'student'}`}
                       >
                         <div className="discussion-bubble-head">
                           <strong>
-                            {m.authorName} · {isTeacher ? 'Giáo viên' : 'Học sinh'}
+                            {m.authorName} · {authorRoleLabel(m.authorRole)}
                           </strong>
                           <span>{formatDateTimeShort(m.createdAt)}</span>
                         </div>
@@ -384,12 +460,17 @@ export function DiscussionsPanel() {
                 <form className="discussion-reply-form" onSubmit={(e) => void handleReply(e)}>
                   <textarea
                     className="admin-input"
+                    aria-label="Nhập nội dung phản hồi học sinh"
                     rows={3}
                     maxLength={4000}
                     disabled={busy}
                     placeholder="Nhập câu trả lời, giải thích chi tiết cho học sinh..."
                     value={replyDraft}
-                    onChange={(e) => setReplyDraft(e.target.value)}
+                    onChange={(e) => {
+                      if (!activeId) return;
+                      const next = e.target.value;
+                      setReplyDrafts((prev) => ({ ...prev, [activeId]: next }));
+                    }}
                   />
                   <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <button

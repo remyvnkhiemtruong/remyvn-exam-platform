@@ -11,6 +11,7 @@ import {
   computeAttendanceStatus,
   computeEffectiveSessionStatus,
   EARLY_JOIN_MS,
+  MAX_OVERTIME_MS,
 } from '../google/attendance-utils.ts';
 
 export interface CreateOnlineClassInput {
@@ -56,6 +57,38 @@ function computeContestStatus(startsAt: Date, endsAt: Date, now: number): 'UPCOM
 function isDriveUrl(url: string | null | undefined): boolean {
   if (!url) return false;
   return /drive\.google\.com/i.test(url);
+}
+
+function extractDriveFileId(url: string | null | undefined): string | null {
+  if (!url?.trim() || !isDriveUrl(url)) return null;
+  const s = url.trim();
+  const match = /\/d\/([a-zA-Z0-9_-]{15,})/.exec(s) ?? /[?&]id=([a-zA-Z0-9_-]{15,})/.exec(s);
+  return match ? match[1]! : null;
+}
+
+export function isStudentEligibleForClass(
+  cls: {
+    accessMode: string;
+    allowedGrades: number[];
+    allowedClasses: string[];
+  },
+  student: {
+    examAccess: boolean;
+    grade: number | null;
+    className: string | null;
+  },
+  isMember: boolean,
+): boolean {
+  if (isMember) return true;
+  if (!student.examAccess) return false;
+  if (cls.accessMode !== 'RESTRICTED') return true;
+  const gradeOk = student.grade !== null && cls.allowedGrades.includes(student.grade);
+  const classOk =
+    Boolean(student.className?.trim()) &&
+    cls.allowedClasses.some(
+      (c) => c.trim().toUpperCase() === student.className!.trim().toUpperCase(),
+    );
+  return gradeOk || classOk;
 }
 
 @Injectable()
@@ -113,31 +146,37 @@ export class OnlineClassService {
           .filter((id): id is string => Boolean(id)),
       ),
     );
-    const examAccessCodes = examIds.length
-      ? new Map(
+    type LinkedClassExam = {
+      id: string;
+      accessCode: string | null;
+      accessMode: string;
+      lifecycleStatus: string;
+      type: { status: string };
+      accessGrants: Array<{ userId: string | null; className: string | null; grade: number | null }>;
+    };
+    const examMap = examIds.length
+      ? new Map<string, LinkedClassExam>(
           (
             await this.db.exam.findMany({
               where: { id: { in: examIds } },
-              select: { id: true, accessCode: true },
+              select: {
+                id: true,
+                accessCode: true,
+                accessMode: true,
+                lifecycleStatus: true,
+                type: { select: { status: true } },
+                accessGrants: { select: { userId: true, className: true, grade: true } },
+              },
             })
-          ).map((e) => [e.id, e.accessCode]),
+          ).map((e) => [e.id, e]),
         )
-      : new Map<string, string | null>();
+      : new Map<string, LinkedClassExam>();
 
     const now = Date.now();
     const visible = rows.filter((c) => {
       if (isAdmin) return true;
       if (isTeacher) return c.teachers.length > 0 || c.members.length > 0;
-      if (c.members.length > 0) return true;
-      if (!actor.examAccess) return false;
-      if (c.accessMode !== 'RESTRICTED') return true;
-      const gradeOk = actor.grade !== null && c.allowedGrades.includes(actor.grade);
-      const classOk =
-        Boolean(actor.className?.trim()) &&
-        c.allowedClasses.some(
-          (cls) => cls.trim().toUpperCase() === actor.className!.trim().toUpperCase(),
-        );
-      return gradeOk || classOk;
+      return isStudentEligibleForClass(c, actor, c.members.length > 0);
     });
 
     const isStaff = isAdmin || isTeacher;
@@ -186,6 +225,41 @@ export class OnlineClassService {
         });
         const anySessionLive = mappedSessions.some((s) => s.status === 'LIVE');
         const classStatus = anySessionLive ? 'LIVE' : status;
+        const isMember = c.members.length > 0;
+        const allowGroupGrants = actor.examAccess || isMember;
+        const matchesExamGrants = (
+          grants: Array<{ userId: string | null; className: string | null; grade: number | null }>,
+        ) =>
+          grants.some(
+            (g) =>
+              Boolean(g.userId && g.userId === actor.id) ||
+              (allowGroupGrants &&
+                (Boolean(
+                  g.className &&
+                    actor.className &&
+                    g.className.trim().toUpperCase() === actor.className.trim().toUpperCase(),
+                ) ||
+                  (g.grade !== null && actor.grade !== null && g.grade === actor.grade))),
+          );
+        const visibleContests = c.contests.filter((ct) => {
+          if (!ct.examId || isStaff) return true;
+          const linkedExam = examMap.get(ct.examId) ?? null;
+          if (
+            !linkedExam ||
+            linkedExam.lifecycleStatus === 'ARCHIVED' ||
+            linkedExam.type.status !== 'ACTIVE'
+          ) {
+            return false;
+          }
+          if (
+            linkedExam.accessMode === 'RESTRICTED' &&
+            !isMember &&
+            !matchesExamGrants(linkedExam.accessGrants)
+          ) {
+            return false;
+          }
+          return true;
+        });
         return {
           id: c.id,
           title: c.title,
@@ -199,15 +273,15 @@ export class OnlineClassService {
           meetUrl: !hasSessions && classStatus === 'LIVE' ? c.meetUrl : null,
           youtubeUrl: !hasSessions && classStatus === 'ENDED' ? (c.youtubeUrl ?? null) : null,
           sessions: mappedSessions,
-          contests: c.contests.map((ct) => {
+          contests: visibleContests.map((ct) => {
             const ctStatus = computeContestStatus(ct.startsAt, ct.endsAt, now);
-            const examCode = ct.examId ? examAccessCodes.get(ct.examId) : null;
+            const examCode = ct.examId ? (examMap.get(ct.examId)?.accessCode ?? null) : null;
             return {
               id: ct.id,
               code: ct.code,
               title: ct.title,
               description: ct.description,
-              examId: ctStatus === 'UPCOMING' && !isStaff ? null : ct.examId,
+              examId: ct.examId,
               startsAt: ct.startsAt.toISOString(),
               endsAt: ct.endsAt.toISOString(),
               timeLimitMinutes: ct.timeLimitMinutes,
@@ -272,12 +346,6 @@ export class OnlineClassService {
       include: {
         sessions: {
           orderBy: { startsAt: 'asc' },
-          include: {
-            attendances: {
-              where: { userId: { not: null } },
-              select: { status: true },
-            },
-          },
         },
         contests: { orderBy: { startsAt: 'desc' } },
         teachers: {
@@ -291,6 +359,21 @@ export class OnlineClassService {
         _count: { select: { members: true } },
       },
     });
+    const allSessionIds = rows.flatMap((c) => c.sessions.map((s) => s.id));
+    const attStatsBySession = new Map<string, { present: number; total: number }>();
+    if (allSessionIds.length > 0) {
+      const grouped = await this.db.onlineClassAttendance.groupBy({
+        by: ['sessionId', 'status'],
+        where: { sessionId: { in: allSessionIds }, userId: { not: null } },
+        _count: true,
+      });
+      for (const g of grouped) {
+        const cur = attStatsBySession.get(g.sessionId) ?? { present: 0, total: 0 };
+        cur.total += g._count;
+        if (g.status === 'PRESENT') cur.present += g._count;
+        attStatsBySession.set(g.sessionId, cur);
+      }
+    }
     const now = Date.now();
     return {
       items: rows.map((c) => {
@@ -319,6 +402,7 @@ export class OnlineClassService {
           memberCount: c._count.members,
           sessions: c.sessions.map((s) => {
             const { status: sStatus, isOvertime } = computeEffectiveSessionStatus(s, now);
+            const attStat = attStatsBySession.get(s.id);
             return {
               id: s.id,
               title: s.title,
@@ -329,11 +413,12 @@ export class OnlineClassService {
               youtubeUrl: s.youtubeUrl ?? null,
               googleEventId: s.googleEventId ?? null,
               googleDriveFileId: s.googleDriveFileId ?? null,
+              googleSyncError: s.googleSyncError ?? null,
               autoMeetEnabled: s.autoMeetEnabled,
               minAttendanceMinutes: s.minAttendanceMinutes,
               attendanceSyncedAt: s.attendanceSyncedAt?.toISOString() ?? null,
-              attendancePresentCount: s.attendances.filter((a) => a.status === 'PRESENT').length,
-              attendanceTotalCount: s.attendances.length,
+              attendancePresentCount: attStat?.present ?? 0,
+              attendanceTotalCount: attStat?.total ?? 0,
               teacherInMeet: s.teacherInMeet,
               actualEndedAt: s.actualEndedAt?.toISOString() ?? null,
               isOvertime,
@@ -525,6 +610,11 @@ export class OnlineClassService {
         where: { onlineClassId: id },
         data: { onlineClassId: null, published: false },
       });
+      // Mark detached class discussions as RESOLVED so deleted class threads never leak globally as OPEN
+      await tx.discussionThread.updateMany({
+        where: { onlineClassId: id },
+        data: { onlineClassId: null, status: 'RESOLVED' },
+      });
       await tx.onlineClass.delete({ where: { id } });
       await tx.auditLog.create({
         data: {
@@ -592,15 +682,31 @@ export class OnlineClassService {
     if (endsAt.getTime() <= startsAt.getTime()) {
       throw new BadRequestException('Thời gian kết thúc phải sau thời gian bắt đầu.');
     }
+    const trimmedMeetUrl = input.meetUrl !== undefined ? input.meetUrl.trim() : undefined;
+    const meetUrlChanged = trimmedMeetUrl !== undefined && trimmedMeetUrl !== existing.meetUrl;
+    const nextAutoMeetEnabled =
+      input.autoMeetEnabled !== undefined
+        ? input.autoMeetEnabled
+        : trimmedMeetUrl !== undefined &&
+            trimmedMeetUrl.toLowerCase() !== 'https://meet.google.com/new' &&
+            trimmedMeetUrl !== existing.meetUrl
+          ? false
+          : undefined;
     const nextYoutubeUrl =
       input.youtubeUrl !== undefined ? input.youtubeUrl?.trim() || null : undefined;
+    const nextDriveFileId =
+      nextYoutubeUrl !== undefined ? extractDriveFileId(nextYoutubeUrl) : undefined;
     const shouldClearDriveId =
-      nextYoutubeUrl !== undefined && (!nextYoutubeUrl || !isDriveUrl(nextYoutubeUrl));
+      nextYoutubeUrl !== undefined &&
+      existing.googleDriveFileId !== null &&
+      nextDriveFileId !== existing.googleDriveFileId;
     const nowDate = new Date();
+    const rescheduledIntoFuture =
+      !input.endNow && input.endsAt !== undefined && endsAt.getTime() > nowDate.getTime();
     const shouldResetActualEnd =
       !input.endNow &&
       input.endsAt !== undefined &&
-      endsAt.getTime() > existing.endsAt.getTime();
+      (endsAt.getTime() > existing.endsAt.getTime() || endsAt.getTime() > nowDate.getTime());
 
     return this.db.$transaction(async (tx) => {
       const row = await tx.onlineClassSession.update({
@@ -610,18 +716,27 @@ export class OnlineClassService {
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.startsAt !== undefined ? { startsAt } : {}),
           ...(input.endsAt !== undefined ? { endsAt } : {}),
-          ...(input.meetUrl !== undefined ? { meetUrl: input.meetUrl } : {}),
-          ...(input.autoMeetEnabled !== undefined ? { autoMeetEnabled: input.autoMeetEnabled } : {}),
+          ...(trimmedMeetUrl !== undefined ? { meetUrl: trimmedMeetUrl } : {}),
+          ...(nextAutoMeetEnabled !== undefined ? { autoMeetEnabled: nextAutoMeetEnabled } : {}),
+          ...(meetUrlChanged
+            ? {
+                googleSyncAttempts: 0,
+                googleSyncNextAt: null,
+                googleSyncError: null,
+              }
+            : {}),
           ...(input.minAttendanceMinutes !== undefined
             ? { minAttendanceMinutes: input.minAttendanceMinutes }
             : {}),
           ...(nextYoutubeUrl !== undefined ? { youtubeUrl: nextYoutubeUrl } : {}),
           ...(shouldClearDriveId ? { googleDriveFileId: null } : {}),
           ...(shouldResetActualEnd ? { actualEndedAt: null } : {}),
+          ...(rescheduledIntoFuture ? { endedManually: false } : {}),
           ...(input.endNow
             ? {
                 teacherInMeet: false,
                 actualEndedAt: nowDate,
+                endedManually: true,
                 meetCheckedAt: nowDate,
                 ...(nowDate.getTime() > startsAt.getTime() && nowDate.getTime() < endsAt.getTime()
                   ? { endsAt: nowDate }
@@ -634,17 +749,23 @@ export class OnlineClassService {
         input.minAttendanceMinutes !== undefined &&
         input.minAttendanceMinutes !== existing.minAttendanceMinutes
       ) {
-        const autoRows = await tx.onlineClassAttendance.findMany({
-          where: { sessionId, source: 'GOOGLE_MEET' },
-          select: { id: true, durationSeconds: true },
+        const thresholdSeconds = Math.max(1, input.minAttendanceMinutes) * 60;
+        await tx.onlineClassAttendance.updateMany({
+          where: { sessionId, source: 'GOOGLE_MEET', durationSeconds: { gte: thresholdSeconds } },
+          data: { status: 'PRESENT' },
         });
-        for (const ar of autoRows) {
-          const nextStatus = computeAttendanceStatus(ar.durationSeconds, input.minAttendanceMinutes);
-          await tx.onlineClassAttendance.update({
-            where: { id: ar.id },
-            data: { status: nextStatus },
-          });
-        }
+        await tx.onlineClassAttendance.updateMany({
+          where: {
+            sessionId,
+            source: 'GOOGLE_MEET',
+            durationSeconds: { gt: 0, lt: thresholdSeconds },
+          },
+          data: { status: 'PARTIAL' },
+        });
+        await tx.onlineClassAttendance.updateMany({
+          where: { sessionId, source: 'GOOGLE_MEET', durationSeconds: { lte: 0 } },
+          data: { status: 'ABSENT' },
+        });
       }
       await tx.auditLog.create({
         data: {
@@ -711,6 +832,23 @@ export class OnlineClassService {
         );
       }
       const updated = await tx.contest.findUniqueOrThrow({ where: { id: contestId } });
+      if (contest.onlineClassId !== classId && updated.published) {
+        const members = await tx.onlineClassMember.findMany({
+          where: { classId, user: { active: true } },
+          select: { userId: true },
+        });
+        if (members.length > 0) {
+          await tx.notification.createMany({
+            data: members.map((m) => ({
+              userId: m.userId,
+              type: 'CONTEST_ASSIGNED',
+              title: `Kỳ thi mới: ${updated.title}`.slice(0, 200),
+              body: `Kỳ thi ${updated.code} đã được giao cho lớp học của bạn.`.slice(0, 500),
+              href: '/online-class',
+            })),
+          });
+        }
+      }
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -790,7 +928,12 @@ export class OnlineClassService {
     classId: string,
     input: { username?: string; className?: string; grade?: number },
   ) {
-    await this.assertCanManageClass(actorId, classId);
+    const roles = await this.assertCanManageClass(actorId, classId);
+    if (!roles.includes('ADMIN')) {
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền thêm học sinh trực tiếp vào lớp. Giáo viên vui lòng duyệt yêu cầu tham gia lớp của học sinh.',
+      );
+    }
     const cls = await this.db.onlineClass.findUnique({ where: { id: classId } });
     if (!cls) throw new NotFoundException('Không tìm thấy lớp học online.');
 
@@ -838,11 +981,26 @@ export class OnlineClassService {
       throw new BadRequestException('Vui lòng nhập tên đăng nhập, lớp hoặc khối học sinh cần thêm.');
     }
 
+    const targetUserIds = users.map((u) => u.id);
     const result = await this.db.$transaction(async (tx) => {
       const created = await tx.onlineClassMember.createMany({
-        data: users.map((u) => ({ classId, userId: u.id })),
+        data: targetUserIds.map((userId) => ({ classId, userId })),
         skipDuplicates: true,
       });
+      if (targetUserIds.length > 0) {
+        await tx.classEnrollmentRequest.updateMany({
+          where: {
+            classId,
+            userId: { in: targetUserIds },
+            status: 'PENDING',
+          },
+          data: {
+            status: 'APPROVED',
+            reviewedById: actorId,
+            reviewedAt: new Date(),
+          },
+        });
+      }
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -865,6 +1023,12 @@ export class OnlineClassService {
     if (!existing) throw new NotFoundException('Học sinh không có trong danh sách lớp này.');
     await this.db.$transaction(async (tx) => {
       await tx.onlineClassMember.delete({ where: { id: existing.id } });
+      // Schedule immediate Drive permission reconciliation for class sessions with recordings
+      // so the background sync loop revokes expelled students' Drive viewer access.
+      await tx.onlineClassSession.updateMany({
+        where: { classId, googleDriveFileId: { not: null } },
+        data: { googleSyncNextAt: new Date(), googleSyncAttempts: 0 },
+      });
       await tx.auditLog.create({
         data: {
           userId: actorId,
@@ -878,12 +1042,16 @@ export class OnlineClassService {
   }
 
   async listSubmissions(actorId: string, classId: string) {
-    await this.assertCanManageClass(actorId, classId);
+    const roles = await this.assertCanManageClass(actorId, classId);
+    const isAdmin = roles.includes('ADMIN');
     const cls = await this.db.onlineClass.findUnique({
       where: { id: classId },
       include: {
         contests: {
-          where: { examId: { not: null } },
+          where: {
+            examId: { not: null },
+            ...(!isAdmin ? { published: true } : {}),
+          },
           select: { id: true, code: true, title: true, examId: true, startsAt: true, endsAt: true },
         },
         members: { select: { userId: true } },
@@ -898,49 +1066,83 @@ export class OnlineClassService {
       };
     }
 
-    const memberIds = cls.members.map((m) => m.userId);
-    const userOr: Prisma.UserWhereInput[] = [];
-    if (memberIds.length > 0) userOr.push({ id: { in: memberIds } });
-    if (cls.accessMode !== 'RESTRICTED') {
-      userOr.push({ examAccess: true });
-    } else {
-      if (cls.allowedGrades.length > 0) {
-        userOr.push({ examAccess: true, grade: { in: cls.allowedGrades } });
+    let baseWhere: Prisma.ExamAttemptWhereInput;
+    if (!isAdmin) {
+      const nonAdminOr: Prisma.ExamAttemptWhereInput[] = [];
+      for (const c of cls.contests) {
+        if (!c.examId) continue;
+        nonAdminOr.push({
+          contestId: c.id,
+          user: { NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } } },
+        });
+        nonAdminOr.push({
+          contestId: null,
+          mode: 'SIMULATION',
+          version: { examId: c.examId },
+          startedAt: { gte: c.startsAt, lte: c.endsAt },
+          user: {
+            classMemberships: { some: { classId } },
+            NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+          },
+        });
       }
-      for (const cName of cls.allowedClasses) {
-        const trimmed = cName.trim();
-        if (trimmed) {
-          userOr.push({ examAccess: true, className: { equals: trimmed, mode: 'insensitive' } });
+      if (!nonAdminOr.length) {
+        return {
+          stats: { totalAttempts: 0, submittedCount: 0, pendingManualCount: 0, averageScore: null },
+          items: [],
+        };
+      }
+      baseWhere = {
+        isPreview: false,
+        mode: 'SIMULATION',
+        user: { NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } } },
+        OR: nonAdminOr,
+      };
+    } else {
+      const memberIds = cls.members.map((m) => m.userId);
+      const userOr: Prisma.UserWhereInput[] = [];
+      if (memberIds.length > 0) userOr.push({ id: { in: memberIds } });
+      if (cls.accessMode !== 'RESTRICTED') {
+        userOr.push({ examAccess: true });
+      } else {
+        if (cls.allowedGrades.length > 0) {
+          userOr.push({ examAccess: true, grade: { in: cls.allowedGrades } });
+        }
+        for (const cName of cls.allowedClasses) {
+          const trimmed = cName.trim();
+          if (trimmed) {
+            userOr.push({ examAccess: true, className: { equals: trimmed, mode: 'insensitive' } });
+          }
         }
       }
-    }
-    if (userOr.length === 0) {
-      return {
-        stats: { totalAttempts: 0, submittedCount: 0, pendingManualCount: 0, averageScore: null },
-        items: [],
+      if (userOr.length === 0) {
+        return {
+          stats: { totalAttempts: 0, submittedCount: 0, pendingManualCount: 0, averageScore: null },
+          items: [],
+        };
+      }
+
+      const contestFilters: Prisma.ExamAttemptWhereInput[] = cls.contests.map((c) => ({
+        OR: [
+          { contestId: c.id },
+          {
+            contestId: null,
+            version: { examId: c.examId! },
+            startedAt: { gte: c.startsAt, lte: c.endsAt },
+          },
+        ],
+      }));
+
+      baseWhere = {
+        isPreview: false,
+        mode: 'SIMULATION',
+        user: {
+          NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+          OR: userOr,
+        },
+        OR: contestFilters,
       };
     }
-
-    const contestFilters: Prisma.ExamAttemptWhereInput[] = cls.contests.map((c) => ({
-      OR: [
-        { contestId: c.id },
-        {
-          contestId: null,
-          version: { examId: c.examId! },
-          startedAt: { gte: c.startsAt, lte: c.endsAt },
-        },
-      ],
-    }));
-
-    const baseWhere: Prisma.ExamAttemptWhereInput = {
-      isPreview: false,
-      mode: 'SIMULATION',
-      user: {
-        NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
-        OR: userOr,
-      },
-      OR: contestFilters,
-    };
 
     const [totalAttempts, attempts] = await Promise.all([
       this.db.examAttempt.count({ where: baseWhere }),
@@ -948,7 +1150,13 @@ export class OnlineClassService {
         where: baseWhere,
         orderBy: { startedAt: 'desc' },
         take: 200,
-        include: {
+        select: {
+          id: true,
+          contestId: true,
+          status: true,
+          startedAt: true,
+          submittedAt: true,
+          grade: true,
           user: { select: { id: true, username: true, fullName: true, className: true } },
           version: {
             select: {
@@ -1030,57 +1238,90 @@ export class OnlineClassService {
 
   async getSessionAttendance(actorId: string, classId: string, sessionId: string) {
     await this.assertCanManageClass(actorId, classId);
-    const session = await this.db.onlineClassSession.findFirst({
-      where: { id: sessionId, classId },
-      include: {
-        attendances: {
-          orderBy: [{ durationSeconds: 'desc' }, { meetDisplayName: 'asc' }],
+    const [cls, session] = await Promise.all([
+      this.db.onlineClass.findUnique({
+        where: { id: classId },
+        select: { accessMode: true, allowedGrades: true, allowedClasses: true },
+      }),
+      this.db.onlineClassSession.findFirst({
+        where: { id: sessionId, classId },
+        include: {
+          attendances: {
+            orderBy: [{ durationSeconds: 'desc' }, { meetDisplayName: 'asc' }],
+          },
         },
-      },
-    });
+      }),
+    ]);
     if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
+
+    const studentUserSelect = {
+      id: true,
+      username: true,
+      fullName: true,
+      className: true,
+      grade: true,
+      email: true,
+      googleMeetUserId: true,
+      examAccess: true,
+      active: true,
+      roles: true,
+    } as const;
 
     const members = await this.db.onlineClassMember.findMany({
       where: { classId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            fullName: true,
-            className: true,
-            grade: true,
-            email: true,
-            googleMeetUserId: true,
-            active: true,
-            roles: true,
-          },
-        },
-      },
+      include: { user: { select: studentUserSelect } },
     });
 
     const attByUserId = new Map(
       session.attendances.filter((a) => a.userId).map((a) => [a.userId!, a]),
     );
 
-    const students = members
-      .filter(
-        (m) =>
-          m.user.active &&
-          !m.user.roles.includes('ADMIN') &&
-          !m.user.roles.includes('TEACHER'),
-      )
-      .sort(
-        (a, b) =>
-          (a.user.className ?? '').localeCompare(b.user.className ?? '', 'vi') ||
-          a.user.fullName.localeCompare(b.user.fullName, 'vi'),
-      );
+    type RosterStudent = {
+      id: string;
+      username: string;
+      fullName: string;
+      className: string | null;
+      grade: number | null;
+      email: string | null;
+      googleMeetUserId: string | null;
+    };
 
-    const seenUserIds = new Set(students.map((m) => m.user.id));
-    const extraUserIds = Array.from(attByUserId.keys()).filter((uid) => !seenUserIds.has(uid));
-    const extraUsers = extraUserIds.length
-      ? await this.db.user.findMany({
-          where: { id: { in: extraUserIds } },
+    const rosterMap = new Map<string, RosterStudent>();
+    const memberIdSet = new Set<string>();
+    for (const m of members) {
+      memberIdSet.add(m.user.id);
+      if (
+        m.user.active &&
+        !m.user.roles.includes('ADMIN') &&
+        !m.user.roles.includes('TEACHER')
+      ) {
+        rosterMap.set(m.user.id, m.user);
+      }
+    }
+
+    // Also include eligible students (RESTRICTED allowedGrades/allowedClasses or OPEN_TO_ALLOWED)
+    // so teachers see the complete eligible class roster even BEFORE Meet attendance sync!
+    if (cls) {
+      let eligibleCandidates: Array<RosterStudent & { examAccess: boolean }> = [];
+      if (
+        cls.accessMode === 'RESTRICTED' &&
+        (cls.allowedGrades.length > 0 || cls.allowedClasses.length > 0)
+      ) {
+        eligibleCandidates = await this.db.user.findMany({
+          where: {
+            active: true,
+            examAccess: true,
+            roles: { has: 'STUDENT' },
+            NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+            OR: [
+              ...(cls.allowedGrades.length > 0 ? [{ grade: { in: cls.allowedGrades } }] : []),
+              ...(cls.allowedClasses.length > 0
+                ? cls.allowedClasses.map((c) => ({
+                    className: { equals: c.trim(), mode: 'insensitive' as const },
+                  }))
+                : []),
+            ],
+          },
           select: {
             id: true,
             username: true,
@@ -1089,11 +1330,60 @@ export class OnlineClassService {
             grade: true,
             email: true,
             googleMeetUserId: true,
+            examAccess: true,
           },
-        })
-      : [];
+        });
+      } else if (cls.accessMode === 'OPEN_TO_ALLOWED') {
+        eligibleCandidates = await this.db.user.findMany({
+          where: {
+            active: true,
+            examAccess: true,
+            roles: { has: 'STUDENT' },
+            NOT: { roles: { hasSome: ['ADMIN', 'TEACHER'] } },
+          },
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            className: true,
+            grade: true,
+            email: true,
+            googleMeetUserId: true,
+            examAccess: true,
+          },
+        });
+      }
+      for (const u of eligibleCandidates) {
+        if (isStudentEligibleForClass(cls, u, memberIdSet.has(u.id))) {
+          rosterMap.set(u.id, u);
+        }
+      }
+    }
 
-    const allStudents = [...students.map((m) => m.user), ...extraUsers];
+    const extraUserIds = Array.from(attByUserId.keys()).filter((uid) => !rosterMap.has(uid));
+    if (extraUserIds.length > 0) {
+      const extraUsers = await this.db.user.findMany({
+        where: { id: { in: extraUserIds } },
+        select: {
+          id: true,
+          username: true,
+          fullName: true,
+          className: true,
+          grade: true,
+          email: true,
+          googleMeetUserId: true,
+        },
+      });
+      for (const u of extraUsers) {
+        rosterMap.set(u.id, u);
+      }
+    }
+
+    const allStudents = Array.from(rosterMap.values()).sort(
+      (a, b) =>
+        (a.className ?? '').localeCompare(b.className ?? '', 'vi') ||
+        a.fullName.localeCompare(b.fullName, 'vi'),
+    );
 
     const items = allStudents.map((u) => {
       const a = attByUserId.get(u.id);
@@ -1185,24 +1475,35 @@ export class OnlineClassService {
 
     const student = await this.db.user.findUnique({
       where: { id: input.userId },
-      select: { id: true, fullName: true, roles: true, active: true, examAccess: true },
+      select: {
+        id: true,
+        fullName: true,
+        roles: true,
+        active: true,
+        examAccess: true,
+        grade: true,
+        className: true,
+      },
     });
     if (!student || !student.active || student.roles.includes('ADMIN') || student.roles.includes('TEACHER')) {
       throw new NotFoundException('Không tìm thấy tài khoản học sinh hợp lệ.');
     }
-    const clsMeta = await this.db.onlineClass.findUnique({
-      where: { id: classId },
-      select: { accessMode: true },
-    });
-    const isMember = await this.db.onlineClassMember.findUnique({
-      where: { classId_userId: { classId, userId: input.userId } },
-      select: { id: true },
-    });
-    if (!isMember && !(clsMeta?.accessMode === 'OPEN_TO_ALLOWED' && student.examAccess)) {
+    const [clsMeta, isMember] = await Promise.all([
+      this.db.onlineClass.findUnique({
+        where: { id: classId },
+        select: { accessMode: true, allowedGrades: true, allowedClasses: true },
+      }),
+      this.db.onlineClassMember.findUnique({
+        where: { classId_userId: { classId, userId: input.userId } },
+        select: { id: true },
+      }),
+    ]);
+    if (!clsMeta || !isStudentEligibleForClass(clsMeta, student, Boolean(isMember))) {
       throw new ForbiddenException('Học sinh này không thuộc danh sách lớp học.');
     }
 
     return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "OnlineClassSession" WHERE "id" = ${sessionId} FOR NO KEY UPDATE`;
       const existing = await tx.onlineClassAttendance.findFirst({
         where: { sessionId, userId: input.userId },
       });
@@ -1250,37 +1551,57 @@ export class OnlineClassService {
     await this.assertCanManageClass(actorId, classId);
     const session = await this.db.onlineClassSession.findFirst({
       where: { id: sessionId, classId },
-      select: { id: true, minAttendanceMinutes: true },
+      select: {
+        id: true,
+        startsAt: true,
+        endsAt: true,
+        actualEndedAt: true,
+        teacherInMeet: true,
+        minAttendanceMinutes: true,
+      },
     });
     if (!session) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
 
-    const unmatched = await this.db.onlineClassAttendance.findFirst({
-      where: { id: attendanceId, sessionId, userId: null },
-    });
-    if (!unmatched) {
-      throw new NotFoundException('Không tìm thấy bản ghi người tham gia Meet chưa ghép.');
-    }
-
     const student = await this.db.user.findUnique({
       where: { id: userId },
-      select: { id: true, fullName: true, roles: true, active: true, examAccess: true },
+      select: {
+        id: true,
+        fullName: true,
+        roles: true,
+        active: true,
+        examAccess: true,
+        grade: true,
+        className: true,
+      },
     });
     if (!student || !student.active || student.roles.includes('ADMIN') || student.roles.includes('TEACHER')) {
       throw new NotFoundException('Không tìm thấy học sinh hợp lệ.');
     }
-    const clsMeta = await this.db.onlineClass.findUnique({
-      where: { id: classId },
-      select: { accessMode: true },
-    });
-    const isMember = await this.db.onlineClassMember.findUnique({
-      where: { classId_userId: { classId, userId } },
-      select: { id: true },
-    });
-    if (!isMember && !(clsMeta?.accessMode === 'OPEN_TO_ALLOWED' && student.examAccess)) {
+    const [clsMeta, isMember] = await Promise.all([
+      this.db.onlineClass.findUnique({
+        where: { id: classId },
+        select: { accessMode: true, allowedGrades: true, allowedClasses: true },
+      }),
+      this.db.onlineClassMember.findUnique({
+        where: { classId_userId: { classId, userId } },
+        select: { id: true },
+      }),
+    ]);
+    if (!clsMeta || !isStudentEligibleForClass(clsMeta, student, Boolean(isMember))) {
       throw new ForbiddenException('Học sinh được chọn không thuộc danh sách lớp học này.');
     }
 
     return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "OnlineClassSession" WHERE "id" = ${sessionId} FOR NO KEY UPDATE`;
+
+      // Re-fetch unmatched row under lock to avoid race conditions with concurrent Meet syncs or double-clicks
+      const unmatched = await tx.onlineClassAttendance.findFirst({
+        where: { id: attendanceId, sessionId, userId: null },
+      });
+      if (!unmatched) {
+        throw new NotFoundException('Không tìm thấy bản ghi người tham gia Meet chưa ghép.');
+      }
+
       if (unmatched.googleUserId) {
         const conflictOwner = await tx.user.findFirst({
           where: { googleMeetUserId: unmatched.googleUserId, id: { not: userId } },
@@ -1302,7 +1623,6 @@ export class OnlineClassService {
       });
 
       if (existing) {
-        const totalDuration = existing.durationSeconds + unmatched.durationSeconds;
         const firstJoinedAt =
           existing.firstJoinedAt && unmatched.firstJoinedAt
             ? existing.firstJoinedAt < unmatched.firstJoinedAt
@@ -1315,6 +1635,33 @@ export class OnlineClassService {
               ? existing.lastLeftAt
               : unmatched.lastLeftAt
             : (existing.lastLeftAt ?? unmatched.lastLeftAt);
+
+        // Clamp merged durationSeconds to the session's max possible elapsed span
+        // (and participant wall-clock span) to prevent dual-device overlap double-counting!
+        const rawTotal = existing.durationSeconds + unmatched.durationSeconds;
+        const nowMs = Date.now();
+        const sessionEndBoundMs = session.actualEndedAt
+          ? Math.max(session.endsAt.getTime(), session.actualEndedAt.getTime())
+          : nowMs < session.endsAt.getTime()
+            ? nowMs
+            : session.teacherInMeet
+              ? Math.min(nowMs, session.endsAt.getTime() + MAX_OVERTIME_MS)
+              : session.endsAt.getTime();
+        const sessionElapsedMaxSeconds = Math.max(
+          0,
+          Math.round((sessionEndBoundMs - (session.startsAt.getTime() - EARLY_JOIN_MS)) / 1000),
+        );
+        const participantSpanSeconds =
+          firstJoinedAt && lastLeftAt && lastLeftAt.getTime() > firstJoinedAt.getTime()
+            ? Math.round((lastLeftAt.getTime() - firstJoinedAt.getTime()) / 1000)
+            : null;
+        const upperBound =
+          participantSpanSeconds !== null
+            ? Math.min(sessionElapsedMaxSeconds, participantSpanSeconds)
+            : sessionElapsedMaxSeconds;
+        const floorDuration = Math.max(existing.durationSeconds, unmatched.durationSeconds);
+        const totalDuration = Math.min(rawTotal, Math.max(floorDuration, upperBound));
+
         const nextStatus =
           existing.source === 'MANUAL'
             ? existing.status
@@ -1330,6 +1677,7 @@ export class OnlineClassService {
             lastLeftAt,
             joinCount: existing.joinCount + unmatched.joinCount,
             status: nextStatus,
+            ...(!unmatched.googleUserId ? { source: 'MANUAL' } : {}),
           },
         });
         await tx.onlineClassAttendance.delete({ where: { id: unmatched.id } });
@@ -1343,6 +1691,7 @@ export class OnlineClassService {
           data: {
             userId,
             status: nextStatus,
+            ...(!unmatched.googleUserId ? { source: 'MANUAL' } : {}),
           },
         });
       }

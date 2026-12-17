@@ -73,14 +73,14 @@ export function FirstLoginPasswordModal({ user }: { user: User }) {
       <Dialog.Portal>
         <Dialog.Overlay className="first-login-overlay" />
         <Dialog.Content
-          className="first-login-modal"
+          className="portal-shell first-login-modal"
           onEscapeKeyDown={(e) => e.preventDefault()}
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
         >
           <form onSubmit={(e) => void handleSubmit(e)}>
             <Dialog.Title asChild>
-              <h2 id="first-login-title">Đổi mật khẩu lần đầu</h2>
+              <h2>Đổi mật khẩu lần đầu</h2>
             </Dialog.Title>
             <Dialog.Description asChild>
               <p className="first-login-desc">

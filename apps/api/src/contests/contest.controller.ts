@@ -53,7 +53,11 @@ const createContestSchema = baseContestSchema.extend({
   published: z.boolean().default(true),
 });
 
-const updateContestSchema = baseContestSchema.omit({ code: true }).partial().strict();
+const updateContestSchema = baseContestSchema
+  .omit({ code: true })
+  .extend({ endNow: z.boolean().optional() })
+  .partial()
+  .strict();
 
 @ApiTags('Contests')
 @ApiCookieAuth('exam_session')

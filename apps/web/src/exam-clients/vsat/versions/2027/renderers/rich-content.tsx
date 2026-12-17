@@ -1,5 +1,5 @@
 'use client';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import katex from 'katex';
 import type { RichContent as Content } from '@/lib/types';
 import { HSCAListeningPlayer } from '@/exam-clients/hsca/HSCAMedia';
@@ -8,11 +8,25 @@ type Segment =
   | { type: 'text'; value: string }
   | { type: 'math'; value: string; display: boolean };
 
+export type AudioPlaybackContext = {
+  storageKeyPrefix?: string;
+  simulation?: boolean;
+};
+
 export function stripLeadingPrefix(content: Content, pattern: RegExp): Content {
-  if (content.text && pattern.test(content.text)) {
+  if (content && typeof content.text === 'string' && pattern.test(content.text)) {
     return { ...content, text: content.text.replace(pattern, '') };
   }
   return content;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function isLikelyCurrencyBetweenDollars(expr: string): boolean {
@@ -22,7 +36,8 @@ function isLikelyCurrencyBetweenDollars(expr: string): boolean {
   return /^\d[\d.,]*\s+[a-zA-ZÀ-ỹ]{2,}/.test(trimmed) && !/[\\^_=+*/<>()[\]{}]/.test(trimmed);
 }
 
-function parseMathSegments(input: string): Segment[] {
+function parseMathSegments(input: unknown): Segment[] {
+  if (typeof input !== 'string' || !input) return [];
   const segments: Segment[] = [];
   let textBuf = '';
   let i = 0;
@@ -135,30 +150,41 @@ function parseMathSegments(input: string): Segment[] {
   return segments;
 }
 
-function renderLatex(expr: string, displayMode: boolean): string {
-  return katex.renderToString(expr, {
-    displayMode,
-    throwOnError: false,
-    trust: false,
-    strict: 'ignore',
-    output: 'htmlAndMathml',
-  });
+function renderLatex(expr: unknown, displayMode: boolean): string {
+  if (typeof expr !== 'string') return '';
+  try {
+    return katex.renderToString(expr, {
+      displayMode,
+      throwOnError: false,
+      trust: false,
+      strict: 'ignore',
+      output: 'htmlAndMathml',
+      maxSize: 20,
+      maxExpand: 500,
+    });
+  } catch {
+    return escapeHtml(expr);
+  }
 }
 
 function MathText({ text }: { text: string }) {
   const rendered = useMemo(() => {
-    const segments = parseMathSegments(text);
-    return segments.map((seg, idx) =>
-      seg.type === 'text' ? (
-        <Fragment key={idx}>{seg.value}</Fragment>
-      ) : (
-        <span
-          key={idx}
-          className={seg.display ? 'formula formula-block' : 'formula-inline'}
-          dangerouslySetInnerHTML={{ __html: renderLatex(seg.value, seg.display) }}
-        />
-      ),
-    );
+    try {
+      const segments = parseMathSegments(text);
+      return segments.map((seg, idx) =>
+        seg.type === 'text' ? (
+          <Fragment key={idx}>{seg.value}</Fragment>
+        ) : (
+          <span
+            key={idx}
+            className={seg.display ? 'formula formula-block' : 'formula-inline'}
+            dangerouslySetInnerHTML={{ __html: renderLatex(seg.value, seg.display) }}
+          />
+        ),
+      );
+    } catch {
+      return <Fragment>{typeof text === 'string' ? text : ''}</Fragment>;
+    }
   }, [text]);
   return <>{rendered}</>;
 }
@@ -171,8 +197,20 @@ function isSafeImageSrc(src?: string): boolean {
   );
 }
 
+export function isSafeAudioSrc(src?: string): boolean {
+  if (!src || src.includes('..')) return false;
+  return /^\/(?:audio\/[a-zA-Z0-9._/-]+|api\/v1\/uploads\/[0-9a-f-]{36}\.(?:mp3|wav|ogg|webm|m4a))$/i.test(
+    src,
+  );
+}
+
 function RichImage({ src, alt }: { src: string; alt: string }) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
   if (failed) {
     return (
       <span
@@ -211,15 +249,30 @@ function RichImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-export function RichContent({ content }: { content: Content }) {
+export function RichContent({
+  content,
+  audioContext,
+}: {
+  content: Content;
+  audioContext?: AudioPlaybackContext;
+}) {
+  const safeText = typeof content?.text === 'string' ? content.text : '';
   const formulaHtml = useMemo(
-    () => (content.formula ? renderLatex(content.formula, true) : null),
-    [content.formula],
+    () => (typeof content?.formula === 'string' && content.formula ? renderLatex(content.formula, true) : null),
+    [content?.formula],
   );
+
+  if (!content || typeof content !== 'object') return null;
+
+  const audioStorageKey =
+    content.audio?.src && audioContext?.storageKeyPrefix
+      ? `${audioContext.storageKeyPrefix}:${content.audio.src}`
+      : undefined;
+
   return (
     <>
       <span className="rich-text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>
-        <MathText text={content.text ?? ''} />
+        <MathText text={safeText} />
       </span>
       {formulaHtml && (
         <span
@@ -230,29 +283,32 @@ export function RichContent({ content }: { content: Content }) {
       )}
       {isSafeImageSrc(content.image?.src) && (
         <RichImage
+          key={content.image!.src}
           src={content.image!.src}
           alt={content.image!.alt || 'Hình minh họa câu hỏi'}
         />
       )}
-      {content.audio?.src &&
-        (content.audio.src.startsWith('/api/v1/uploads/') || content.audio.src.startsWith('/audio/')) && (
-          <HSCAListeningPlayer
-            src={content.audio.src}
-            title={content.audio.title}
-            maxPlays={content.audio.maxPlays}
-          />
-        )}
-      {content.table && (
+      {isSafeAudioSrc(content.audio?.src) && (
+        <HSCAListeningPlayer
+          src={content.audio!.src}
+          title={content.audio!.title}
+          maxPlays={content.audio!.maxPlays}
+          storageKey={audioStorageKey}
+          simulation={audioContext?.simulation}
+        />
+      )}
+      {Array.isArray(content.table) && (
         <div className="table-scroll">
           <table>
             <tbody>
               {content.table.map((row, i) => (
                 <tr key={i}>
-                  {row.map((cell, j) => (
-                    <td key={j}>
-                      <MathText text={cell} />
-                    </td>
-                  ))}
+                  {Array.isArray(row) &&
+                    row.map((cell, j) => (
+                      <td key={j}>
+                        <MathText text={typeof cell === 'string' ? cell : String(cell ?? '')} />
+                      </td>
+                    ))}
                 </tr>
               ))}
             </tbody>
