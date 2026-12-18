@@ -21,6 +21,7 @@ import { hashPassword } from '../common/security.ts';
 import {
   ATTEMPT_STATUS_LABELS,
   ESSAY_PARAGRAPH_RUBRIC,
+  formatAuditEventLabel,
   getEssayRubricBand,
   getExamType,
   getScoringRuleForExam,
@@ -591,6 +592,7 @@ export class AdminService {
       recentLogs: recentLogs.map((l) => ({
         id: l.id,
         event: l.event,
+        eventLabel: formatAuditEventLabel(l.event),
         resourceId: l.resourceId,
         metadata: l.metadata,
         createdAt: l.createdAt.toISOString(),
@@ -3531,6 +3533,7 @@ export class AdminService {
       items: items.map((l) => ({
         id: l.id,
         event: l.event,
+        eventLabel: formatAuditEventLabel(l.event),
         resourceId: l.resourceId,
         metadata: l.metadata,
         createdAt: l.createdAt.toISOString(),

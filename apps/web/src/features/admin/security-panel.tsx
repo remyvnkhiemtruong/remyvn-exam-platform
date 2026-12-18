@@ -38,9 +38,14 @@ import type {
   TrustedDeviceSummary,
   WatermarkLookupResult,
 } from '@/lib/types';
-import { formatExamCode, MODE_LABELS } from '../../../../../packages/exam-config/src/index';
+import {
+  formatExamCode,
+  MODE_LABELS,
+  WATERMARK_RESOURCE_LABELS,
+} from '../../../../../packages/exam-config/src/index';
 
-type SecuritySubTab = 'transfers' | 'sessions' | 'alerts' | 'watermark' | 'google-audit' | 'mfa-policy';
+type SecuritySubTab =
+  'transfers' | 'sessions' | 'alerts' | 'watermark' | 'google-audit' | 'mfa-policy';
 
 type PaginatedResponse<T> = {
   items: T[];
@@ -136,7 +141,9 @@ export function SecurityPanel({
   } | null>(null);
 
   // Sub-tab 1: Transfer queue
-  const [transferStatus, setTransferStatus] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CONSUMED' | 'ALL'>('PENDING');
+  const [transferStatus, setTransferStatus] = useState<
+    'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CONSUMED' | 'ALL'
+  >('PENDING');
   const [transferSearch, setTransferSearch] = useState('');
   const debouncedTransferSearch = useDebouncedValue(transferSearch, 300);
   const [transferPage, setTransferPage] = useState(1);
@@ -176,7 +183,9 @@ export function SecurityPanel({
   const [recoveryError, setRecoveryError] = useState('');
 
   // Sub-tab 3: Risk alerts
-  const [alertStatus, setAlertStatus] = useState<'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | 'FALSE_POSITIVE' | 'ALL'>('OPEN');
+  const [alertStatus, setAlertStatus] = useState<
+    'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | 'FALSE_POSITIVE' | 'ALL'
+  >('OPEN');
   const [alertSeverity, setAlertSeverity] = useState<'ALL' | SecurityRiskSeverity>('ALL');
   const [alertSearch, setAlertSearch] = useState('');
   const debouncedAlertSearch = useDebouncedValue(alertSearch, 300);
@@ -281,12 +290,19 @@ export function SecurityPanel({
         }>;
       }>(`/admin/users?${sp.toString()}`);
     },
-    enabled: isSuperAdmin && subTab === 'sessions' && debouncedRecoveryStudentQuery.trim().length >= 2,
+    enabled:
+      isSuperAdmin && subTab === 'sessions' && debouncedRecoveryStudentQuery.trim().length >= 2,
   });
 
   // Sub-tab 3 query: Risk alerts
   const alertsQuery = useQuery({
-    queryKey: ['admin-security-alerts', alertStatus, alertSeverity, debouncedAlertSearch, alertPage],
+    queryKey: [
+      'admin-security-alerts',
+      alertStatus,
+      alertSeverity,
+      debouncedAlertSearch,
+      alertPage,
+    ],
     queryFn: () => {
       const sp = new URLSearchParams({
         page: String(alertPage),
@@ -324,7 +340,8 @@ export function SecurityPanel({
   const googleTotalPages = Math.max(1, Math.ceil((googleAuditQuery.data?.total ?? 0) / 25));
 
   useEffect(() => {
-    if (transfersQuery.data && transferPage > transferTotalPages) setTransferPage(transferTotalPages);
+    if (transfersQuery.data && transferPage > transferTotalPages)
+      setTransferPage(transferTotalPages);
   }, [transfersQuery.data, transferPage, transferTotalPages]);
 
   useEffect(() => {
@@ -430,7 +447,9 @@ export function SecurityPanel({
       setTransferNote('');
       invalidateAllSecurity();
     } catch (err) {
-      setTransferModalError(err instanceof Error ? err.message : 'Xử lý yêu cầu chuyển máy thất bại.');
+      setTransferModalError(
+        err instanceof Error ? err.message : 'Xử lý yêu cầu chuyển máy thất bại.',
+      );
     } finally {
       setBusy(false);
     }
@@ -504,17 +523,14 @@ export function SecurityPanel({
     setNotice(null);
     try {
       const res = await runWithStepUp('Khôi phục thiết bị hỏng/mất cho học sinh', () =>
-        api(
-          `/admin/security/users/${encodeURIComponent(recoveryUser.userId)}/device-recovery`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              action: recoveryAction,
-              ...(recoveryAction === 'REVOKE_LOST_DEVICE' ? { deviceId: recoveryDeviceId } : {}),
-              reason: trimmedReason,
-            }),
-          },
-        ),
+        api(`/admin/security/users/${encodeURIComponent(recoveryUser.userId)}/device-recovery`, {
+          method: 'POST',
+          body: JSON.stringify({
+            action: recoveryAction,
+            ...(recoveryAction === 'REVOKE_LOST_DEVICE' ? { deviceId: recoveryDeviceId } : {}),
+            reason: trimmedReason,
+          }),
+        }),
       );
       if (res === null) return;
       setNotice({
@@ -542,16 +558,13 @@ export function SecurityPanel({
     const trimmedNote = alertActionNote.trim();
     try {
       const res = await runWithStepUp('Cập nhật trạng thái cảnh báo rủi ro', () =>
-        api(
-          `/admin/security/alerts/${encodeURIComponent(alertActionModal.alert.id)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              status: alertActionModal.targetStatus,
-              note: trimmedNote,
-            }),
-          },
-        ),
+        api(`/admin/security/alerts/${encodeURIComponent(alertActionModal.alert.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: alertActionModal.targetStatus,
+            note: trimmedNote,
+          }),
+        }),
       );
       if (res === null) return;
       setNotice({
@@ -667,7 +680,9 @@ export function SecurityPanel({
                 <span>Trạng thái bảo vệ</span>
                 <strong>{overview.mfaEnabled ? 'MFA: Bật' : 'MFA: Chưa bật'}</strong>
                 <small>
-                  {overview.policy.devicePolicyEnabled ? 'Khóa thiết bị: Bật' : 'Khóa thiết bị: Tắt'}{' '}
+                  {overview.policy.devicePolicyEnabled
+                    ? 'Khóa thiết bị: Bật'
+                    : 'Khóa thiết bị: Tắt'}{' '}
                   · {overview.policy.examLockEnabled ? 'Khóa thi: Bật' : 'Khóa thi: Tắt'}
                 </small>
               </div>
@@ -688,7 +703,11 @@ export function SecurityPanel({
 
       {/* Sub-tab navigation */}
       {isSuperAdmin ? (
-        <div className="admin-subtabs" role="tablist" aria-label="Chức năng bảo mật và chống dùng chung">
+        <div
+          className="admin-subtabs"
+          role="tablist"
+          aria-label="Chức năng bảo mật và chống dùng chung"
+        >
           <button
             type="button"
             role="tab"
@@ -801,7 +820,11 @@ export function SecurityPanel({
               )}
             </h2>
             <div className="admin-panel-head-actions">
-              <div className="admin-seg-control" role="tablist" aria-label="Lọc trạng thái chuyển máy">
+              <div
+                className="admin-seg-control"
+                role="tablist"
+                aria-label="Lọc trạng thái chuyển máy"
+              >
                 {(
                   [
                     ['PENDING', 'Chờ duyệt'],
@@ -1025,7 +1048,9 @@ export function SecurityPanel({
           <details className="admin-disclosure" style={{ marginBottom: 0 }}>
             <summary>
               <span>Khôi phục máy hỏng / mất cho học sinh (tra cứu theo tài khoản)</span>
-              <span className="admin-tag admin-tag-info">Hỗ trợ ngay cả khi học sinh không online</span>
+              <span className="admin-tag admin-tag-info">
+                Hỗ trợ ngay cả khi học sinh không online
+              </span>
             </summary>
             <div className="admin-disclosure-body" style={{ display: 'grid', gap: '10px' }}>
               <div className="admin-toolbar" style={{ marginBottom: 0 }}>
@@ -1038,13 +1063,17 @@ export function SecurityPanel({
                   onChange={(e) => setRecoveryStudentQuery(e.target.value)}
                 />
               </div>
-              {debouncedRecoveryStudentQuery.trim().length >= 2 && (
-                recoveryLookupQuery.isPending ? (
+              {debouncedRecoveryStudentQuery.trim().length >= 2 &&
+                (recoveryLookupQuery.isPending ? (
                   <p className="admin-sub" style={{ margin: 0 }}>
                     Đang tìm tài khoản...
                   </p>
                 ) : recoveryLookupQuery.error ? (
-                  <div role="alert" className="admin-notice admin-notice-error" style={{ marginBottom: 0 }}>
+                  <div
+                    role="alert"
+                    className="admin-notice admin-notice-error"
+                    style={{ marginBottom: 0 }}
+                  >
                     {recoveryLookupQuery.error.message}
                   </div>
                 ) : (recoveryLookupQuery.data?.items ?? []).length > 0 ? (
@@ -1080,221 +1109,223 @@ export function SecurityPanel({
                   </div>
                 ) : (
                   <p className="admin-sub" style={{ margin: 0 }}>
-                    Không tìm thấy tài khoản khớp từ khóa &ldquo;{debouncedRecoveryStudentQuery.trim()}&rdquo;.
+                    Không tìm thấy tài khoản khớp từ khóa &ldquo;
+                    {debouncedRecoveryStudentQuery.trim()}&rdquo;.
                   </p>
-                )
-              )}
+                ))}
             </div>
           </details>
 
           <section className="admin-panel" style={{ marginBottom: 0 }}>
-          <div className="admin-panel-head">
-            <h2>
-              Phiên hoạt động &amp; Thiết bị{' '}
-              {sessionsQuery.data && (
-                <span className="admin-tag admin-tag-muted">{sessionsQuery.data.total} phiên</span>
-              )}
-            </h2>
-            <button
-              type="button"
-              className="button button-secondary button-small"
-              disabled={sessionsQuery.isFetching}
-              onClick={() => void sessionsQuery.refetch()}
-            >
-              <RefreshCw size={14} aria-hidden="true" /> Làm mới
-            </button>
-          </div>
+            <div className="admin-panel-head">
+              <h2>
+                Phiên hoạt động &amp; Thiết bị{' '}
+                {sessionsQuery.data && (
+                  <span className="admin-tag admin-tag-muted">
+                    {sessionsQuery.data.total} phiên
+                  </span>
+                )}
+              </h2>
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                disabled={sessionsQuery.isFetching}
+                onClick={() => void sessionsQuery.refetch()}
+              >
+                <RefreshCw size={14} aria-hidden="true" /> Làm mới
+              </button>
+            </div>
 
-          <div className="admin-toolbar">
-            <input
-              className="admin-input"
-              style={{ minWidth: '220px', flex: '1 1 240px', maxWidth: '360px' }}
-              aria-label="Tìm phiên hoạt động theo học sinh, tài khoản, lớp hoặc thiết bị"
-              placeholder="Tìm học sinh, tài khoản, lớp, IP hoặc thiết bị..."
-              value={sessionSearch}
-              onChange={(e) => {
-                setSessionSearch(e.target.value);
-                setSessionPage(1);
-              }}
-            />
-            <label className="admin-checkbox">
+            <div className="admin-toolbar">
               <input
-                type="checkbox"
-                checked={onlyMultiDevice}
+                className="admin-input"
+                style={{ minWidth: '220px', flex: '1 1 240px', maxWidth: '360px' }}
+                aria-label="Tìm phiên hoạt động theo học sinh, tài khoản, lớp hoặc thiết bị"
+                placeholder="Tìm học sinh, tài khoản, lớp, IP hoặc thiết bị..."
+                value={sessionSearch}
                 onChange={(e) => {
-                  setOnlyMultiDevice(e.target.checked);
+                  setSessionSearch(e.target.value);
                   setSessionPage(1);
                 }}
               />
-              Chỉ hiện tài khoản đang có nhiều máy / nhiều phiên
-            </label>
-          </div>
+              <label className="admin-checkbox">
+                <input
+                  type="checkbox"
+                  checked={onlyMultiDevice}
+                  onChange={(e) => {
+                    setOnlyMultiDevice(e.target.checked);
+                    setSessionPage(1);
+                  }}
+                />
+                Chỉ hiện tài khoản đang có nhiều máy / nhiều phiên
+              </label>
+            </div>
 
-          <div className="admin-table-wrap">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Tài khoản</th>
-                  <th>Thiết bị &amp; Ngữ cảnh</th>
-                  <th>Hoạt động</th>
-                  <th className="admin-cell-actions">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sessionsQuery.isPending && (
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
                   <tr>
-                    <td colSpan={4} className="admin-table-empty">
-                      Đang tải danh sách phiên hoạt động...
-                    </td>
+                    <th>Tài khoản</th>
+                    <th>Thiết bị &amp; Ngữ cảnh</th>
+                    <th>Hoạt động</th>
+                    <th className="admin-cell-actions">Thao tác</th>
                   </tr>
-                )}
-                {sessionsQuery.error && (
-                  <tr>
-                    <td colSpan={4} className="admin-table-empty">
-                      {sessionsQuery.error.message}{' '}
-                      <button
-                        type="button"
-                        className="button button-secondary button-small"
-                        onClick={() => void sessionsQuery.refetch()}
-                      >
-                        Thử lại
-                      </button>
-                    </td>
-                  </tr>
-                )}
-                {(sessionsQuery.data?.items ?? []).map((s) => (
-                  <tr key={s.id}>
-                    <td>
-                      <strong>{s.fullName || s.username || 'Người dùng'}</strong>
-                      <span className="admin-subtext">
-                        {[s.username, s.className ? `Lớp ${s.className}` : null]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="admin-tag-row">
-                        <strong>{s.deviceLabel || 'Trình duyệt web'}</strong>
-                        {s.isCurrentSession && (
-                          <span className="admin-tag admin-tag-success">Phiên của bạn</span>
-                        )}
-                        {s.isSharedDevice && (
-                          <span className="admin-tag admin-tag-warning">Máy dùng chung</span>
-                        )}
-                        {s.hasActiveExam && (
-                          <span className="admin-tag admin-tag-info">
-                            Đang thi{s.activeExamTitle ? `: ${s.activeExamTitle}` : ''}
-                          </span>
-                        )}
-                      </div>
-                      <span className="admin-subtext">
-                        {s.ipPrefix ? `IP ${s.ipPrefix}` : 'Không rõ IP'}
-                        {s.mfaVerifiedAt ? ' · Đã qua MFA' : ''}
-                      </span>
-                    </td>
-                    <td className="admin-cell-nowrap">
-                      <div>
-                        Gần nhất: {s.lastSeenAt ? formatDateTimeShort(s.lastSeenAt) : '—'}
-                      </div>
-                      <span className="admin-subtext">
-                        Tạo lúc: {formatDateTimeShort(s.createdAt)}
-                      </span>
-                    </td>
-                    <td className="admin-cell-actions">
-                      <div className="admin-actions-inline">
-                        {s.userId && (
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => {
-                              setRecoveryAction('REVOKE_LOST_DEVICE');
-                              setRecoveryDeviceId('');
-                              setRecoveryReason('');
-                              setRecoveryError('');
-                              setRecoveryUser({
-                                userId: s.userId!,
-                                fullName: s.fullName || s.username || 'Học sinh',
-                                username: s.username,
-                              });
-                            }}
-                          >
-                            <Laptop size={13} aria-hidden="true" /> Khôi phục máy
-                          </button>
-                        )}
-                        {!s.isCurrentSession && (
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            disabled={busy}
-                            onClick={() => {
-                              setRevokeSessionReason('');
-                              setRevokeSessionError('');
-                              setRevokeSessionModal({ kind: 'SINGLE', session: s });
-                            }}
-                          >
-                            <LogOut size={13} aria-hidden="true" /> Thu hồi phiên
-                          </button>
-                        )}
-                        {s.userId && !s.isCurrentSession && (
-                          <button
-                            type="button"
-                            className="button button-danger button-small"
-                            disabled={busy}
-                            onClick={() => {
-                              setRevokeSessionReason('');
-                              setRevokeSessionError('');
-                              setRevokeSessionModal({
-                                kind: 'USER_ALL',
-                                userId: s.userId!,
-                                displayName: s.fullName || s.username || 'người dùng này',
-                              });
-                            }}
-                          >
-                            Đăng xuất hết
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {!sessionsQuery.isPending &&
-                  !sessionsQuery.error &&
-                  !(sessionsQuery.data?.items ?? []).length && (
+                </thead>
+                <tbody>
+                  {sessionsQuery.isPending && (
                     <tr>
                       <td colSpan={4} className="admin-table-empty">
-                        Không có phiên hoạt động phù hợp bộ lọc.
+                        Đang tải danh sách phiên hoạt động...
                       </td>
                     </tr>
                   )}
-              </tbody>
-            </table>
-          </div>
+                  {sessionsQuery.error && (
+                    <tr>
+                      <td colSpan={4} className="admin-table-empty">
+                        {sessionsQuery.error.message}{' '}
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => void sessionsQuery.refetch()}
+                        >
+                          Thử lại
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                  {(sessionsQuery.data?.items ?? []).map((s) => (
+                    <tr key={s.id}>
+                      <td>
+                        <strong>{s.fullName || s.username || 'Người dùng'}</strong>
+                        <span className="admin-subtext">
+                          {[s.username, s.className ? `Lớp ${s.className}` : null]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="admin-tag-row">
+                          <strong>{s.deviceLabel || 'Trình duyệt web'}</strong>
+                          {s.isCurrentSession && (
+                            <span className="admin-tag admin-tag-success">Phiên của bạn</span>
+                          )}
+                          {s.isSharedDevice && (
+                            <span className="admin-tag admin-tag-warning">Máy dùng chung</span>
+                          )}
+                          {s.hasActiveExam && (
+                            <span className="admin-tag admin-tag-info">
+                              Đang thi{s.activeExamTitle ? `: ${s.activeExamTitle}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <span className="admin-subtext">
+                          {s.ipPrefix ? `IP ${s.ipPrefix}` : 'Không rõ IP'}
+                          {s.mfaVerifiedAt ? ' · Đã qua MFA' : ''}
+                        </span>
+                      </td>
+                      <td className="admin-cell-nowrap">
+                        <div>
+                          Gần nhất: {s.lastSeenAt ? formatDateTimeShort(s.lastSeenAt) : '—'}
+                        </div>
+                        <span className="admin-subtext">
+                          Tạo lúc: {formatDateTimeShort(s.createdAt)}
+                        </span>
+                      </td>
+                      <td className="admin-cell-actions">
+                        <div className="admin-actions-inline">
+                          {s.userId && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
+                              onClick={() => {
+                                setRecoveryAction('REVOKE_LOST_DEVICE');
+                                setRecoveryDeviceId('');
+                                setRecoveryReason('');
+                                setRecoveryError('');
+                                setRecoveryUser({
+                                  userId: s.userId!,
+                                  fullName: s.fullName || s.username || 'Học sinh',
+                                  username: s.username,
+                                });
+                              }}
+                            >
+                              <Laptop size={13} aria-hidden="true" /> Khôi phục máy
+                            </button>
+                          )}
+                          {!s.isCurrentSession && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={busy}
+                              onClick={() => {
+                                setRevokeSessionReason('');
+                                setRevokeSessionError('');
+                                setRevokeSessionModal({ kind: 'SINGLE', session: s });
+                              }}
+                            >
+                              <LogOut size={13} aria-hidden="true" /> Thu hồi phiên
+                            </button>
+                          )}
+                          {s.userId && !s.isCurrentSession && (
+                            <button
+                              type="button"
+                              className="button button-danger button-small"
+                              disabled={busy}
+                              onClick={() => {
+                                setRevokeSessionReason('');
+                                setRevokeSessionError('');
+                                setRevokeSessionModal({
+                                  kind: 'USER_ALL',
+                                  userId: s.userId!,
+                                  displayName: s.fullName || s.username || 'người dùng này',
+                                });
+                              }}
+                            >
+                              Đăng xuất hết
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!sessionsQuery.isPending &&
+                    !sessionsQuery.error &&
+                    !(sessionsQuery.data?.items ?? []).length && (
+                      <tr>
+                        <td colSpan={4} className="admin-table-empty">
+                          Không có phiên hoạt động phù hợp bộ lọc.
+                        </td>
+                      </tr>
+                    )}
+                </tbody>
+              </table>
+            </div>
 
-          {sessionTotalPages > 1 && (
-            <nav className="pagination" aria-label="Phân trang phiên hoạt động">
-              <button
-                type="button"
-                disabled={sessionPage <= 1}
-                onClick={() => setSessionPage((p) => p - 1)}
-                aria-label="Trang trước"
-              >
-                <ArrowLeft size={16} aria-hidden="true" />
-              </button>
-              <span>
-                Trang {sessionPage} / {sessionTotalPages}
-              </span>
-              <button
-                type="button"
-                disabled={sessionPage >= sessionTotalPages}
-                onClick={() => setSessionPage((p) => p + 1)}
-                aria-label="Trang sau"
-              >
-                <ArrowRight size={16} aria-hidden="true" />
-              </button>
-            </nav>
-          )}
-        </section>
+            {sessionTotalPages > 1 && (
+              <nav className="pagination" aria-label="Phân trang phiên hoạt động">
+                <button
+                  type="button"
+                  disabled={sessionPage <= 1}
+                  onClick={() => setSessionPage((p) => p - 1)}
+                  aria-label="Trang trước"
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                </button>
+                <span>
+                  Trang {sessionPage} / {sessionTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={sessionPage >= sessionTotalPages}
+                  onClick={() => setSessionPage((p) => p + 1)}
+                  aria-label="Trang sau"
+                >
+                  <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              </nav>
+            )}
+          </section>
         </div>
       )}
 
@@ -1537,7 +1568,6 @@ export function SecurityPanel({
                                   <tr key={`${alert.id}-r-${idx}`}>
                                     <td>
                                       <strong>{r.labelVi}</strong>
-                                      <span className="admin-subtext">{r.signalType}</span>
                                     </td>
                                     <td>{r.detailVi}</td>
                                     <td className="admin-cell-num">
@@ -1688,7 +1718,11 @@ export function SecurityPanel({
             </div>
 
             {watermarkError && (
-              <div role="alert" className="admin-notice admin-notice-error" style={{ marginBottom: 0 }}>
+              <div
+                role="alert"
+                className="admin-notice admin-notice-error"
+                style={{ marginBottom: 0 }}
+              >
                 {watermarkError}
               </div>
             )}
@@ -1725,7 +1759,8 @@ export function SecurityPanel({
                     }}
                   >
                     <strong style={{ color: 'var(--portal-success)', fontSize: '0.96rem' }}>
-                      Tìm thấy thông tin khớp mã <code className="admin-code-chip">{watermarkResult.match.traceCode}</code>
+                      Tìm thấy thông tin khớp mã{' '}
+                      <code className="admin-code-chip">{watermarkResult.match.traceCode}</code>
                     </strong>
                     {onOpenStudentProfile && (
                       <button
@@ -1754,7 +1789,9 @@ export function SecurityPanel({
                         {watermarkResult.match.examTitle || watermarkResult.match.resourceId}
                       </strong>
                       <span className="admin-subtext">
-                        Loại: {watermarkResult.match.resourceType}
+                        Loại:{' '}
+                        {WATERMARK_RESOURCE_LABELS[watermarkResult.match.resourceType] ??
+                          'Tài liệu hệ thống'}
                         {watermarkResult.match.attemptId
                           ? ` · Mã lượt thi: ${watermarkResult.match.attemptId}`
                           : ''}
@@ -1774,7 +1811,11 @@ export function SecurityPanel({
                   </div>
                 </div>
               ) : (
-                <div role="status" className="admin-notice admin-notice-error" style={{ marginBottom: 0 }}>
+                <div
+                  role="status"
+                  className="admin-notice admin-notice-error"
+                  style={{ marginBottom: 0 }}
+                >
                   Không tìm thấy bản ghi khớp với mã Watermark đã nhập (mã có thể sai ký tự hoặc đã
                   hết thời hạn lưu trữ).
                 </div>
@@ -2118,7 +2159,8 @@ export function SecurityPanel({
 
             <div className="admin-field">
               <label htmlFor={`${idPrefix}-transfer-note`}>
-                Ghi chú phản hồi {transferModal.action === 'REJECT' ? '(khuyến nghị nêu lý do)' : '(tùy chọn)'}
+                Ghi chú phản hồi{' '}
+                {transferModal.action === 'REJECT' ? '(khuyến nghị nêu lý do)' : '(tùy chọn)'}
               </label>
               <textarea
                 id={`${idPrefix}-transfer-note`}
@@ -2136,7 +2178,11 @@ export function SecurityPanel({
             </div>
 
             {transferModalError && (
-              <div role="alert" className="admin-notice admin-notice-error" style={{ marginBottom: 0 }}>
+              <div
+                role="alert"
+                className="admin-notice admin-notice-error"
+                style={{ marginBottom: 0 }}
+              >
                 {transferModalError}
               </div>
             )}
@@ -2220,7 +2266,9 @@ export function SecurityPanel({
             </p>
 
             <div className="admin-field">
-              <label htmlFor={`${idPrefix}-revoke-session-reason`}>Lý do thu hồi (ghi nhật ký)</label>
+              <label htmlFor={`${idPrefix}-revoke-session-reason`}>
+                Lý do thu hồi (ghi nhật ký)
+              </label>
               <input
                 id={`${idPrefix}-revoke-session-reason`}
                 className="admin-input"
@@ -2232,7 +2280,11 @@ export function SecurityPanel({
             </div>
 
             {revokeSessionError && (
-              <div role="alert" className="admin-notice admin-notice-error" style={{ marginBottom: 0 }}>
+              <div
+                role="alert"
+                className="admin-notice admin-notice-error"
+                style={{ marginBottom: 0 }}
+              >
                 {revokeSessionError}
               </div>
             )}
@@ -2375,9 +2427,7 @@ export function SecurityPanel({
                       onChange={(e) =>
                         setRecoveryAction(
                           e.target.value as
-                            | 'REVOKE_LOST_DEVICE'
-                            | 'RESET_ALL_DEVICES'
-                            | 'GRANT_RECOVERY_BYPASS',
+                            'REVOKE_LOST_DEVICE' | 'RESET_ALL_DEVICES' | 'GRANT_RECOVERY_BYPASS',
                         )
                       }
                     >
@@ -2491,11 +2541,10 @@ export function SecurityPanel({
           >
             <div className="admin-modal-head">
               <div>
-                <h2>
-                  Chuyển sang: {ALERT_STATUS_LABELS[alertActionModal.targetStatus]}
-                </h2>
+                <h2>Chuyển sang: {ALERT_STATUS_LABELS[alertActionModal.targetStatus]}</h2>
                 <div className="admin-sub">
-                  {alertActionModal.alert.student.fullName} ({alertActionModal.alert.student.username})
+                  {alertActionModal.alert.student.fullName} (
+                  {alertActionModal.alert.student.username})
                 </div>
               </div>
               <button
@@ -2523,7 +2572,11 @@ export function SecurityPanel({
             </div>
 
             {alertActionError && (
-              <div role="alert" className="admin-notice admin-notice-error" style={{ marginBottom: 0 }}>
+              <div
+                role="alert"
+                className="admin-notice admin-notice-error"
+                style={{ marginBottom: 0 }}
+              >
                 {alertActionError}
               </div>
             )}

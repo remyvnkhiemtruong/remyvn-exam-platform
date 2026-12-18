@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  Inject,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
 import { SecurityPolicyService } from './security-policy.service.ts';
@@ -45,10 +40,7 @@ const BULK_ACCESS_SIGNAL_THRESHOLD = 35;
  * Student-facing security history allowlist.
  * Deliberately excludes internal admin risk notes, raw scores, or unrelated grading audit events.
  */
-const STUDENT_HISTORY_EVENTS: Record<
-  string,
-  { titleVi: string; defaultDetailVi: string }
-> = {
+const STUDENT_HISTORY_EVENTS: Record<string, { titleVi: string; defaultDetailVi: string }> = {
   LOGIN: {
     titleVi: 'Đăng nhập tài khoản',
     defaultDetailVi: 'Đăng nhập thành công vào hệ thống.',
@@ -67,11 +59,31 @@ const STUDENT_HISTORY_EVENTS: Record<
   },
   USER_GOOGLE_LINKED: {
     titleVi: 'Liên kết tài khoản Google',
-    defaultDetailVi: 'Tài khoản đã được liên kết với Google OAuth.',
+    defaultDetailVi: 'Tài khoản đã được liên kết với tài khoản Google.',
   },
   USER_GOOGLE_UNLINKED: {
     titleVi: 'Gỡ liên kết tài khoản Google',
     defaultDetailVi: 'Liên kết Google của tài khoản đã được gỡ bỏ bởi quản trị viên.',
+  },
+  ADMIN_USER_GOOGLE_UNLINKED: {
+    titleVi: 'Gỡ liên kết tài khoản Google',
+    defaultDetailVi: 'Liên kết Google của tài khoản đã được gỡ bỏ bởi quản trị viên.',
+  },
+  GOOGLE_REVERIFY_SUCCESS: {
+    titleVi: 'Xác minh lại Google thành công',
+    defaultDetailVi: 'Đã xác minh khớp đúng tài khoản Google đã liên kết.',
+  },
+  GOOGLE_REVERIFY_MISMATCH: {
+    titleVi: 'Xác minh Google không khớp tài khoản',
+    defaultDetailVi: 'Tài khoản Google vừa chọn không khớp với tài khoản đã liên kết trước đó.',
+  },
+  TRUSTED_DEVICE_REGISTERED: {
+    titleVi: 'Đăng ký thiết bị tin cậy mới',
+    defaultDetailVi: 'Một thiết bị mới đã được xác minh và đánh dấu tin cậy.',
+  },
+  TRUSTED_DEVICE_SELF_REPLACED: {
+    titleVi: 'Tự thay thế thiết bị tin cậy',
+    defaultDetailVi: 'Một thiết bị tin cậy cũ đã được thay bằng thiết bị mới.',
   },
   DEVICE_TRUSTED: {
     titleVi: 'Thêm thiết bị tin cậy',
@@ -101,9 +113,17 @@ const STUDENT_HISTORY_EVENTS: Record<
     titleVi: 'Quản trị viên hỗ trợ khôi phục thiết bị',
     defaultDetailVi: 'Quản trị viên đã xử lý yêu cầu khôi phục thiết bị cho tài khoản của bạn.',
   },
+  LOGIN_CHALLENGE_CANCELLED: {
+    titleVi: 'Hủy bước xác minh đăng nhập',
+    defaultDetailVi: 'Yêu cầu xác minh đăng nhập trên máy mới đã được hủy.',
+  },
   SESSION_REVOKED: {
     titleVi: 'Đăng xuất phiên từ xa',
     defaultDetailVi: 'Một hoặc nhiều phiên đăng nhập khác đã được thu hồi.',
+  },
+  SESSION_TAKEOVER_CONFIRMED: {
+    titleVi: 'Chuyển phiên sang thiết bị mới',
+    defaultDetailVi: 'Phiên cũ đã kết thúc do tài khoản xác nhận chuyển sang phiên mới.',
   },
   SESSION_TAKEN_OVER: {
     titleVi: 'Chuyển phiên đăng nhập',
@@ -133,6 +153,30 @@ const STUDENT_HISTORY_EVENTS: Record<
     titleVi: 'Hoàn tất chuyển quyền làm bài',
     defaultDetailVi: 'Quyền làm bài đã được chuyển sang thiết bị mới thành công.',
   },
+  ATTEMPT_CONTROL_TRANSFERRED: {
+    titleVi: 'Chuyển quyền làm bài sang thiết bị mới',
+    defaultDetailVi: 'Quyền điều khiển bài thi đã được chuyển sang thiết bị mới.',
+  },
+  EXAM_CONTROL_TRANSFERRED: {
+    titleVi: 'Hoàn tất chuyển quyền phòng thi',
+    defaultDetailVi: 'Quyền làm bài đã được chuyển sang thiết bị mới thành công.',
+  },
+  ADMIN_MFA_TOTP_ENABLED: {
+    titleVi: 'Bật xác thực hai bước (TOTP)',
+    defaultDetailVi: 'Xác thực hai bước đã được kích hoạt cho tài khoản.',
+  },
+  ADMIN_MFA_DISABLED: {
+    titleVi: 'Tắt xác thực hai bước (MFA)',
+    defaultDetailVi: 'Xác thực hai bước đã được tắt cho tài khoản.',
+  },
+  ADMIN_PASSKEY_REGISTERED: {
+    titleVi: 'Đăng ký khóa truy cập (Passkey)',
+    defaultDetailVi: 'Đã thêm khóa xác thực truy cập cho tài khoản.',
+  },
+  ADMIN_PASSKEY_REVOKED: {
+    titleVi: 'Gỡ khóa truy cập (Passkey)',
+    defaultDetailVi: 'Một khóa xác thực truy cập đã bị gỡ bỏ.',
+  },
   MFA_ENABLED: {
     titleVi: 'Bật xác thực hai bước (MFA)',
     defaultDetailVi: 'Xác thực hai bước đã được kích hoạt cho tài khoản.',
@@ -142,12 +186,12 @@ const STUDENT_HISTORY_EVENTS: Record<
     defaultDetailVi: 'Xác thực hai bước đã được tắt cho tài khoản.',
   },
   PASSKEY_REGISTERED: {
-    titleVi: 'Đăng ký Passkey',
-    defaultDetailVi: 'Đã thêm khóa xác thực Passkey cho tài khoản.',
+    titleVi: 'Đăng ký khóa truy cập (Passkey)',
+    defaultDetailVi: 'Đã thêm khóa xác thực truy cập cho tài khoản.',
   },
   PASSKEY_REVOKED: {
-    titleVi: 'Gỡ Passkey',
-    defaultDetailVi: 'Một khóa xác thực Passkey đã bị gỡ bỏ.',
+    titleVi: 'Gỡ khóa truy cập (Passkey)',
+    defaultDetailVi: 'Một khóa xác thực truy cập đã bị gỡ bỏ.',
   },
 };
 
@@ -183,9 +227,7 @@ export interface RecordAndEvaluateSignalResult {
 const SENSITIVE_METADATA_KEY_RE =
   /(cookie|token|secret|password|hash|otp|private|jwk|answer|solution|rawip|authorization)/i;
 
-function sanitizeMetadata(
-  input: Record<string, unknown> | undefined,
-): Record<string, unknown> {
+function sanitizeMetadata(input: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!input) return {};
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
@@ -220,24 +262,26 @@ function asRiskReasons(raw: Prisma.JsonValue | null | undefined): SecurityRiskRe
       signalType: obj.signalType,
       labelVi: obj.labelVi,
       detailVi: typeof obj.detailVi === 'string' ? obj.detailVi : '',
-      scoreContribution:
-        typeof obj.scoreContribution === 'number' ? obj.scoreContribution : 0,
+      scoreContribution: typeof obj.scoreContribution === 'number' ? obj.scoreContribution : 0,
       occurrences: typeof obj.occurrences === 'number' ? obj.occurrences : 1,
       windowMinutes: typeof obj.windowMinutes === 'number' ? obj.windowMinutes : 60,
       lastObservedAt:
-        typeof obj.lastObservedAt === 'string'
-          ? obj.lastObservedAt
-          : new Date().toISOString(),
+        typeof obj.lastObservedAt === 'string' ? obj.lastObservedAt : new Date().toISOString(),
     });
   }
   return out;
 }
 
-function formatDeviceLabel(device: {
-  label?: string | null;
-  browserName?: string | null;
-  osName?: string | null;
-} | null | undefined): string {
+function formatDeviceLabel(
+  device:
+    | {
+        label?: string | null;
+        browserName?: string | null;
+        osName?: string | null;
+      }
+    | null
+    | undefined,
+): string {
   if (!device) return 'Thiết bị chưa xác định';
   if (device.label?.trim()) return device.label.trim();
   const parts = [device.browserName?.trim(), device.osName?.trim()].filter(Boolean);
@@ -369,7 +413,7 @@ export function mapSecurityAlertSummary(a: {
     severity: a.severity as SecurityRiskSeverity,
     signalType: a.signalType,
     scoreDelta: a.scoreDelta,
-    confidence: (a.confidence === 'HIGH' || a.confidence === 'LOW' ? a.confidence : 'MEDIUM'),
+    confidence: a.confidence === 'HIGH' || a.confidence === 'LOW' ? a.confidence : 'MEDIUM',
     status: a.status as SecurityAlertStatus,
     explanation: a.explanation,
     reasons: asRiskReasons(a.reasons),
@@ -486,16 +530,10 @@ export class SecurityMonitoringService {
       (s) => s.signalType === input.signalType,
     );
 
-    const eventScoreDelta = matchedTriggered
-      ? Math.round(matchedTriggered.effectiveWeight)
-      : 0;
-    const eventSeverity = mapScoreToSeverity(
-      matchedTriggered ? matchedTriggered.baseWeight : 0,
-    );
+    const eventScoreDelta = matchedTriggered ? Math.round(matchedTriggered.effectiveWeight) : 0;
+    const eventSeverity = mapScoreToSeverity(matchedTriggered ? matchedTriggered.baseWeight : 0);
     const eventExplanation =
-      matchedTriggered?.explanationVi ??
-      matchedSuppressed?.explanationVi ??
-      incomingRule.labelVi;
+      matchedTriggered?.explanationVi ?? matchedSuppressed?.explanationVi ?? incomingRule.labelVi;
 
     const reasons: SecurityRiskReason[] = evaluation.triggeredSignals.map((s) => ({
       signalType: s.signalType,
@@ -508,8 +546,7 @@ export class SecurityMonitoringService {
     }));
 
     const alertSeverity = mapScoreToSeverity(evaluation.score);
-    const primaryAlertSignal =
-      evaluation.triggeredSignals[0]?.signalType ?? input.signalType;
+    const primaryAlertSignal = evaluation.triggeredSignals[0]?.signalType ?? input.signalType;
     const alertWindowKey = `alert:${Math.floor(nowMs / ALERT_WINDOW_BUCKET_MS)}`;
 
     const safeMeta = sanitizeMetadata({
@@ -687,9 +724,7 @@ export class SecurityMonitoringService {
       currentSessionId,
       currentDeviceId,
       sharedDevice,
-      devices: devices.map((d) =>
-        mapTrustedDeviceSummary(d, { currentDeviceId, activeDeviceIds }),
-      ),
+      devices: devices.map((d) => mapTrustedDeviceSummary(d, { currentDeviceId, activeDeviceIds })),
       sessions: sessions.map((s) => {
         const activeExamTitle = activeAttemptBySession.get(s.id) ?? null;
         return {
@@ -882,11 +917,7 @@ export class SecurityMonitoringService {
     return { ok: true, revokedCount: count };
   }
 
-  async revokeOtherStudentSessions(
-    userId: string,
-    currentSessionId: string,
-    ip?: string | null,
-  ) {
+  async revokeOtherStudentSessions(userId: string, currentSessionId: string, ip?: string | null) {
     const revokedCount = await this.securityStore.revokeAllUserSessions(userId, 'LOGOUT', {
       exceptSessionId: currentSessionId,
     });
