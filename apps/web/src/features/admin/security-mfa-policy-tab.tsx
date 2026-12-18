@@ -72,7 +72,8 @@ const POLICY_FLAG_META: ReadonlyArray<{
   {
     key: 'examLockEnabled',
     label: 'Khóa thiết bị khi đang thi & duyệt chuyển máy',
-    description: 'Một lượt thi chỉ chạy trên 1 thiết bị; muốn đổi máy phải được Giáo viên/Admin duyệt.',
+    description:
+      'Một lượt thi chỉ chạy trên 1 thiết bị; muốn đổi máy phải được Giáo viên/Admin duyệt.',
   },
   {
     key: 'adminMfaEnabled',
@@ -92,7 +93,8 @@ const POLICY_FLAG_META: ReadonlyArray<{
   {
     key: 'requireDevicePop',
     label: 'Yêu cầu chứng minh khóa thiết bị (Web Crypto P-256)',
-    description: 'Yêu cầu trình duyệt ký thử thách bằng khóa không trích xuất được trong IndexedDB.',
+    description:
+      'Yêu cầu trình duyệt ký thử thách bằng khóa không trích xuất được trong IndexedDB.',
   },
   {
     key: 'strictVerifiedGoogleEmailOnly',
@@ -124,6 +126,7 @@ export function SecurityMfaPolicyTab({
 
   // Disable MFA / Regenerate confirmation dialogs
   const [disableDialogOpen, setDisableDialogOpen] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
   const [disableCode, setDisableCode] = useState('');
   const [regenDialogOpen, setRegenDialogOpen] = useState(false);
 
@@ -145,7 +148,9 @@ export function SecurityMfaPolicyTab({
 
   const serverPolicy = unwrapPolicy(policyQuery.data);
   const diagnostics =
-    policyQuery.data && 'diagnostics' in policyQuery.data ? policyQuery.data.diagnostics : undefined;
+    policyQuery.data && 'diagnostics' in policyQuery.data
+      ? policyQuery.data.diagnostics
+      : undefined;
 
   useEffect(() => {
     if (!serverPolicy) return;
@@ -159,7 +164,10 @@ export function SecurityMfaPolicyTab({
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
     } catch {
-      setNotice({ kind: 'error', text: 'Không thể sao chép tự động. Vui lòng chọn và sao chép thủ công.' });
+      setNotice({
+        kind: 'error',
+        text: 'Không thể sao chép tự động. Vui lòng chọn và sao chép thủ công.',
+      });
     }
   }
 
@@ -276,18 +284,26 @@ export function SecurityMfaPolicyTab({
   async function handleDisableMfa(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
+    const trimmed = disableCode.trim();
+    if (!disablePassword || trimmed.length < 6) {
+      setNotice({
+        kind: 'error',
+        text: 'Vui lòng nhập mật khẩu hiện tại và mã TOTP 6 số (hoặc mã khôi phục).',
+      });
+      return;
+    }
     setBusy(true);
     setNotice(null);
-    const trimmed = disableCode.trim();
     try {
       const res = await runWithStepUp('Tắt xác thực hai bước (TOTP)', () =>
         api<{ enabled: boolean }>('/auth/mfa/disable', {
           method: 'POST',
-          body: JSON.stringify(trimmed ? { code: trimmed } : {}),
+          body: JSON.stringify({ currentPassword: disablePassword, code: trimmed }),
         }),
       );
       if (!res) return;
       setDisableDialogOpen(false);
+      setDisablePassword('');
       setDisableCode('');
       setRecoveryCodes(null);
       setNotice({ kind: 'success', text: 'Đã tắt xác thực hai bước (MFA TOTP) cho tài khoản.' });
@@ -439,7 +455,9 @@ export function SecurityMfaPolicyTab({
           <div style={{ display: 'grid', gap: '14px' }}>
             <div className="admin-inline-bar">
               <div className="admin-tag-row">
-                <span className={`admin-tag ${mfa.enabled ? 'admin-tag-success' : 'admin-tag-warning'}`}>
+                <span
+                  className={`admin-tag ${mfa.enabled ? 'admin-tag-success' : 'admin-tag-warning'}`}
+                >
                   {mfa.enabled ? 'MFA TOTP: Đang bật' : 'MFA TOTP: Chưa bật'}
                 </span>
                 {mfa.requiredForRole && !mfa.enabled && (
@@ -448,7 +466,9 @@ export function SecurityMfaPolicyTab({
                 <span className="admin-tag admin-tag-muted">
                   Mã khôi phục còn lại: {mfa.recoveryCodesRemaining}
                 </span>
-                <span className={`admin-tag ${stepUpActive ? 'admin-tag-success' : 'admin-tag-muted'}`}>
+                <span
+                  className={`admin-tag ${stepUpActive ? 'admin-tag-success' : 'admin-tag-muted'}`}
+                >
                   {stepUpActive && mfa.stepUpValidUntil
                     ? `Step-up hiệu lực đến ${formatDateTimeShort(mfa.stepUpValidUntil)}`
                     : 'Step-up: Chưa xác thực'}
@@ -479,6 +499,7 @@ export function SecurityMfaPolicyTab({
                       className="button button-danger button-small"
                       disabled={busy}
                       onClick={() => {
+                        setDisablePassword('');
                         setDisableCode('');
                         setDisableDialogOpen(true);
                       }}
@@ -508,8 +529,12 @@ export function SecurityMfaPolicyTab({
                   gap: '12px',
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong>Bước 1: Quét mã QR hoặc nhập khóa bí mật vào ứng dụng Authenticator</strong>
+                <div
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                >
+                  <strong>
+                    Bước 1: Quét mã QR hoặc nhập khóa bí mật vào ứng dụng Authenticator
+                  </strong>
                   <button
                     type="button"
                     className="icon-button"
@@ -602,7 +627,11 @@ export function SecurityMfaPolicyTab({
                       onChange={(e) => setConfirmCode(e.target.value)}
                     />
                   </div>
-                  <button type="submit" className="button button-primary button-small" disabled={busy}>
+                  <button
+                    type="submit"
+                    className="button button-primary button-small"
+                    disabled={busy}
+                  >
                     <CheckCircle2 size={14} aria-hidden="true" />{' '}
                     {busy ? 'Đang kích hoạt...' : 'Xác nhận kích hoạt MFA'}
                   </button>
@@ -624,7 +653,11 @@ export function SecurityMfaPolicyTab({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <ShieldAlert size={18} style={{ color: 'var(--portal-warning)' }} aria-hidden="true" />
+                  <ShieldAlert
+                    size={18}
+                    style={{ color: 'var(--portal-warning)' }}
+                    aria-hidden="true"
+                  />
                   <strong>Bộ mã khôi phục 1 lần (chỉ hiển thị duy nhất lúc này)</strong>
                 </div>
                 <p className="admin-sub" style={{ margin: 0, color: 'var(--text)' }}>
@@ -1000,8 +1033,21 @@ export function SecurityMfaPolicyTab({
             hiện có.
           </p>
           <div className="admin-field">
+            <label htmlFor={`${idPrefix}-disable-mfa-password`}>Mật khẩu hiện tại</label>
+            <input
+              id={`${idPrefix}-disable-mfa-password`}
+              type="password"
+              autoComplete="current-password"
+              className="admin-input"
+              placeholder="Nhập mật khẩu đăng nhập"
+              required
+              value={disablePassword}
+              onChange={(e) => setDisablePassword(e.target.value)}
+            />
+          </div>
+          <div className="admin-field">
             <label htmlFor={`${idPrefix}-disable-mfa-code`}>
-              Mã TOTP 6 số hiện tại (nếu yêu cầu)
+              Mã TOTP 6 số hiện tại (hoặc mã khôi phục)
             </label>
             <input
               id={`${idPrefix}-disable-mfa-code`}
@@ -1010,6 +1056,7 @@ export function SecurityMfaPolicyTab({
               className="admin-input"
               placeholder="000000"
               maxLength={32}
+              required
               value={disableCode}
               onChange={(e) => setDisableCode(e.target.value)}
             />
