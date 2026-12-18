@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, Pause, Play, RotateCcw, Square, Upload, Volume2 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { buildControlVersionHeaders } from '@/exam-clients/shared/attempt-lock';
 
 const MAX_RECORDING_SECONDS = 300; // 5 minutes
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024; // 12 MB
@@ -14,10 +15,22 @@ const CANDIDATE_AUDIO_MIMES = [
   'audio/ogg',
 ] as const;
 
-function readStoredPlays(storageKey?: string): number {
-  if (!storageKey || typeof window === 'undefined') return 0;
+function resolveAudioPlaysStorageKey(storageKey?: string, userId?: string): string | undefined {
+  if (!storageKey) return undefined;
+  const trimmedKey = storageKey.trim();
+  if (!trimmedKey) return undefined;
+  const trimmedUser = userId?.trim();
+  if (trimmedUser && !trimmedKey.startsWith(`${trimmedUser}:`)) {
+    return `hsca-audio-plays:${trimmedUser}:${trimmedKey}`;
+  }
+  return `hsca-audio-plays:${trimmedKey}`;
+}
+
+function readStoredPlays(storageKey?: string, userId?: string): number {
+  const resolved = resolveAudioPlaysStorageKey(storageKey, userId);
+  if (!resolved || typeof window === 'undefined') return 0;
   try {
-    const raw = window.sessionStorage.getItem(`hsca-audio-plays:${storageKey}`);
+    const raw = window.sessionStorage.getItem(resolved);
     const parsed = raw ? Number.parseInt(raw, 10) : 0;
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   } catch {
@@ -25,10 +38,11 @@ function readStoredPlays(storageKey?: string): number {
   }
 }
 
-function writeStoredPlays(storageKey: string | undefined, count: number): void {
-  if (!storageKey || typeof window === 'undefined') return;
+function writeStoredPlays(storageKey: string | undefined, count: number, userId?: string): void {
+  const resolved = resolveAudioPlaysStorageKey(storageKey, userId);
+  if (!resolved || typeof window === 'undefined') return;
   try {
-    window.sessionStorage.setItem(`hsca-audio-plays:${storageKey}`, String(count));
+    window.sessionStorage.setItem(resolved, String(count));
   } catch {
     // Ignore storage quota or private-mode restriction
   }
@@ -51,16 +65,18 @@ export function HSCAListeningPlayer({
   title,
   maxPlays,
   storageKey,
+  userId,
   simulation = false,
 }: {
   src: string;
   title?: string;
   maxPlays?: number;
   storageKey?: string;
+  userId?: string;
   simulation?: boolean;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [plays, setPlays] = useState<number>(() => readStoredPlays(storageKey));
+  const [plays, setPlays] = useState<number>(() => readStoredPlays(storageKey, userId));
   const playsRef = useRef(plays);
   const activePlayRef = useRef(false);
   const [activeSession, setActiveSession] = useState(false);
@@ -70,7 +86,7 @@ export function HSCAListeningPlayer({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    const initial = readStoredPlays(storageKey);
+    const initial = readStoredPlays(storageKey, userId);
     playsRef.current = initial;
     setPlays(initial);
     activePlayRef.current = false;
@@ -79,11 +95,12 @@ export function HSCAListeningPlayer({
     setCurrentTime(0);
     setDuration(0);
     setError('');
-  }, [storageKey, src]);
+  }, [storageKey, userId, src]);
 
   const hasLimit = typeof maxPlays === 'number' && maxPlays > 0;
   const exhausted = hasLimit && !activeSession && plays >= maxPlays;
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const progressPercent =
+    duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
   function handleTogglePlay() {
     const audio = audioRef.current;
@@ -238,7 +255,7 @@ export function HSCAListeningPlayer({
               const next = playsRef.current + 1;
               playsRef.current = next;
               setPlays(next);
-              writeStoredPlays(storageKey, next);
+              writeStoredPlays(storageKey, next, userId);
             }
             setError('');
             setPlaying(true);
@@ -289,6 +306,7 @@ export function HSCAListeningPlayer({
 export function HSCASpeakingRecorder({
   attemptId,
   questionId,
+  controlVersion,
   value,
   disabled,
   maxDurationSec = MAX_RECORDING_SECONDS,
@@ -296,6 +314,7 @@ export function HSCASpeakingRecorder({
 }: {
   attemptId?: string;
   questionId?: string;
+  controlVersion?: number;
   value?: string;
   disabled?: boolean;
   maxDurationSec?: number;
@@ -498,6 +517,7 @@ export function HSCASpeakingRecorder({
       if (!mountedRef.current) return;
       const res = await api<{ url: string }>('/uploads/speaking-audio', {
         method: 'POST',
+        headers: buildControlVersionHeaders(controlVersion),
         signal:
           typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
             ? AbortSignal.timeout(60_000)
@@ -543,11 +563,7 @@ export function HSCASpeakingRecorder({
             onClick={() => void startRecording()}
           >
             <Mic size={14} aria-hidden="true" />{' '}
-            {starting
-              ? 'Đang mở micro...'
-              : localBlob || value
-                ? 'Ghi âm lại'
-                : 'Bắt đầu ghi âm'}
+            {starting ? 'Đang mở micro...' : localBlob || value ? 'Ghi âm lại' : 'Bắt đầu ghi âm'}
           </button>
         ) : (
           <button
@@ -567,8 +583,7 @@ export function HSCASpeakingRecorder({
             disabled={disabled || uploading || starting}
             onClick={() => void uploadRecording()}
           >
-            <Upload size={14} aria-hidden="true" />{' '}
-            {uploading ? 'Đang tải lên...' : 'Lưu bài nói'}
+            <Upload size={14} aria-hidden="true" /> {uploading ? 'Đang tải lên...' : 'Lưu bài nói'}
           </button>
         )}
 

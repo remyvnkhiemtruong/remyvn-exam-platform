@@ -2,8 +2,11 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
+    public details?: Record<string, unknown>,
   ) {
     super(message);
+    this.name = 'ApiError';
   }
 }
 
@@ -29,8 +32,21 @@ function isMutatingMethod(method?: string): boolean {
   return upper === 'POST' || upper === 'PATCH' || upper === 'PUT' || upper === 'DELETE';
 }
 
+function isAuthChallengePath(normalizedPath: string): boolean {
+  return (
+    normalizedPath === '/auth/challenges' || normalizedPath.startsWith('/auth/challenges/')
+  );
+}
+
 function isCsrfExemptPath(normalizedPath: string): boolean {
-  return normalizedPath === '/auth/login' || normalizedPath === '/auth/register-temp';
+  return (
+    normalizedPath === '/auth/login' ||
+    normalizedPath === '/auth/register-temp' ||
+    normalizedPath === '/auth/lookup-roster' ||
+    normalizedPath === '/auth/register-complete' ||
+    normalizedPath === '/auth/google/verify-url' ||
+    isAuthChallengePath(normalizedPath)
+  );
 }
 
 function isCsrfErrorMessage(message: string): boolean {
@@ -42,12 +58,28 @@ function isCsrfErrorMessage(message: string): boolean {
   );
 }
 
-function extractErrorMessage(data: unknown, fallback: string): string {
-  const msg =
+function extractErrorPayload(
+  data: unknown,
+  fallback: string,
+): { message: string; code?: string; details?: Record<string, unknown> } {
+  const errObj =
     data && typeof data === 'object' && 'error' in data
-      ? (data as { error?: { message?: unknown } }).error?.message
+      ? (data as { error?: unknown }).error
       : null;
-  return typeof msg === 'string' && msg.trim().length > 0 ? msg : fallback;
+  if (!errObj || typeof errObj !== 'object') {
+    return { message: fallback };
+  }
+  const rec = errObj as Record<string, unknown>;
+  const rawMsg = rec.message;
+  const message =
+    typeof rawMsg === 'string' && rawMsg.trim().length > 0 ? rawMsg : fallback;
+  const code =
+    typeof rec.code === 'string' && rec.code.trim().length > 0 ? rec.code.trim() : undefined;
+  const details =
+    rec.details && typeof rec.details === 'object' && !Array.isArray(rec.details)
+      ? (rec.details as Record<string, unknown>)
+      : undefined;
+  return { message, code, details };
 }
 
 function defaultTimeoutSignal(ms: number): AbortSignal | undefined {
@@ -151,8 +183,8 @@ export async function api<T>(path: string, options: ApiRequestInit = {}): Promis
   let data: unknown = await response.json().catch(() => null);
 
   if (!response.ok && response.status === 403 && needsCsrf) {
-    const initialMsg = extractErrorMessage(data, '');
-    if (isCsrfErrorMessage(initialMsg)) {
+    const initialErr = extractErrorPayload(data, '');
+    if (isCsrfErrorMessage(initialErr.message)) {
       const refreshed = await refreshCsrfToken();
       if (refreshed && !fetchOptions.signal?.aborted) {
         response = await execute();
@@ -162,15 +194,17 @@ export async function api<T>(path: string, options: ApiRequestInit = {}): Promis
   }
 
   if (!response.ok) {
-    if (
-      response.status === 401 &&
-      normalizedPath !== '/auth/login' &&
-      normalizedPath !== '/auth/me'
-    ) {
+    const errPayload = extractErrorPayload(data, 'Không thể kết nối hệ thống. Vui lòng thử lại.');
+    const skipUnauthorized =
+      normalizedPath === '/auth/login' ||
+      normalizedPath === '/auth/me' ||
+      normalizedPath === '/auth/google/verify-url' ||
+      isAuthChallengePath(normalizedPath) ||
+      (normalizedPath === '/auth/mfa/step-up' && errPayload.code === 'MFA_INVALID_CODE');
+    if (response.status === 401 && !skipUnauthorized) {
       unauthorizedHandler?.();
     }
-    const message = extractErrorMessage(data, 'Không thể kết nối hệ thống. Vui lòng thử lại.');
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, errPayload.message, errPayload.code, errPayload.details);
   }
 
   return data as T;

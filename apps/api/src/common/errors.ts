@@ -47,6 +47,22 @@ function normalizeHttpDetailMessage(status: number, detail: unknown): string {
   return raw.trim() || 'Có lỗi máy chủ. Vui lòng thử lại.';
 }
 
+function extractHttpErrorExtras(detail: unknown): {
+  code?: string;
+  details?: Record<string, unknown>;
+} {
+  if (!detail || typeof detail !== 'object') return {};
+  const obj = detail as Record<string, unknown>;
+  const out: { code?: string; details?: Record<string, unknown> } = {};
+  if (typeof obj.code === 'string' && /^[A-Z0-9_]{2,64}$/.test(obj.code)) {
+    out.code = obj.code;
+  }
+  if (obj.details && typeof obj.details === 'object' && !Array.isArray(obj.details)) {
+    out.details = obj.details as Record<string, unknown>;
+  }
+  return out;
+}
+
 @Catch()
 export class ApiErrorFilter implements ExceptionFilter {
   catch(error: unknown, host: ArgumentsHost) {
@@ -110,8 +126,15 @@ export class ApiErrorFilter implements ExceptionFilter {
       };
       console.error(JSON.stringify(errObj));
     }
-    response
-      .status(status)
-      .json({ error: { status, message }, serverTime: new Date().toISOString() });
+    const extras = error instanceof HttpException ? extractHttpErrorExtras(detail) : {};
+    response.status(status).json({
+      error: {
+        status,
+        message,
+        ...(extras.code ? { code: extras.code } : {}),
+        ...(extras.details ? { details: extras.details } : {}),
+      },
+      serverTime: new Date().toISOString(),
+    });
   }
 }

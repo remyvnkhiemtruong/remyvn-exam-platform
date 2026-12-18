@@ -6,6 +6,12 @@ import { BookOpen, KeyRound, Menu, Moon, Sun, X, LogOut } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useUser } from '@/components/providers';
 import { ApiError, api, setCsrfToken } from '@/lib/api';
+import {
+  clearSharedDeviceLocalState,
+  isSharedDeviceSession,
+  markSharedDeviceSession,
+} from '@/lib/device-crypto';
+import { clearUserDrafts } from '@/exam-clients/shared/draft-storage';
 import { site } from '@/lib/site';
 import { FirstLoginPasswordModal } from '@/components/first-login-password-modal';
 import { GoogleLinkModal } from '@/components/google-link-modal';
@@ -70,7 +76,16 @@ export function SiteShell({
     [error, setError] = useState(''),
     [linkSuccess, setLinkSuccess] = useState(false),
     [passwordChangedNotice, setPasswordChangedNotice] = useState(false),
-    [changePasswordOpen, setChangePasswordOpen] = useState(false);
+    [changePasswordOpen, setChangePasswordOpen] = useState(false),
+    [sharedDeviceActive, setSharedDeviceActive] = useState(false);
+
+  useEffect(() => {
+    const active = Boolean(user.data?.sharedDevice) || isSharedDeviceSession();
+    setSharedDeviceActive(active);
+    if (user.data?.sharedDevice) {
+      markSharedDeviceSession(true);
+    }
+  }, [user.data?.sharedDevice]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -196,20 +211,36 @@ export function SiteShell({
     }, 5000);
   }
 
+  async function cleanupAfterLogout(currentUserId?: string) {
+    const isShared = Boolean(user.data?.sharedDevice) || isSharedDeviceSession();
+    try {
+      if (isShared) {
+        await clearSharedDeviceLocalState();
+      } else if (currentUserId) {
+        await clearUserDrafts(currentUserId);
+      }
+    } catch {
+      // Never block logout redirect when browser storage is restricted
+    }
+  }
+
   async function logout() {
     if (loggingOut) return;
     setLoggingOut(true);
     setError('');
+    const currentUserId = user.data?.id;
     const logoutTarget = maintenanceMode ? '/admin' : '/login';
     try {
       await api('/auth/logout', { method: 'POST', body: '{}' });
       setCsrfToken('');
       client.clear();
+      await cleanupAfterLogout(currentUserId);
       location.replace(logoutTarget);
     } catch (e) {
       if (e instanceof ApiError && (e.status === 401 || e.status === 403 || e.status === 503)) {
         setCsrfToken('');
         client.clear();
+        await cleanupAfterLogout(currentUserId);
         location.replace(logoutTarget);
         return;
       }
@@ -369,6 +400,21 @@ export function SiteShell({
             </button>
             {user.isPending ? null : user.data ? (
               <>
+                {sharedDeviceActive && (
+                  <span
+                    className="status-badge"
+                    data-testid="shared-device-badge"
+                    title="Đang đăng nhập ở chế độ máy dùng chung — dữ liệu nháp sẽ được xóa khi đăng xuất"
+                    style={{
+                      background: 'var(--portal-warning-bg)',
+                      color: 'var(--portal-warning)',
+                      borderColor: 'var(--portal-warning-border)',
+                      fontSize: '0.72rem',
+                    }}
+                  >
+                    Máy dùng chung
+                  </span>
+                )}
                 {isStaff ? (
                   <span className="account-name">{user.data.fullName}</span>
                 ) : (

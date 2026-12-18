@@ -7,8 +7,9 @@ import { api } from '@/lib/api';
 import { Empty, Failure } from '@/components/common';
 import { EnrollmentStatusBanner } from '@/components/enrollment-status-banner';
 import { useEffect, useState } from 'react';
-import { ArrowRight, ShieldAlert } from 'lucide-react';
+import { ArrowRight, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { formatDateTimeShort } from '@/lib/format';
+import { StudentSecurityPanel } from '@/features/student/student-security-panel';
 import type { AttemptStatus, Mode } from '@/lib/types';
 import {
   ATTEMPT_STATUS_LABELS,
@@ -33,6 +34,7 @@ type StudentAttemptItem = {
 };
 
 export default function Student() {
+  const [section, setSection] = useState<'attempts' | 'security'>('attempts');
   const [filter, setFilter] = useState('ALL');
   const router = useRouter();
   const user = useUser();
@@ -42,6 +44,23 @@ export default function Student() {
   useEffect(() => {
     if (isStaff) router.replace('/admin');
   }, [isStaff, router]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const raw = new URLSearchParams(window.location.search).get('section');
+    if (raw === 'security') setSection('security');
+    else if (raw === 'attempts') setSection('attempts');
+  }, []);
+
+  function selectSection(next: 'attempts' | 'security') {
+    setSection(next);
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    if (next === 'attempts') sp.delete('section');
+    else sp.set('section', next);
+    const qs = sp.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  }
 
   const attempts = useQuery({
     queryKey: ['my-attempts'],
@@ -184,127 +203,161 @@ export default function Student() {
             </div>
           )}
 
-          <div style={{ marginBottom: '12px' }}>
-            <h2 style={{ margin: '0 0 10px', fontSize: '1.1rem' }}>Bài làm gần đây</h2>
-            {allAttempts.length > 0 && (
-              <div className="portal-tabs" role="tablist" aria-label="Lọc bài làm">
-                {(
-                  [
-                    ['ALL', `Tất cả (${allAttempts.length})`],
-                    ['IN_PROGRESS', `Đang làm (${inProgressCount})`],
-                    ['FINISHED', `Đã kết thúc (${finishedCount})`],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="tab"
-                    className="portal-tab"
-                    aria-selected={filter === value}
-                    onClick={() => setFilter(value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
+          <div
+            className="portal-tabs"
+            role="tablist"
+            aria-label="Mục hồ sơ học sinh"
+            style={{ marginBottom: '18px' }}
+          >
+            <button
+              type="button"
+              role="tab"
+              className="portal-tab"
+              aria-selected={section === 'attempts'}
+              onClick={() => selectSection('attempts')}
+            >
+              Bài làm gần đây{allAttempts.length > 0 ? ` (${allAttempts.length})` : ''}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="portal-tab"
+              data-testid="student-security-tab"
+              aria-selected={section === 'security'}
+              onClick={() => selectSection('security')}
+            >
+              <ShieldCheck size={15} aria-hidden="true" style={{ marginRight: '5px' }} />
+              Thiết bị &amp; Bảo mật
+            </button>
           </div>
 
-          {attempts.error ? (
-            <Failure message={attempts.error.message} onRetry={() => void attempts.refetch()} />
-          ) : attempts.isPending ? (
-            <div className="skeleton-list" role="status" aria-label="Đang tải bài làm">
-              <div className="skeleton-row" />
-              <div className="skeleton-row" />
-            </div>
-          ) : allAttempts.length ? (
-            visibleAttempts.length ? (
-              visibleAttempts.map((a) => {
-                const displayTitle = a.examTitle || a.title || 'Bài thi';
-                const modeLabel = a.mode ? (MODE_LABELS[a.mode] ?? a.mode) : null;
-                const hasScore =
-                  a.status !== 'IN_PROGRESS' &&
-                  typeof a.score === 'number' &&
-                  typeof a.maxPoints === 'number';
-                return (
-                  <article className="attempt-item" key={a.id}>
-                    <div>
-                      <h3>{displayTitle}</h3>
-                      <p
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          alignItems: 'center',
-                          gap: '6px 8px',
-                        }}
-                      >
-                        <span>
-                          {[
-                            formatExamCode(a.typeCode),
-                            a.subjectName,
-                            modeLabel,
-                            formatDateTimeShort(a.startedAt),
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
-                        {a.pendingManual ? (
-                          <span className="status-badge status-badge-warning">
-                            Chờ chấm bài tự luận
-                          </span>
-                        ) : (
-                          <span
-                            className={`status-badge ${
-                              a.status === 'IN_PROGRESS'
-                                ? 'status-badge-progress'
-                                : 'status-badge-done'
-                            }`}
-                          >
-                            {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
-                          </span>
-                        )}
-                        {hasScore && (
-                          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
-                            {a.score} / {a.maxPoints} điểm
-                          </strong>
-                        )}
-                      </p>
-                    </div>
-                    <Link
-                      className="text-link"
-                      href={`/${(a.typeCode ?? 'VSAT').toLowerCase()}/${a.status === 'IN_PROGRESS' ? 'exam-room' : 'results'}/${a.id}`}
-                    >
-                      {a.status === 'IN_PROGRESS' ? 'Tiếp tục làm bài' : 'Xem kết quả'}
-                      <ArrowRight size={16} aria-hidden="true" />
-                    </Link>
-                  </article>
-                );
-              })
-            ) : (
-              <Empty
-                title="Chưa có bài làm ở trạng thái này"
-                description="Chuyển bộ lọc để xem toàn bộ lịch sử làm bài."
-                action={
-                  <button
-                    type="button"
-                    className="button button-secondary button-small"
-                    onClick={() => setFilter('ALL')}
-                  >
-                    Xem tất cả
-                  </button>
-                }
-              />
-            )
+          {section === 'security' ? (
+            <StudentSecurityPanel />
           ) : (
-            <Empty
-              title="Bạn chưa làm bài nào"
-              description="Theo dõi lịch kỳ thi để bắt đầu lượt làm bài."
-              action={
-                <Link className="button button-primary" href="/contests">
-                  Xem lịch kỳ thi
-                </Link>
-              }
-            />
+            <>
+              <div style={{ marginBottom: '12px' }}>
+                <h2 style={{ margin: '0 0 10px', fontSize: '1.1rem' }}>Bài làm gần đây</h2>
+                {allAttempts.length > 0 && (
+                  <div className="portal-tabs" role="tablist" aria-label="Lọc bài làm">
+                    {(
+                      [
+                        ['ALL', `Tất cả (${allAttempts.length})`],
+                        ['IN_PROGRESS', `Đang làm (${inProgressCount})`],
+                        ['FINISHED', `Đã kết thúc (${finishedCount})`],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        className="portal-tab"
+                        aria-selected={filter === value}
+                        onClick={() => setFilter(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {attempts.error ? (
+                <Failure message={attempts.error.message} onRetry={() => void attempts.refetch()} />
+              ) : attempts.isPending ? (
+                <div className="skeleton-list" role="status" aria-label="Đang tải bài làm">
+                  <div className="skeleton-row" />
+                  <div className="skeleton-row" />
+                </div>
+              ) : allAttempts.length ? (
+                visibleAttempts.length ? (
+                  visibleAttempts.map((a) => {
+                    const displayTitle = a.examTitle || a.title || 'Bài thi';
+                    const modeLabel = a.mode ? (MODE_LABELS[a.mode] ?? a.mode) : null;
+                    const hasScore =
+                      a.status !== 'IN_PROGRESS' &&
+                      typeof a.score === 'number' &&
+                      typeof a.maxPoints === 'number';
+                    return (
+                      <article className="attempt-item" key={a.id}>
+                        <div>
+                          <h3>{displayTitle}</h3>
+                          <p
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: '6px 8px',
+                            }}
+                          >
+                            <span>
+                              {[
+                                formatExamCode(a.typeCode),
+                                a.subjectName,
+                                modeLabel,
+                                formatDateTimeShort(a.startedAt),
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                            {a.pendingManual ? (
+                              <span className="status-badge status-badge-warning">
+                                Chờ chấm bài tự luận
+                              </span>
+                            ) : (
+                              <span
+                                className={`status-badge ${
+                                  a.status === 'IN_PROGRESS'
+                                    ? 'status-badge-progress'
+                                    : 'status-badge-done'
+                                }`}
+                              >
+                                {ATTEMPT_STATUS_LABELS[a.status] ?? a.status}
+                              </span>
+                            )}
+                            {hasScore && (
+                              <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                {a.score} / {a.maxPoints} điểm
+                              </strong>
+                            )}
+                          </p>
+                        </div>
+                        <Link
+                          className="text-link"
+                          href={`/${(a.typeCode ?? 'VSAT').toLowerCase()}/${a.status === 'IN_PROGRESS' ? 'exam-room' : 'results'}/${a.id}`}
+                        >
+                          {a.status === 'IN_PROGRESS' ? 'Tiếp tục làm bài' : 'Xem kết quả'}
+                          <ArrowRight size={16} aria-hidden="true" />
+                        </Link>
+                      </article>
+                    );
+                  })
+                ) : (
+                  <Empty
+                    title="Chưa có bài làm ở trạng thái này"
+                    description="Chuyển bộ lọc để xem toàn bộ lịch sử làm bài."
+                    action={
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        onClick={() => setFilter('ALL')}
+                      >
+                        Xem tất cả
+                      </button>
+                    }
+                  />
+                )
+              ) : (
+                <Empty
+                  title="Bạn chưa làm bài nào"
+                  description="Theo dõi lịch kỳ thi để bắt đầu lượt làm bài."
+                  action={
+                    <Link className="button button-primary" href="/contests">
+                      Xem lịch kỳ thi
+                    </Link>
+                  }
+                />
+              )}
+            </>
           )}
         </>
       )}

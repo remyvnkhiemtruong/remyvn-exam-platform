@@ -9,15 +9,34 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import type { GoogleEmailAuditResponse } from '../../../../packages/types/src/index.ts';
+import {
+  generateDeviceToken,
+  hashDeviceTokenForUser,
+  parseBrowserAndOsFromUserAgent,
+  readChallengeTokenCookie,
+  readDeviceTokenCookie,
+  setDeviceCookie,
+  verifyChallengeCookieToken,
+} from '../auth/device-cookie.util.ts';
+import {
+  GoogleJwksCache,
+  matchesExpectedGoogleSub,
+  resolveGoogleOidcEndpoints,
+} from '../auth/oidc-verify.util.ts';
 import { DbService } from '../common/db.service.ts';
 import { decryptSecretToken, encryptSecretToken } from '../common/crypto.ts';
 import { redactLogText } from '../common/redact.ts';
 import { digest } from '../common/security.ts';
+import { SecurityMonitoringService } from '../security/security-monitoring.service.ts';
+import { SecurityPolicyService } from '../security/security-policy.service.ts';
+import { SecurityStoreService } from '../security/security-store.service.ts';
 import {
   computeAttendanceStatus,
   computeEffectiveSessionStatus,
@@ -28,6 +47,12 @@ import {
   type ClassStudentCandidate,
   type TimeInterval,
 } from './attendance-utils.ts';
+import {
+  buildGoogleEmailAuditResponse,
+  isGoogleStrictVerifiedEmailOnlyEnabled,
+  selectEffectiveGoogleEmails,
+  type GoogleEmailAuditQuery,
+} from './email-policy.util.ts';
 
 const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
@@ -71,7 +96,16 @@ function getGoogleConfig() {
   };
 }
 
-type OAuthPurpose = 'ADMIN_INTEGRATION' | 'USER_LINK';
+type OAuthPurpose = 'ADMIN_INTEGRATION' | 'USER_LINK' | 'AUTH_CHALLENGE_VERIFY';
+
+export type ChallengeGoogleVerifyHook = (result: {
+  challengeId: string;
+  userId: string;
+  matched: boolean;
+  verifiedSub?: string;
+  verifiedEmail?: string;
+  reason?: 'mismatch' | 'error' | 'not_linked';
+}) => Promise<void>;
 
 function sanitizeNextPath(raw?: string): string {
   const trimmed = (raw ?? '').trim();
@@ -94,6 +128,7 @@ function signState(
   purpose: OAuthPurpose,
   secret: string,
   nextPath?: string,
+  challengeId?: string,
 ): string {
   const payload = Buffer.from(
     JSON.stringify({
@@ -101,6 +136,7 @@ function signState(
       nonce,
       purpose,
       ...(nextPath ? { nextPath } : {}),
+      ...(challengeId ? { challengeId } : {}),
       exp: Date.now() + OAUTH_STATE_TTL_MS,
     }),
   ).toString('base64url');
@@ -111,7 +147,13 @@ function signState(
 function verifyState(
   state: string,
   secret: string,
-): { actorId: string; nonce: string; purpose: OAuthPurpose; nextPath: string } {
+): {
+  actorId: string;
+  nonce: string;
+  purpose: OAuthPurpose;
+  nextPath: string;
+  challengeId?: string;
+} {
   const parts = state.split('.');
   if (parts.length !== 2) throw new UnauthorizedException('Tham số xác thực Google không hợp lệ.');
   const [payload, sig] = parts as [string, string];
@@ -137,23 +179,29 @@ function verifyState(
   ) {
     throw new UnauthorizedException('Dữ liệu xác thực Google không hợp lệ.');
   }
-  const { actorId, nonce, exp, purpose, nextPath } = parsed as {
+  const { actorId, nonce, exp, purpose, nextPath, challengeId } = parsed as {
     actorId: string;
     nonce: string;
     exp: number;
     purpose?: string;
     nextPath?: string;
+    challengeId?: string;
   };
   if (!actorId || !nonce || exp < Date.now()) {
     throw new UnauthorizedException('Phiên kết nối Google đã hết hạn, vui lòng thử lại.');
   }
   const resolvedPurpose: OAuthPurpose =
-    purpose === 'USER_LINK' ? 'USER_LINK' : 'ADMIN_INTEGRATION';
+    purpose === 'USER_LINK'
+      ? 'USER_LINK'
+      : purpose === 'AUTH_CHALLENGE_VERIFY'
+        ? 'AUTH_CHALLENGE_VERIFY'
+        : 'ADMIN_INTEGRATION';
   return {
     actorId,
     nonce,
     purpose: resolvedPurpose,
     nextPath: sanitizeNextPath(nextPath),
+    ...(typeof challengeId === 'string' && challengeId.trim() ? { challengeId: challengeId.trim() } : {}),
   };
 }
 
@@ -233,13 +281,39 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
   private sessionLocks = new Map<string, Promise<unknown>>();
   private pendingStates = new Map<
     string,
-    { actorId: string; purpose: OAuthPurpose; nextPath: string; exp: number }
+    {
+      actorId: string;
+      purpose: OAuthPurpose;
+      nextPath: string;
+      exp: number;
+      challengeId?: string;
+      oidcNonce?: string;
+      challengeCookieHash?: string;
+    }
   >();
   private meetEmailCache = new Map<string, { emails: string[]; exp: number }>();
   private lastAutoAttendanceAttemptMs = new Map<string, number>();
+  private jwksCache = new GoogleJwksCache();
+  private challengeVerifyHook: ChallengeGoogleVerifyHook | null = null;
   private logger = new Logger(GoogleService.name);
 
-  constructor(@Inject(DbService) private db: DbService) {}
+  constructor(
+    @Inject(DbService) private db: DbService,
+    @Optional() @Inject(SecurityPolicyService) private policy?: SecurityPolicyService,
+    @Optional() @Inject(SecurityStoreService) private securityStore?: SecurityStoreService,
+    @Optional()
+    @Inject(SecurityMonitoringService)
+    private securityMonitoring?: SecurityMonitoringService,
+  ) {}
+
+  registerChallengeVerifyHook(hook: ChallengeGoogleVerifyHook | null) {
+    this.challengeVerifyHook = hook;
+  }
+
+  private isStrictVerifiedEmailOnly(): boolean {
+    if (this.policy) return this.policy.isStrictVerifiedGoogleEmailOnly();
+    return isGoogleStrictVerifiedEmailOnlyEnabled();
+  }
 
   private computeSafeEffectiveEndMs(
     session: { endsAt: Date; actualEndedAt: Date | null; teacherInMeet: boolean },
@@ -1087,6 +1161,11 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         if (verified.purpose === 'USER_LINK') {
           return this.appendQueryParam(cfg.webOrigin, verified.nextPath, 'google_link', reason);
         }
+        if (verified.purpose === 'AUTH_CHALLENGE_VERIFY') {
+          const qs = new URLSearchParams({ google_verify: reason });
+          if (verified.challengeId) qs.set('challenge', verified.challengeId);
+          return `${cfg.webOrigin}/login?${qs.toString()}`;
+        }
       } catch {
         // Fall through to admin fallback if state cannot be verified
       }
@@ -1094,7 +1173,17 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     return `${cfg.webOrigin}/admin?google=${reason}`;
   }
 
-  private allocatePendingNonce(actorId: string, purpose: OAuthPurpose, nextPath: string, res: Response) {
+  private allocatePendingNonce(
+    actorId: string,
+    purpose: OAuthPurpose,
+    nextPath: string,
+    res: Response,
+    extra: {
+      challengeId?: string;
+      oidcNonce?: string;
+      challengeCookieHash?: string;
+    } = {},
+  ) {
     const now = Date.now();
     for (const [k, v] of this.pendingStates) {
       if (v.exp < now) this.pendingStates.delete(k);
@@ -1104,7 +1193,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       if (oldest) this.pendingStates.delete(oldest);
     }
     const nonce = randomBytes(24).toString('base64url');
-    this.pendingStates.set(nonce, { actorId, purpose, nextPath, exp: now + OAUTH_STATE_TTL_MS });
+    this.pendingStates.set(nonce, {
+      actorId,
+      purpose,
+      nextPath,
+      exp: now + OAUTH_STATE_TTL_MS,
+      ...extra,
+    });
     res.cookie(OAUTH_STATE_COOKIE, nonce, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
@@ -1122,6 +1217,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         'Máy chủ chưa cấu hình GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET.',
       );
     }
+    const endpoints = resolveGoogleOidcEndpoints();
     const nonce = this.allocatePendingNonce(actorId, 'ADMIN_INTEGRATION', '/admin', res);
     const state = signState(actorId, nonce, 'ADMIN_INTEGRATION', cfg.stateSecret, '/admin');
     const params = new URLSearchParams({
@@ -1133,7 +1229,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       prompt: 'consent',
       state,
     });
-    return { url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` };
+    return { url: `${endpoints.authUrl}?${params.toString()}` };
   }
 
   /**
@@ -1160,8 +1256,10 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         'Tài khoản đã được liên kết Google trước đó. Vui lòng liên hệ quản trị viên nếu cần thay đổi.',
       );
     }
+    const endpoints = resolveGoogleOidcEndpoints();
     const safeNext = sanitizeNextPath(nextPath);
-    const nonce = this.allocatePendingNonce(actorId, 'USER_LINK', safeNext, res);
+    const oidcNonce = randomBytes(24).toString('base64url');
+    const nonce = this.allocatePendingNonce(actorId, 'USER_LINK', safeNext, res, { oidcNonce });
     const state = signState(actorId, nonce, 'USER_LINK', cfg.stateSecret, safeNext);
     const params = new URLSearchParams({
       client_id: cfg.clientId,
@@ -1169,9 +1267,77 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       response_type: 'code',
       scope: 'openid email profile',
       prompt: 'select_account',
+      nonce: oidcNonce,
       state,
     });
-    return { url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` };
+    return { url: `${endpoints.authUrl}?${params.toString()}` };
+  }
+
+  /**
+   * Builds an OIDC identity re-verification URL for an unauthenticated login `AuthChallenge`
+   * (strictly separated from first-time `USER_LINK`). Requires an already-linked `googleAccountId`
+   * and binds the OAuth round-trip to both an HTTP-only CSRF nonce cookie and `challengeCookieHash`.
+   */
+  async buildChallengeVerifyUrl(params: {
+    userId: string;
+    challengeId: string;
+    challengeCookieHash: string;
+    nextPath?: string;
+    res: Response;
+  }): Promise<{ url: string; oidcNonce: string }> {
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) {
+      throw new BadRequestException({
+        code: 'GOOGLE_NOT_CONFIGURED',
+        message: 'Máy chủ chưa cấu hình Google OAuth để xác minh danh tính thiết bị mới.',
+      });
+    }
+    const actor = await this.db.user.findUnique({
+      where: { id: params.userId },
+      select: { active: true, googleAccountId: true },
+    });
+    if (!actor || !actor.active) {
+      throw new UnauthorizedException('Tài khoản không hợp lệ hoặc đã bị khóa.');
+    }
+    if (!actor.googleAccountId) {
+      throw new BadRequestException({
+        code: 'GOOGLE_NOT_LINKED',
+        message: 'Tài khoản chưa liên kết Google nên không thể tự xác minh thiết bị mới.',
+      });
+    }
+
+    const endpoints = resolveGoogleOidcEndpoints();
+    const safeNext = sanitizeNextPath(params.nextPath);
+    const oidcNonce = randomBytes(24).toString('base64url');
+    const nonce = this.allocatePendingNonce(
+      params.userId,
+      'AUTH_CHALLENGE_VERIFY',
+      safeNext,
+      params.res,
+      {
+        challengeId: params.challengeId,
+        oidcNonce,
+        challengeCookieHash: params.challengeCookieHash,
+      },
+    );
+    const state = signState(
+      params.userId,
+      nonce,
+      'AUTH_CHALLENGE_VERIFY',
+      cfg.stateSecret,
+      safeNext,
+      params.challengeId,
+    );
+    const qs = new URLSearchParams({
+      client_id: cfg.clientId,
+      redirect_uri: cfg.redirectUri,
+      response_type: 'code',
+      scope: 'openid email profile',
+      prompt: 'select_account',
+      nonce: oidcNonce,
+      state,
+    });
+    return { url: `${endpoints.authUrl}?${qs.toString()}`, oidcNonce };
   }
 
   async handleCallback(
@@ -1181,6 +1347,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     res: Response,
   ): Promise<{ redirectTo: string }> {
     const cfg = getGoogleConfig();
+    const endpoints = resolveGoogleOidcEndpoints();
     res.clearCookie(OAUTH_STATE_COOKIE, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
@@ -1191,7 +1358,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       return { redirectTo: `${cfg.webOrigin}/admin?google=not_configured` };
     }
 
-    const { actorId, nonce, purpose, nextPath } = verifyState(state, cfg.stateSecret);
+    const { actorId, nonce, purpose, nextPath, challengeId } = verifyState(state, cfg.stateSecret);
     const cookieNonce =
       typeof req.cookies?.[OAUTH_STATE_COOKIE] === 'string'
         ? req.cookies[OAUTH_STATE_COOKIE]
@@ -1211,7 +1378,184 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       if (purpose === 'USER_LINK') {
         return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
       }
+      if (purpose === 'AUTH_CHALLENGE_VERIFY') {
+        const qs = new URLSearchParams({ google_verify: 'error' });
+        if (challengeId) qs.set('challenge', challengeId);
+        return { redirectTo: `${cfg.webOrigin}/login?${qs.toString()}` };
+      }
       throw new UnauthorizedException('Phiên xác thực Google không hợp lệ hoặc đã được sử dụng.');
+    }
+
+    // AUTH_CHALLENGE_VERIFY flow: runs BEFORE an exam_session exists, bound via HTTP-only
+    // exam_auth_challenge cookie + OIDC ID token cryptographic JWKS verification + strict sub match.
+    // NEVER overwrites user.googleAccountId or user.googleEmail!
+    if (purpose === 'AUTH_CHALLENGE_VERIFY') {
+      const boundChallengeId = stored.challengeId || challengeId || '';
+      const buildChallengeRedirect = (status: 'ok' | 'mismatch' | 'error') => {
+        const qs = new URLSearchParams({ google_verify: status });
+        if (boundChallengeId) qs.set('challenge', boundChallengeId);
+        return `${cfg.webOrigin}/login?${qs.toString()}`;
+      };
+
+      const rawChallengeCookie = readChallengeTokenCookie(req);
+      if (
+        !boundChallengeId ||
+        !stored.oidcNonce ||
+        !stored.challengeCookieHash ||
+        !verifyChallengeCookieToken(rawChallengeCookie, stored.challengeCookieHash)
+      ) {
+        return { redirectTo: buildChallengeRedirect('error') };
+      }
+
+      const actor = await this.db.user.findUnique({
+        where: { id: actorId },
+        select: { id: true, active: true, googleAccountId: true, googleEmail: true },
+      });
+      if (!actor?.active || !actor.googleAccountId) {
+        await this.challengeVerifyHook?.({
+          challengeId: boundChallengeId,
+          userId: actorId,
+          matched: false,
+          reason: 'not_linked',
+        });
+        return { redirectTo: buildChallengeRedirect('error') };
+      }
+
+      const tokenRes = await googleFetchJson<{
+        access_token?: string;
+        id_token?: string;
+        error?: string;
+      }>(endpoints.tokenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+          redirect_uri: cfg.redirectUri,
+          grant_type: 'authorization_code',
+        }),
+      });
+      if (!tokenRes.ok || !tokenRes.data.id_token) {
+        await this.challengeVerifyHook?.({
+          challengeId: boundChallengeId,
+          userId: actorId,
+          matched: false,
+          reason: 'error',
+        });
+        return { redirectTo: buildChallengeRedirect('error') };
+      }
+
+      let identity: Awaited<ReturnType<GoogleJwksCache['verifyIdToken']>>;
+      try {
+        identity = await this.jwksCache.verifyIdToken(tokenRes.data.id_token, {
+          expectedAudience: cfg.clientId,
+          expectedNonce: stored.oidcNonce,
+          requireVerifiedEmail: true,
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Google OIDC ID token verification failed for challenge ${boundChallengeId}: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
+        );
+        await this.db.auditLog
+          .create({
+            data: {
+              userId: actorId,
+              event: 'GOOGLE_REVERIFY_TOKEN_INVALID',
+              resourceId: boundChallengeId,
+              metadata: { challengeId: boundChallengeId },
+            },
+          })
+          .catch(() => {});
+        await this.securityStore?.recordAuthChallengeFailure(boundChallengeId, actorId).catch(() => {});
+        void this.securityMonitoring
+          ?.recordAndEvaluateSignal({
+            userId: actorId,
+            signalType: 'VERIFY_FAILURE_BURST',
+            ip: (req.ip || req.socket?.remoteAddress || '').trim() || null,
+            metadata: { source: 'GOOGLE_OIDC_TOKEN_INVALID', challengeId: boundChallengeId },
+          })
+          .catch(() => {});
+        await this.challengeVerifyHook?.({
+          challengeId: boundChallengeId,
+          userId: actorId,
+          matched: false,
+          reason: 'error',
+        });
+        return { redirectTo: buildChallengeRedirect('error') };
+      }
+
+      if (!matchesExpectedGoogleSub(identity.sub, actor.googleAccountId)) {
+        // CRITICAL SECURITY INVARIANT: NEVER overwrite linked googleAccountId/googleEmail on mismatch!
+        await this.db.auditLog
+          .create({
+            data: {
+              userId: actorId,
+              event: 'GOOGLE_REVERIFY_MISMATCH',
+              resourceId: boundChallengeId,
+              metadata: { challengeId: boundChallengeId },
+            },
+          })
+          .catch(() => {});
+        await this.securityStore?.recordAuthChallengeFailure(boundChallengeId, actorId).catch(() => {});
+        await this.securityStore
+          ?.updateAuthChallengeProgress({
+            challengeId: boundChallengeId,
+            userId: actorId,
+            metadataMerge: {
+              googleVerifyStatus: 'mismatch',
+              lastErrorCode: 'GOOGLE_ACCOUNT_MISMATCH',
+            },
+          })
+          .catch(() => {});
+        void this.securityMonitoring
+          ?.recordAndEvaluateSignal({
+            userId: actorId,
+            signalType: 'VERIFY_FAILURE_BURST',
+            ip: (req.ip || req.socket?.remoteAddress || '').trim() || null,
+            metadata: { source: 'GOOGLE_ACCOUNT_MISMATCH', challengeId: boundChallengeId },
+          })
+          .catch(() => {});
+        await this.challengeVerifyHook?.({
+          challengeId: boundChallengeId,
+          userId: actorId,
+          matched: false,
+          reason: 'mismatch',
+        });
+        return { redirectTo: buildChallengeRedirect('mismatch') };
+      }
+
+      const verifiedAt = new Date();
+      await this.db.auditLog
+        .create({
+          data: {
+            userId: actorId,
+            event: 'GOOGLE_REVERIFY_SUCCESS',
+            resourceId: boundChallengeId,
+            metadata: { challengeId: boundChallengeId, googleEmail: identity.email },
+          },
+        })
+        .catch(() => {});
+      await this.securityStore
+        ?.updateAuthChallengeProgress({
+          challengeId: boundChallengeId,
+          userId: actorId,
+          googleVerifiedAt: verifiedAt,
+          metadataMerge: {
+            googleVerifyStatus: 'ok',
+            verifiedGoogleEmail: identity.email,
+            lastErrorCode: null,
+          },
+        })
+        .catch(() => {});
+      await this.challengeVerifyHook?.({
+        challengeId: boundChallengeId,
+        userId: actorId,
+        matched: true,
+        verifiedSub: identity.sub,
+        verifiedEmail: identity.email,
+      });
+      return { redirectTo: buildChallengeRedirect('ok') };
     }
 
     // Verify browser's active exam_session cookie matches actorId (prevents cross-session OAuth fixation)
@@ -1225,10 +1569,11 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }
     const activeSession = await this.db.session.findUnique({
       where: { tokenHash: digest(sessionRaw) },
-      select: { userId: true, expiresAt: true },
+      select: { id: true, userId: true, expiresAt: true, revokedAt: true, isSharedDevice: true },
     });
     if (
       !activeSession ||
+      activeSession.revokedAt != null ||
       activeSession.expiresAt.getTime() <= Date.now() ||
       activeSession.userId !== actorId
     ) {
@@ -1263,8 +1608,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
       const tokenRes = await googleFetchJson<{
         access_token?: string;
+        id_token?: string;
         error?: string;
-      }>('https://oauth2.googleapis.com/token', {
+      }>(endpoints.tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -1275,20 +1621,39 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           grant_type: 'authorization_code',
         }),
       });
-      if (!tokenRes.ok || !tokenRes.data.access_token) {
+      if (!tokenRes.ok || (!tokenRes.data.access_token && !tokenRes.data.id_token)) {
         return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
       }
 
-      const userInfoRes = await googleFetchJson<{
-        id?: string;
-        email?: string;
-        verified_email?: boolean;
-      }>('https://www.googleapis.com/oauth2/v2/userinfo', {
-        headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
-      });
-      const googleId = userInfoRes.ok ? userInfoRes.data.id?.trim() : undefined;
-      const email = userInfoRes.ok ? userInfoRes.data.email?.trim().toLowerCase() : undefined;
-      if (!googleId || !email || userInfoRes.data.verified_email !== true) {
+      let googleId: string | undefined;
+      let email: string | undefined;
+      if (tokenRes.data.id_token && stored.oidcNonce) {
+        try {
+          const verified = await this.jwksCache.verifyIdToken(tokenRes.data.id_token, {
+            expectedAudience: cfg.clientId,
+            expectedNonce: stored.oidcNonce,
+            requireVerifiedEmail: true,
+          });
+          googleId = verified.sub;
+          email = verified.email;
+        } catch {
+          return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
+        }
+      } else if (tokenRes.data.access_token) {
+        const userInfoRes = await googleFetchJson<{
+          id?: string;
+          email?: string;
+          verified_email?: boolean;
+        }>(endpoints.userinfoUrl, {
+          headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
+        });
+        googleId = userInfoRes.ok ? userInfoRes.data.id?.trim() : undefined;
+        email = userInfoRes.ok ? userInfoRes.data.email?.trim().toLowerCase() : undefined;
+        if (!googleId || !email || userInfoRes.data.verified_email !== true) {
+          return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
+        }
+      }
+      if (!googleId || !email) {
         return { redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'error') };
       }
 
@@ -1377,6 +1742,48 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         throw err;
       }
 
+      // When anti-share device policy is enabled, auto-register the onboarding browser as the
+      // student's 1st trusted device on first-time Google linking (unless in sharedDevice mode).
+      if (
+        this.securityStore &&
+        this.policy?.isAntiShareDevicePolicyEnabled() &&
+        !activeSession.isSharedDevice
+      ) {
+        try {
+          const existingDevices = await this.securityStore.listUserDevices(actorId);
+          if (existingDevices.filter((d) => !d.isSharedDevice).length === 0) {
+            const rawDeviceToken = readDeviceTokenCookie(req) ?? generateDeviceToken();
+            const tokenHash = hashDeviceTokenForUser(actorId, rawDeviceToken);
+            const uaInfo = parseBrowserAndOsFromUserAgent(req.header?.('user-agent'));
+            const ipPrefix = this.policy.redactIpPrefix(req.ip || req.socket?.remoteAddress);
+            const reg = await this.securityStore.registerTrustedDevice({
+              userId: actorId,
+              tokenHash,
+              label: uaInfo.label,
+              browserName: uaInfo.browserName,
+              osName: uaInfo.osName,
+              isSharedDevice: false,
+              verifiedVia: 'GOOGLE',
+              lastIpPrefix: ipPrefix,
+              maxPrimaryDevices: this.policy.getMaxTrustedDevices(),
+            });
+            if (reg.ok) {
+              await this.db.session
+                .updateMany({
+                  where: { id: activeSession.id, userId: actorId, revokedAt: null },
+                  data: { deviceId: reg.device.id },
+                })
+                .catch(() => {});
+              setDeviceCookie(res, rawDeviceToken);
+            }
+          }
+        } catch (err) {
+          this.logger.warn(
+            `Best-effort initial trusted device binding after USER_LINK skipped for user ${actorId}: ${redactLogText(err instanceof Error ? err.message : String(err))}`,
+          );
+        }
+      }
+
       return {
         redirectTo: this.appendQueryParam(cfg.webOrigin, nextPath, 'google_link', 'linked'),
       };
@@ -1396,7 +1803,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       refresh_token?: string;
       expires_in?: number;
       error?: string;
-    }>('https://oauth2.googleapis.com/token', {
+    }>(endpoints.tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -1412,7 +1819,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }
 
     const userInfoRes = await googleFetchJson<{ email?: string; verified_email?: boolean }>(
-      'https://www.googleapis.com/oauth2/v2/userinfo',
+      endpoints.userinfoUrl,
       { headers: { Authorization: `Bearer ${tokenRes.data.access_token}` } },
     );
     const email = userInfoRes.ok ? userInfoRes.data.email?.trim().toLowerCase() : undefined;
@@ -1536,12 +1943,13 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const rowEmail = row.email;
+    const tokenUrl = resolveGoogleOidcEndpoints().tokenUrl;
     this.refreshInFlight = (async () => {
       const res = await googleFetchJson<{
         access_token?: string;
         refresh_token?: string;
         expires_in?: number;
-      }>('https://oauth2.googleapis.com/token', {
+      }>(tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -1574,33 +1982,68 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     return this.refreshInFlight;
   }
 
+  async getGoogleEmailAudit(query: GoogleEmailAuditQuery = {}): Promise<GoogleEmailAuditResponse> {
+    const strictVerifiedEmailOnly = this.isStrictVerifiedEmailOnly();
+    const users = await this.db.user.findMany({
+      where: {
+        active: true,
+        roles: { has: 'STUDENT' },
+      },
+      orderBy: [{ className: 'asc' }, { fullName: 'asc' }],
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        className: true,
+        roles: true,
+        email: true,
+        googleEmail: true,
+        googleAccountId: true,
+        googleLinkedAt: true,
+      },
+    });
+    return buildGoogleEmailAuditResponse(users, {
+      strictVerifiedEmailOnly,
+      query,
+    });
+  }
+
   private async getClassMemberEmails(classId: string) {
+    const strictVerifiedOnly = this.isStrictVerifiedEmailOnly();
     const cls = await this.db.onlineClass.findUnique({
       where: { id: classId },
       select: { accessMode: true, allowedGrades: true, allowedClasses: true },
     });
     const members = await this.db.onlineClassMember.findMany({
       where: { classId },
-      include: { user: { select: { id: true, email: true, googleEmail: true, active: true } } },
+      include: {
+        user: { select: { id: true, email: true, googleEmail: true, roles: true, active: true } },
+      },
     });
     const teachers = await this.db.onlineClassTeacher.findMany({
       where: { classId },
-      include: { user: { select: { id: true, email: true, googleEmail: true, active: true } } },
+      include: {
+        user: { select: { id: true, email: true, googleEmail: true, roles: true, active: true } },
+      },
     });
 
-    const combineEmailFields = (email: string | null, googleEmail?: string | null) =>
-      [email, googleEmail].filter((v): v is string => Boolean(v?.trim())).join(', ') || null;
-
-    const userMap = new Map<string, { email: string | null; active: boolean }>();
+    const userMap = new Map<
+      string,
+      { email: string | null; googleEmail: string | null; roles: string[]; active: boolean }
+    >();
     for (const m of members) {
       userMap.set(m.user.id, {
-        email: combineEmailFields(m.user.email, m.user.googleEmail),
+        email: m.user.email,
+        googleEmail: m.user.googleEmail,
+        roles: Array.isArray(m.user.roles) ? m.user.roles : ['STUDENT'],
         active: m.user.active,
       });
     }
     for (const t of teachers) {
       userMap.set(t.user.id, {
-        email: combineEmailFields(t.user.email, t.user.googleEmail),
+        email: t.user.email,
+        googleEmail: t.user.googleEmail,
+        roles: Array.isArray(t.user.roles) ? t.user.roles : ['TEACHER'],
         active: t.user.active,
       });
     }
@@ -1624,22 +2067,26 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
                 : []),
             ],
           },
-          select: { id: true, email: true, googleEmail: true, active: true },
+          select: { id: true, email: true, googleEmail: true, roles: true, active: true },
         });
         for (const u of extra) {
           userMap.set(u.id, {
-            email: combineEmailFields(u.email, u.googleEmail),
+            email: u.email,
+            googleEmail: u.googleEmail,
+            roles: Array.isArray(u.roles) ? u.roles : ['STUDENT'],
             active: u.active,
           });
         }
       } else if (cls.accessMode === 'OPEN_TO_ALLOWED') {
         const extra = await this.db.user.findMany({
           where: { active: true, examAccess: true, roles: { has: 'STUDENT' } },
-          select: { id: true, email: true, googleEmail: true, active: true },
+          select: { id: true, email: true, googleEmail: true, roles: true, active: true },
         });
         for (const u of extra) {
           userMap.set(u.id, {
-            email: combineEmailFields(u.email, u.googleEmail),
+            email: u.email,
+            googleEmail: u.googleEmail,
+            roles: Array.isArray(u.roles) ? u.roles : ['STUDENT'],
             active: u.active,
           });
         }
@@ -1647,13 +2094,11 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }
 
     const activeUsers = Array.from(userMap.values()).filter((u) => u.active);
-    const extractEmails = (raw?: string | null) =>
-      (raw ?? '')
-        .split(/[,;\s]+/)
-        .map((e) => e.trim().toLowerCase())
-        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
-    const emails = Array.from(new Set(activeUsers.flatMap((u) => extractEmails(u.email))));
-    const missingEmailCount = activeUsers.filter((u) => extractEmails(u.email).length === 0).length;
+    const resolvedLists = activeUsers.map((u) =>
+      selectEffectiveGoogleEmails(u, strictVerifiedOnly),
+    );
+    const emails = Array.from(new Set(resolvedLists.flat()));
+    const missingEmailCount = resolvedLists.filter((list) => list.length === 0).length;
     return { emails, missingEmailCount, totalMembers: activeUsers.length };
   }
 
@@ -1763,8 +2208,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         res.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
         session.meetUrl;
 
-      // Best-effort: try enabling auto-recording via Google Meet REST API v2
-      const autoRecordingEnabled = await this.tryEnableMeetAutoRecording(accessToken, meetUrl);
+      // Best-effort: try enabling auto-recording + RESTRICTED accessType via Google Meet REST API v2
+      const { autoRecordingEnabled, accessTypeRestricted } =
+        await this.tryEnableMeetAutoRecording(accessToken, meetUrl);
 
       await this.db.$transaction(async (tx) => {
         await tx.onlineClassSession.update({
@@ -1787,6 +2233,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
               googleEventId: res.data.id,
               invitedCount: emails.length,
               autoRecordingEnabled,
+              accessTypeRestricted,
               automated: actorId === null,
             },
           },
@@ -1799,23 +2246,25 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         invitedCount: emails.length,
         missingEmailCount,
         autoRecordingEnabled,
+        accessTypeRestricted,
       };
     });
   }
 
-  private async tryEnableMeetAutoRecording(accessToken: string, meetUrl: string): Promise<boolean> {
+  /**
+   * Best-effort Google Meet space security hardening (Mục 032):
+   * Attempts to set `config.accessType = 'RESTRICTED'` so only explicitly invited guests
+   * can join without knocking. Fails silently on consumer Gmail / AI Pro accounts that do not
+   * support RESTRICTED spaces so Meet creation is never disrupted.
+   */
+  private async tryConfigureMeetSpaceSecurity(
+    accessToken: string,
+    spaceName: string,
+  ): Promise<boolean> {
+    if (!/^spaces\/[a-zA-Z0-9_-]+$/.test(spaceName)) return false;
     try {
-      const meetingCode = extractMeetCode(meetUrl);
-      if (!meetingCode) return false;
-      const getRes = await googleFetchJson<{ name?: string }>(
-        `https://meet.googleapis.com/v2/spaces/${encodeURIComponent(meetingCode)}`,
-        { headers: { Authorization: `Bearer ${accessToken}` } },
-      );
-      if (!getRes.ok || !getRes.data.name || !/^spaces\/[a-zA-Z0-9_-]+$/.test(getRes.data.name)) {
-        return false;
-      }
       const patchRes = await googleFetchJson(
-        `https://meet.googleapis.com/v2/${getRes.data.name}?updateMask=config.artifactConfig.recordingConfig.autoRecordingGeneration`,
+        `https://meet.googleapis.com/v2/${spaceName}?updateMask=config.accessType`,
         {
           method: 'PATCH',
           headers: {
@@ -1824,11 +2273,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           },
           body: JSON.stringify({
             config: {
-              artifactConfig: {
-                recordingConfig: {
-                  autoRecordingGeneration: 'ON',
-                },
-              },
+              accessType: 'RESTRICTED',
             },
           }),
         },
@@ -1836,6 +2281,52 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       return patchRes.ok;
     } catch {
       return false;
+    }
+  }
+
+  private async tryEnableMeetAutoRecording(
+    accessToken: string,
+    meetUrl: string,
+  ): Promise<{ autoRecordingEnabled: boolean; accessTypeRestricted: boolean }> {
+    try {
+      const meetingCode = extractMeetCode(meetUrl);
+      if (!meetingCode) return { autoRecordingEnabled: false, accessTypeRestricted: false };
+      const getRes = await googleFetchJson<{ name?: string }>(
+        `https://meet.googleapis.com/v2/spaces/${encodeURIComponent(meetingCode)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (!getRes.ok || !getRes.data.name || !/^spaces\/[a-zA-Z0-9_-]+$/.test(getRes.data.name)) {
+        return { autoRecordingEnabled: false, accessTypeRestricted: false };
+      }
+      const spaceName = getRes.data.name;
+      const [recPatchRes, accessTypeRestricted] = await Promise.all([
+        googleFetchJson(
+          `https://meet.googleapis.com/v2/${spaceName}?updateMask=config.artifactConfig.recordingConfig.autoRecordingGeneration`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              config: {
+                artifactConfig: {
+                  recordingConfig: {
+                    autoRecordingGeneration: 'ON',
+                  },
+                },
+              },
+            }),
+          },
+        ).catch(() => ({ ok: false })),
+        this.tryConfigureMeetSpaceSecurity(accessToken, spaceName),
+      ]);
+      return {
+        autoRecordingEnabled: recPatchRes.ok,
+        accessTypeRestricted,
+      };
+    } catch {
+      return { autoRecordingEnabled: false, accessTypeRestricted: false };
     }
   }
 
@@ -2003,7 +2494,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         }
         const fileName = metaRes.data.name ?? '';
 
-        // 1. Lock file against downloading/copying by viewers BEFORE sharing — fail closed if lock fails!
+        // 1. Lock file against downloading/copying and re-sharing BEFORE granting access (Mục 044 + 045)
+        //    Fail closed if lock fails!
         const lockRes = await googleFetchJson<{ error?: { message?: string } }>(
           `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
           {
@@ -2012,7 +2504,10 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
               Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ copyRequiresWriterPermission: true }),
+            body: JSON.stringify({
+              copyRequiresWriterPermission: true,
+              writersCanShare: false,
+            }),
           },
         );
         if (!lockRes.ok) {
@@ -2021,13 +2516,24 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           );
         }
 
-        // 2. Paginate existing Drive permissions completely — FAIL CLOSED if listing fails!
-        type DrivePerm = { id?: string; emailAddress?: string; role?: string; type?: string };
+        // 2. Paginate existing Drive permissions completely including inherited permissionDetails (Mục 043)
+        //    FAIL CLOSED if listing fails!
+        type DrivePerm = {
+          id?: string;
+          emailAddress?: string;
+          role?: string;
+          type?: string;
+          permissionDetails?: Array<{
+            inherited?: boolean;
+            inheritedFrom?: string;
+          }>;
+        };
         const existingPerms: DrivePerm[] = [];
         let permPageToken = '';
         for (let page = 0; page < 20; page++) {
           const pqs = new URLSearchParams({
-            fields: 'nextPageToken,permissions(id,emailAddress,role,type)',
+            fields:
+              'nextPageToken,permissions(id,emailAddress,role,type,permissionDetails(inherited,inheritedFrom))',
             pageSize: '100',
             supportsAllDrives: 'true',
           });
@@ -2055,15 +2561,29 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         const desiredSet = new Set(emails.map((e) => e.toLowerCase()));
         const existingByEmail = new Map<string, { id: string; role: string }>();
         const permIdsToRevoke: string[] = [];
+        const publicPermIds = new Set<string>();
+        const inheritedPublicSources = new Set<string>();
+        let unrevocablePublicCount = 0;
 
         for (const p of existingPerms) {
-          if (!p.id) continue;
           if (p.role === 'owner') continue;
-          // Always revoke public ('anyone') or org-wide ('domain') shares!
+          // Always revoke public ('anyone') or org-wide ('domain') shares (Mục 043 + 047)!
           if (p.type === 'anyone' || p.type === 'domain') {
+            const inheritedDetails = (p.permissionDetails ?? []).filter((d) => d.inherited);
+            if (inheritedDetails.length > 0) {
+              for (const d of inheritedDetails) {
+                inheritedPublicSources.add(d.inheritedFrom?.trim() || 'parent-folder');
+              }
+            }
+            if (!p.id) {
+              unrevocablePublicCount++;
+              continue;
+            }
+            publicPermIds.add(p.id);
             permIdsToRevoke.push(p.id);
             continue;
           }
+          if (!p.id) continue;
           if (p.emailAddress) {
             const lowerEmail = p.emailAddress.toLowerCase();
             existingByEmail.set(lowerEmail, { id: p.id, role: p.role ?? '' });
@@ -2077,9 +2597,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           }
         }
 
+        const retryDelayMs = process.env.NODE_ENV === 'test' ? 1 : 800;
+
         // Revoke unauthorized / public / domain shares with bounded concurrency (4)
         let revokedCount = 0;
-        let revokeFailedCount = 0;
+        let revokeFailedCount = unrevocablePublicCount;
+        let publicRevokeFailedCount = unrevocablePublicCount;
         await runWithConcurrency(permIdsToRevoke, GOOGLE_CONCURRENCY, async (permId) => {
           let ok = false;
           for (let attempt = 0; attempt < 2; attempt++) {
@@ -2095,55 +2618,67 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
               break;
             }
             if (delRes.status === 429 || delRes.status === 403) {
-              await sleep(800);
+              await sleep(retryDelayMs);
             } else {
               break;
             }
           }
-          if (ok) revokedCount++;
-          else revokeFailedCount++;
-        });
-
-        // Grant viewer ('reader') access to every missing email with bounded concurrency (4)
-        let grantedEmailsCount = 0;
-        const missingEmailsToGrant: string[] = [];
-        for (const email of emails) {
-          if (email === ownerEmail || existingByEmail.has(email)) {
-            grantedEmailsCount++;
+          if (ok) {
+            revokedCount++;
           } else {
-            missingEmailsToGrant.push(email);
-          }
-        }
-        const failedEmails: string[] = [];
-        await runWithConcurrency(missingEmailsToGrant, GOOGLE_CONCURRENCY, async (email) => {
-          let ok = false;
-          for (let attempt = 0; attempt < 2; attempt++) {
-            const permRes = await googleFetchJson(
-              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
-              {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
-              },
-            );
-            if (permRes.ok) {
-              ok = true;
-              break;
-            }
-            if (permRes.status === 429 || permRes.status === 403) {
-              await sleep(800);
-            } else {
-              break;
+            revokeFailedCount++;
+            if (publicPermIds.has(permId)) {
+              publicRevokeFailedCount++;
             }
           }
-          if (ok) grantedEmailsCount++;
-          else failedEmails.push(email);
         });
 
-        const hasPartialFailure = failedEmails.length > 0 || revokeFailedCount > 0;
+        const publicShareBlocked = publicRevokeFailedCount > 0;
+        const inheritedPublicShareDetected = inheritedPublicSources.size > 0;
+
+        // Grant viewer ('reader') access only when public/domain leak is fully eliminated (Mục 047 fail-closed)
+        let grantedEmailsCount = 0;
+        const failedEmails: string[] = [];
+        if (!publicShareBlocked) {
+          const missingEmailsToGrant: string[] = [];
+          for (const email of emails) {
+            if (email === ownerEmail || existingByEmail.has(email)) {
+              grantedEmailsCount++;
+            } else {
+              missingEmailsToGrant.push(email);
+            }
+          }
+          await runWithConcurrency(missingEmailsToGrant, GOOGLE_CONCURRENCY, async (email) => {
+            let ok = false;
+            for (let attempt = 0; attempt < 2; attempt++) {
+              const permRes = await googleFetchJson(
+                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
+                },
+              );
+              if (permRes.ok) {
+                ok = true;
+                break;
+              }
+              if (permRes.status === 429 || permRes.status === 403) {
+                await sleep(retryDelayMs);
+              } else {
+                break;
+              }
+            }
+            if (ok) grantedEmailsCount++;
+            else failedEmails.push(email);
+          });
+        }
+
+        const hasPartialFailure =
+          publicShareBlocked || failedEmails.length > 0 || revokeFailedCount > 0;
         const isNewlyAttached = session.googleDriveFileId === null;
         const nextRetryAttempts = hasPartialFailure
           ? isNewlyAttached
@@ -2153,16 +2688,23 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         const nextSyncAt = hasPartialFailure
           ? new Date(Date.now() + backoffDelayMs(nextRetryAttempts))
           : null;
-        const syncErrorMsg = hasPartialFailure
-          ? [
-              failedEmails.length > 0 ? `Chưa cấp quyền được cho ${failedEmails.length} email.` : '',
-              revokeFailedCount > 0 ? `Chưa thu hồi được ${revokeFailedCount} quyền cũ.` : '',
-            ]
-              .filter(Boolean)
-              .join(' ')
-          : null;
+        const syncErrorMsg = publicShareBlocked
+          ? inheritedPublicShareDetected
+            ? 'Đã chặn công bố video vì không thể thu hồi quyền chia sẻ công khai/miền kế thừa từ thư mục cha Google Drive. Vui lòng tắt chia sẻ công khai ở thư mục cha rồi đồng bộ lại.'
+            : 'Đã chặn công bố video vì không thể thu hồi quyền chia sẻ công khai/miền trên tệp Google Drive. Vui lòng kiểm tra quyền tệp rồi đồng bộ lại.'
+          : hasPartialFailure
+            ? [
+                failedEmails.length > 0 ? `Chưa cấp quyền được cho ${failedEmails.length} email.` : '',
+                revokeFailedCount > 0 ? `Chưa thu hồi được ${revokeFailedCount} quyền cũ.` : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : null;
 
-        const previewUrl = `https://drive.google.com/file/d/${fileId}/preview`;
+        // Mục 047: Fail closed — NEVER publish youtubeUrl when public/domain share could not be revoked!
+        const previewUrl = publicShareBlocked
+          ? null
+          : `https://drive.google.com/file/d/${fileId}/preview`;
         await this.db.$transaction(async (tx) => {
           await tx.onlineClassSession.update({
             where: { id: sessionId },
@@ -2177,7 +2719,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           await tx.auditLog.create({
             data: {
               userId: actorId,
-              event: 'ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED',
+              event: publicShareBlocked
+                ? 'ADMIN_GOOGLE_DRIVE_PUBLIC_SHARE_BLOCKED'
+                : 'ADMIN_GOOGLE_DRIVE_RECORDING_SYNCED',
               resourceId: sessionId,
               metadata: {
                 classId,
@@ -2185,6 +2729,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
                 grantedEmailsCount,
                 revokedCount,
                 revokeFailedCount,
+                publicRevokeFailedCount,
+                publicShareBlocked,
+                inheritedPublicShareDetected,
+                ...(inheritedPublicShareDetected
+                  ? { inheritedPublicSources: Array.from(inheritedPublicSources) }
+                  : {}),
                 failedCount: failedEmails.length,
                 automated: actorId === null,
               },
@@ -2196,6 +2746,9 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           fileId,
           fileName,
           previewUrl,
+          publicShareBlocked,
+          inheritedPublicShareDetected,
+          publicRevokeFailedCount,
           grantedEmailsCount,
           revokedCount,
           revokeFailedCount,

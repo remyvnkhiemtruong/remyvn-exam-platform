@@ -29,6 +29,8 @@ const renderers = {
 export const VSATQuestionCard = memo(function VSATQuestionCard({
   question: q,
   attemptId,
+  userId,
+  controlVersion,
   simulation,
   submitting,
   practiceAttemptId,
@@ -37,6 +39,8 @@ export const VSATQuestionCard = memo(function VSATQuestionCard({
 }: {
   question: Question;
   attemptId?: string;
+  userId?: string;
+  controlVersion?: number;
   simulation?: boolean;
   submitting: boolean;
   practiceAttemptId?: string;
@@ -50,8 +54,15 @@ export const VSATQuestionCard = memo(function VSATQuestionCard({
   const Renderer = renderers[q.kind];
 
   const audioContext = useMemo(
-    () => (attemptId ? { storageKeyPrefix: `${attemptId}:${q.id}`, simulation } : undefined),
-    [attemptId, q.id, simulation],
+    () =>
+      attemptId
+        ? {
+            storageKeyPrefix: userId ? `${userId}:${attemptId}:${q.id}` : `${attemptId}:${q.id}`,
+            userId,
+            simulation,
+          }
+        : undefined,
+    [attemptId, userId, q.id, simulation],
   );
 
   return (
@@ -78,9 +89,7 @@ export const VSATQuestionCard = memo(function VSATQuestionCard({
             <Lightbulb size={17} fill={answer?.flagged ? '#ffc634' : 'none'} />
           </button>
           {q.kind === 'ESSAY' && (
-            <span className="essay-label">
-              {q.input?.kind === 'AUDIO' ? 'Bài nói' : 'Tự luận'}
-            </span>
+            <span className="essay-label">{q.input?.kind === 'AUDIO' ? 'Bài nói' : 'Tự luận'}</span>
           )}
         </div>
       </div>
@@ -97,6 +106,7 @@ export const VSATQuestionCard = memo(function VSATQuestionCard({
           onChange={(v) => change(q.id, v)}
           disabled={locked || submitting}
           attemptId={attemptId}
+          controlVersion={controlVersion}
           audioContext={audioContext}
         />
         {practiceAttemptId && onDoubtSent && (

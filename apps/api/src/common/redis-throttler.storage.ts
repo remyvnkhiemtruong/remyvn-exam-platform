@@ -52,8 +52,9 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
     } else if (redisUrl && process.env.NODE_ENV !== 'test') {
       this.redis = new Redis(redisUrl, {
         lazyConnect: true,
-        maxRetriesPerRequest: 1,
-        connectTimeout: 2000,
+        maxRetriesPerRequest: 0,
+        connectTimeout: 1500,
+        commandTimeout: 1500,
         enableOfflineQueue: false,
         retryStrategy: (times) => Math.min(times * 500, 10_000),
       });
@@ -131,15 +132,24 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
         await this.redis.connect();
       }
       const blockKey = `${scopedKey}:blocked`;
-      const result = (await this.redis.eval(
-        THROTTLE_LUA,
-        2,
-        scopedKey,
-        blockKey,
-        String(ttl),
-        String(limit),
-        String(blockDuration),
-      )) as [number, number, number];
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const result = (await Promise.race([
+        this.redis.eval(
+          THROTTLE_LUA,
+          2,
+          scopedKey,
+          blockKey,
+          String(ttl),
+          String(limit),
+          String(blockDuration),
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Redis throttler command timeout')), 1500);
+          timer.unref?.();
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      })) as [number, number, number];
       const totalHits = Number(result?.[0] ?? 1);
       const pttl = Number(result?.[1] ?? ttl);
       const blockPttl = Number(result?.[2] ?? -1);

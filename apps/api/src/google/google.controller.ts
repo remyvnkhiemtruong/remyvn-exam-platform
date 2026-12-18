@@ -34,6 +34,39 @@ export class GoogleController {
   }
 
   @ApiCookieAuth('exam_session')
+  @UseGuards(AdminGuard)
+  @Get('admin/google/email-audit')
+  emailAudit(
+    @Req() req: AuthRequest,
+    @Query('issue') issue?: string,
+    @Query('q') q?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền xem báo cáo rà soát email Google.',
+      );
+    }
+    const parsed = z
+      .object({
+        issue: z
+          .enum(['MISMATCH', 'MULTI_EMAIL_PROFILE', 'UNVERIFIED_ONLY', 'MISSING_BOTH'])
+          .optional(),
+        q: z.string().trim().max(120).optional(),
+        page: z.coerce.number().int().min(1).max(10_000).optional(),
+        pageSize: z.coerce.number().int().min(1).max(100).optional(),
+      })
+      .parse({
+        ...(issue?.trim() ? { issue: issue.trim().toUpperCase() } : {}),
+        ...(q?.trim() ? { q: q.trim() } : {}),
+        ...(page !== undefined && page !== '' ? { page } : {}),
+        ...(pageSize !== undefined && pageSize !== '' ? { pageSize } : {}),
+      });
+    return this.google.getGoogleEmailAudit(parsed);
+  }
+
+  @ApiCookieAuth('exam_session')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseGuards(AdminGuard)
   @Post('admin/google/auth-url')

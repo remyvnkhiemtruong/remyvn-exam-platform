@@ -6,6 +6,8 @@ import { RedisThrottlerStorage } from './common/redis-throttler.storage.ts';
 import { AuthService } from './auth/auth.service.ts';
 import { AuthGuard } from './auth/auth.guard.ts';
 import { AuthController } from './auth/auth.controller.ts';
+import { AdminStepUpGuard } from './auth/step-up.guard.ts';
+import { SECURITY_CONTROLLERS, SECURITY_PROVIDERS } from './security/security.module.ts';
 import { CatalogService } from './exam-catalog/catalog.service.ts';
 import { CatalogController } from './exam-catalog/catalog.controller.ts';
 import { AttemptService } from './exam-attempts/attempt.service.ts';
@@ -60,12 +62,15 @@ class ThrottlerStorageModule {}
     GoogleController,
     DiscussionController,
     NotificationController,
+    ...SECURITY_CONTROLLERS,
   ],
   providers: [
     DbService,
     AuthService,
     AuthGuard,
     AdminGuard,
+    AdminStepUpGuard,
+    ...SECURITY_PROVIDERS,
     CatalogService,
     AttemptService,
     AdminService,

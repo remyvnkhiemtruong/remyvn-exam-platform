@@ -6,6 +6,8 @@ import { api } from '@/lib/api';
 import type { SectionPhase } from '@/lib/types';
 import { HsaQdaExamRenderer } from '@/exam-clients/sectioned/versions/2025/Room';
 import { VSATExamRoom } from '@/exam-clients/vsat/versions/2027/VSATExamRoom';
+import { toControlLockState } from '@/exam-clients/shared/attempt-lock';
+import { AttemptLockScreen } from '@/exam-clients/shared/attempt-lock-screen';
 
 export function QDAExamClient({ attemptId }: { attemptId: string }) {
   const lockedModeRef = useRef<{ attemptId: string; mode: 'sectioned' | 'flat' } | null>(null);
@@ -25,11 +27,28 @@ export function QDAExamClient({ attemptId }: { attemptId: string }) {
     refetchOnWindowFocus: false,
   });
 
-  if (!lockedModeRef.current && !statusQuery.isPending) {
+  const lockState = statusQuery.isError ? toControlLockState(statusQuery.error, attemptId) : null;
+
+  if (!lockedModeRef.current && !statusQuery.isPending && !lockState) {
     lockedModeRef.current = {
       attemptId,
       mode: statusQuery.data && !statusQuery.data.phase ? 'flat' : 'sectioned',
     };
+  }
+
+  if (lockState) {
+    return (
+      <AttemptLockScreen
+        title="Phòng thi QDA"
+        attemptId={attemptId}
+        slug="qda"
+        lockState={lockState}
+        onResumed={() => {
+          lockedModeRef.current = null;
+          void statusQuery.refetch();
+        }}
+      />
+    );
   }
 
   if (!lockedModeRef.current) {

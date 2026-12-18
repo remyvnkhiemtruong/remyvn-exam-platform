@@ -53,6 +53,7 @@ export async function createApp() {
     helmet({
       contentSecurityPolicy: process.env.NODE_ENV === 'production' ? undefined : false,
       hsts: false,
+      referrerPolicy: { policy: 'no-referrer' },
     }),
   );
   app.use(cookieParser());
@@ -60,7 +61,7 @@ export async function createApp() {
     origin: allowedOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
+    allowedHeaders: ['Content-Type', 'X-CSRF-Token', 'X-Attempt-Control-Version'],
   });
   // Enforce Origin check and Content-Length cap BEFORE parsing potentially large JSON bodies
   app.use((req: Request, res: Response, next: NextFunction) => {

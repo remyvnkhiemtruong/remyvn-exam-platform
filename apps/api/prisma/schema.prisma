@@ -41,6 +41,19 @@ model User {
   notifications Notification[]
   enrollmentRequests ClassEnrollmentRequest[]
   uploadAssets UploadAsset[]
+  trustedDevices TrustedDevice[]
+  authChallenges AuthChallenge[]
+  deviceChangeEvents DeviceChangeEvent[]
+  actedDeviceChanges DeviceChangeEvent[] @relation("DeviceChangeActor")
+  examTransferRequests ExamTransferRequest[] @relation("TransferRequester")
+  approvedExamTransfers ExamTransferRequest[] @relation("TransferApprover")
+  mfaCredential UserMfaCredential?
+  mfaRecoveryCodes UserMfaRecoveryCode[]
+  passkeyCredentials UserPasskeyCredential[]
+  securityRiskEvents SecurityRiskEvent[]
+  securityAlerts SecurityAlert[] @relation("AlertSubject")
+  reviewedSecurityAlerts SecurityAlert[] @relation("AlertReviewer")
+  watermarkGrants ContentWatermarkGrant[]
   @@index([grade,className,examAccess])
   @@index([roles], type: Gin, map: "User_roles_gin_idx")
 }
@@ -52,8 +65,20 @@ model Session {
   user User @relation(fields:[userId],references:[id],onDelete:Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
+  deviceId String?
+  device TrustedDevice? @relation(fields:[deviceId],references:[id],onDelete:SetNull)
+  isSharedDevice Boolean @default(false)
+  mfaVerifiedAt DateTime?
+  stepUpVerifiedAt DateTime?
+  revokedAt DateTime?
+  revokedReason String?
+  lastSeenAt DateTime?
+  ipPrefix String?
+  userAgent String?
   @@index([userId])
   @@index([expiresAt])
+  @@index([userId,revokedAt,expiresAt])
+  @@index([deviceId])
 }
 model ExamType {
   code String @id
@@ -139,9 +164,18 @@ model ExamAttempt {
   isPreview Boolean @default(false)
   pendingManual Boolean @default(false)
   hardDeadline DateTime?
+  boundDeviceId String?
+  boundDevice TrustedDevice? @relation(fields:[boundDeviceId],references:[id],onDelete:SetNull)
+  boundSessionId String?
+  controlVersion Int @default(1)
+  lastControlTransferredAt DateTime?
+  transferCount Int @default(0)
+  lastHeartbeatAt DateTime?
+  traceCode String? @unique
   revisions AnswerRevision[]
   submission Submission?
   discussions DiscussionThread[]
+  transferRequests ExamTransferRequest[]
   @@unique([userId,startKey])
   @@index([status,deadline])
   @@index([userId,startedAt])
@@ -151,6 +185,8 @@ model ExamAttempt {
   @@index([userId,status,mode])
   @@index([isPreview,status,startedAt])
   @@index([pendingManual,isPreview,startedAt])
+  @@index([userId,status,boundSessionId])
+  @@index([boundDeviceId])
 }
 model AnswerRevision {
   id String @id @default(uuid())
@@ -244,6 +280,8 @@ model OnlineClass {
   teachers OnlineClassTeacher[]
   discussions DiscussionThread[]
   enrollmentRequests ClassEnrollmentRequest[]
+  examTransferRequests ExamTransferRequest[]
+  watermarkGrants ContentWatermarkGrant[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([published,startsAt])
@@ -462,4 +500,248 @@ model ClassEnrollmentRequest {
   @@unique([userId,classId])
   @@index([classId,status,createdAt])
   @@index([status,createdAt])
+}
+
+model TrustedDevice {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  tokenHash String @unique
+  label String @default("")
+  browserName String @default("")
+  osName String @default("")
+  publicKeyJwk Json?
+  keyFingerprint String?
+  isSharedDevice Boolean @default(false)
+  status String @default("ACTIVE")
+  verifiedVia String @default("GOOGLE")
+  lastIpPrefix String?
+  lastSeenAt DateTime @default(now())
+  revokedAt DateTime?
+  revokedReason String?
+  revokedById String?
+  replacedByDeviceId String?
+  replacedByDevice TrustedDevice? @relation("DeviceReplacement",fields:[replacedByDeviceId],references:[id],onDelete:SetNull)
+  replacedDevices TrustedDevice[] @relation("DeviceReplacement")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  sessions Session[]
+  boundAttempts ExamAttempt[]
+  oldDeviceChanges DeviceChangeEvent[] @relation("DeviceChangeOld")
+  newDeviceChanges DeviceChangeEvent[] @relation("DeviceChangeNew")
+  targetTransferRequests ExamTransferRequest[]
+  securityRiskEvents SecurityRiskEvent[]
+  @@index([userId,status,isSharedDevice])
+  @@index([userId,lastSeenAt])
+  @@index([keyFingerprint])
+}
+
+model AuthChallenge {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  purpose String
+  status String @default("PENDING")
+  nextAction String @default("")
+  attemptCount Int @default(0)
+  maxAttempts Int @default(5)
+  cookieTokenHash String @unique
+  nonceHash String? @unique
+  stateHash String? @unique
+  deviceTokenHash String?
+  deviceLabel String?
+  sharedDevice Boolean @default(false)
+  requestedPublicKeyJwk Json?
+  popNonce String?
+  popVerifiedAt DateTime?
+  googleVerifiedAt DateTime?
+  mfaVerifiedAt DateTime?
+  matchedDeviceId String?
+  targetAttemptId String?
+  transferRequestId String?
+  ipPrefix String?
+  metadata Json @default("{}")
+  consumedAt DateTime?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  transferRequests ExamTransferRequest[]
+  @@index([userId,purpose,status,expiresAt])
+  @@index([expiresAt])
+  @@index([transferRequestId])
+}
+
+model DeviceChangeEvent {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  eventType String
+  oldDeviceId String?
+  oldDevice TrustedDevice? @relation("DeviceChangeOld",fields:[oldDeviceId],references:[id],onDelete:SetNull)
+  newDeviceId String?
+  newDevice TrustedDevice? @relation("DeviceChangeNew",fields:[newDeviceId],references:[id],onDelete:SetNull)
+  actorId String?
+  actor User? @relation("DeviceChangeActor",fields:[actorId],references:[id],onDelete:SetNull)
+  countsTowardQuota Boolean @default(true)
+  reason String @default("")
+  metadata Json @default("{}")
+  createdAt DateTime @default(now())
+  @@index([userId,createdAt])
+  @@index([userId,eventType,createdAt])
+  @@index([userId,countsTowardQuota,createdAt])
+}
+
+model ExamTransferRequest {
+  id String @id @default(uuid())
+  attemptId String
+  attempt ExamAttempt @relation(fields:[attemptId],references:[id],onDelete:Cascade)
+  userId String
+  user User @relation("TransferRequester",fields:[userId],references:[id],onDelete:Cascade)
+  fromDeviceId String?
+  targetDeviceId String?
+  targetDevice TrustedDevice? @relation(fields:[targetDeviceId],references:[id],onDelete:SetNull)
+  targetChallengeId String?
+  targetChallenge AuthChallenge? @relation(fields:[targetChallengeId],references:[id],onDelete:SetNull)
+  fromSessionId String?
+  targetClassId String?
+  targetClass OnlineClass? @relation(fields:[targetClassId],references:[id],onDelete:SetNull)
+  status String @default("PENDING")
+  reason String @default("")
+  reviewNote String @default("")
+  ipPrefix String?
+  approvedById String?
+  approvedBy User? @relation("TransferApprover",fields:[approvedById],references:[id],onDelete:SetNull)
+  approvedAt DateTime?
+  consumedAt DateTime?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([attemptId,status,createdAt])
+  @@index([userId,status,createdAt])
+  @@index([targetClassId,status,createdAt])
+  @@index([status,expiresAt])
+}
+
+model UserMfaCredential {
+  id String @id @default(uuid())
+  userId String @unique
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  type String @default("TOTP")
+  secretEncrypted String @default("")
+  pendingSecretEncrypted String?
+  status String @default("PENDING")
+  verifiedAt DateTime?
+  lastUsedStep Int?
+  lastUsedAt DateTime?
+  failedAttempts Int @default(0)
+  lockedUntil DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([status])
+}
+
+model UserMfaRecoveryCode {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  codeHash String
+  usedAt DateTime?
+  createdAt DateTime @default(now())
+  @@unique([userId,codeHash])
+  @@index([userId,usedAt])
+}
+
+model UserPasskeyCredential {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  credentialId String @unique
+  publicKey String
+  publicKeyJwk Json?
+  coseAlg Int @default(-7)
+  counter BigInt @default(0)
+  transports String[] @default([])
+  deviceType String @default("singleDevice")
+  backedUp Boolean @default(false)
+  aaguid String?
+  label String @default("")
+  status String @default("ACTIVE")
+  lastUsedAt DateTime?
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([userId,status])
+}
+
+model SecurityRiskEvent {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  deviceId String?
+  device TrustedDevice? @relation(fields:[deviceId],references:[id],onDelete:SetNull)
+  attemptId String?
+  sessionId String?
+  ipPrefix String?
+  severity String @default("LOW")
+  signalType String
+  scoreDelta Int @default(0)
+  windowKey String
+  explanation String @default("")
+  metadata Json @default("{}")
+  alertId String?
+  alert SecurityAlert? @relation(fields:[alertId],references:[id],onDelete:SetNull)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([userId,createdAt])
+  @@index([userId,signalType,windowKey])
+  @@index([severity,createdAt])
+  @@index([expiresAt])
+  @@index([alertId])
+}
+
+model SecurityAlert {
+  id String @id @default(uuid())
+  userId String
+  user User @relation("AlertSubject",fields:[userId],references:[id],onDelete:Cascade)
+  severity String @default("MEDIUM")
+  signalType String
+  scoreDelta Int @default(0)
+  confidence String @default("MEDIUM")
+  windowKey String
+  explanation String @default("")
+  reasons Json @default("[]")
+  metadata Json @default("{}")
+  status String @default("OPEN")
+  reviewedById String?
+  reviewedBy User? @relation("AlertReviewer",fields:[reviewedById],references:[id],onDelete:SetNull)
+  reviewedAt DateTime?
+  reviewNote String @default("")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  events SecurityRiskEvent[]
+  @@index([userId,signalType,windowKey,status])
+  @@index([status,severity,createdAt])
+  @@index([userId,status,createdAt])
+  @@index([expiresAt])
+}
+
+model ContentWatermarkGrant {
+  id String @id @default(uuid())
+  traceCode String @unique
+  userId String
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  resourceType String
+  resourceId String
+  attemptId String?
+  classId String?
+  onlineClass OnlineClass? @relation(fields:[classId],references:[id],onDelete:SetNull)
+  sessionId String?
+  issuedAt DateTime @default(now())
+  expiresAt DateTime
+  @@index([userId,resourceType,resourceId,expiresAt])
+  @@index([resourceType,resourceId,issuedAt])
+  @@index([attemptId])
+  @@index([classId,issuedAt])
+  @@index([expiresAt])
 }

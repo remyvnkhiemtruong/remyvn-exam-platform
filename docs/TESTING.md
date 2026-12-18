@@ -43,3 +43,17 @@ Home/V-SAT screenshots are written to test-results. Four room snapshots use 1400
 `tests/performance/submit.js` is a k6 scenario requiring a dedicated URL and a distinct `load.N` user per VU. It is not a result or a full workload model. Expand it with realistic answer intervals, staggered starts and synchronized submission waves, observe database pooling and tune for 100–1,000 users. Avoid reusing one account because login invalidates its previous sessions.
 
 Perform keyboard and screen-reader checks, high zoom, reduced motion, mobile table overflow and contrast measurements. The reference cyan UI and proposed state colors need a dedicated accessibility review. No WCAG 2.2 AAA certification is asserted.
+
+## Anti-Account-Sharing Verification Suite (18 December 2026)
+
+Dedicated isolated tests verify device trust, Google OIDC RS256 re-verification, attempt locking, transfer approval RBAC, PostgreSQL concurrency, Redis failover, and two-browser Playwright flows without adding any authentication bypass to application code:
+
+- **Unit & Mock Service Suite (`vitest run`)**: `tests/vitest/security-store.test.ts` (14), `tests/vitest/auth-anti-share.test.ts` (30), `tests/vitest/attempt-locking.test.ts` (18), `tests/vitest/risk-engine.test.ts` (17), `tests/vitest/security-admin.test.ts` (15), `tests/vitest/anti-share-helpers.test.ts` (10) — plus existing unit & Vitest regression suites (74 Node unit tests + 217 total Vitest tests).
+- **Real PostgreSQL 17 + Redis 7 Integration & Concurrency (`vitest.integration.config.ts`)**:
+  - `tests/integration/api.test.ts` (9)
+  - `tests/integration/anti-share-auth-and-devices.test.ts` (6 — Cases 1, 2, 4, 9, 10 with TCP Redis outage proxy, 11)
+  - `tests/integration/anti-share-transfer-and-expiry.test.ts` (5 — Cases 3 OIDC barrier race, 5, 7, 8, 12)
+  - `tests/integration/anti-share-concurrency.test.ts` (5 — Case 6 concurrent PostgreSQL lock & CAS tests)
+- **Playwright Two-Browser E2E (`tests/helpers/anti-share-playwright.config.ts`)**:
+  - `tests/e2e/anti-share-two-browsers.spec.ts` runs independent BrowserContext A (exam taker), BrowserContext B (second device), and Teacher BrowserContext against a local RS256 OIDC mock (`GOOGLE_AUTH_URL` / `GOOGLE_TOKEN_URL` / `GOOGLE_JWKS_URL` / `GOOGLE_USERINFO_URL` / `GOOGLE_ISSUER` on `127.0.0.1`), capturing screenshots to `test-results/anti-share-01..04.png`.
+- **Google OAuth real-provider note**: Local verification uses a real RS256 JWKS OIDC server on `127.0.0.1`; before enabling `ANTI_SHARE_DEVICE_POLICY_ENABLED=true` in production, verify one live Google OAuth login callback and one Google Meet/Drive sync against the configured production OAuth client.

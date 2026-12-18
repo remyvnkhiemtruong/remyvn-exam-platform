@@ -2,10 +2,12 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
-import { Check, Copy, RefreshCw } from 'lucide-react';
-import { api } from '@/lib/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Check, Copy, Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { api, setCsrfToken } from '@/lib/api';
+import { getFriendlyDeviceLabel } from '@/lib/device-crypto';
 import { site } from '@/lib/site';
+import type { User } from '@/lib/types';
 
 type PublicClassItem = {
   id: string;
@@ -14,24 +16,43 @@ type PublicClassItem = {
   teacherName: string;
 };
 
-type RegisterTempResult = {
-  username: string;
-  password: string;
+type RosterLookupResult = {
+  rosterId: string;
   fullName: string;
   className: string;
   grade: number | null;
+  phone: string;
+  suggestedUsername: string;
   onlineClass: PublicClassItem;
-  enrollmentPending?: boolean;
+};
+
+type RegisterCompleteResult = {
+  status: 'AUTHENTICATED';
+  user: User;
+  csrfToken: string;
+  username: string;
+  fullName: string;
+  className: string;
+  grade: number | null;
+  phone: string;
+  onlineClass: PublicClassItem;
+  enrollmentPending: boolean;
 };
 
 export default function TempRegisterPage() {
+  const queryClient = useQueryClient();
   const [fullName, setFullName] = useState('');
   const [className, setClassName] = useState('');
+  const [phone, setPhone] = useState('');
   const [onlineClassId, setOnlineClassId] = useState('');
+  const [lookupResult, setLookupResult] = useState<RosterLookupResult | null>(null);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [created, setCreated] = useState<RegisterTempResult | null>(null);
-  const [copiedField, setCopiedField] = useState<'username' | 'password' | null>(null);
+  const [copiedUsername, setCopiedUsername] = useState(false);
 
   const classesQuery = useQuery({
     queryKey: ['public-classes'],
@@ -50,7 +71,7 @@ export default function TempRegisterPage() {
     if (preferred) setOnlineClassId(preferred.id);
   }, [classesQuery.data, onlineClassId]);
 
-  async function handleSubmit(e: FormEvent) {
+  async function handleLookup(e: FormEvent) {
     e.preventDefault();
     setError('');
     if (fullName.trim().length < 2) {
@@ -61,33 +82,76 @@ export default function TempRegisterPage() {
       setError('Vui lòng nhập tên lớp (VD: 12A1).');
       return;
     }
+    const cleanPhone = phone.trim().replace(/[\s.\-()]/g, '');
+    if (!/^(0|\+?84)[35789]\d{8}$/.test(cleanPhone)) {
+      setError('Vui lòng nhập đúng số điện thoại di động gồm 10 chữ số (VD: 0912345678).');
+      return;
+    }
     if (!onlineClassId) {
       setError('Vui lòng chọn lớp học.');
       return;
     }
     setBusy(true);
     try {
-      const res = await api<RegisterTempResult>('/auth/register-temp', {
+      const res = await api<RosterLookupResult>('/auth/lookup-roster', {
         method: 'POST',
         body: JSON.stringify({
           fullName: fullName.trim(),
           className: className.trim(),
+          phone: phone.trim(),
           onlineClassId,
         }),
       });
-      setCreated(res);
+      setLookupResult(res);
+      setPassword('');
+      setConfirmPassword('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể cấp tài khoản lúc này.');
+      setError(err instanceof Error ? err.message : 'Không thể tra cứu hồ sơ học sinh lúc này.');
     } finally {
       setBusy(false);
     }
   }
 
-  async function copyText(field: 'username' | 'password', value: string) {
+  async function handleCompleteRegistration(e: FormEvent) {
+    e.preventDefault();
+    if (!lookupResult) return;
+    setError('');
+    if (password.length < 8) {
+      setError('Mật khẩu mới phải có ít nhất 8 ký tự.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Mật khẩu xác nhận không khớp với mật khẩu mới.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<RegisterCompleteResult>('/auth/register-complete', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: lookupResult.fullName,
+          className: lookupResult.className,
+          phone: lookupResult.phone,
+          onlineClassId: lookupResult.onlineClass.id,
+          password,
+          confirmPassword,
+          deviceLabel: getFriendlyDeviceLabel(),
+        }),
+      });
+      setCsrfToken(res.csrfToken);
+      queryClient.setQueryData(['me'], res.user);
+      window.location.replace('/online-class');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể hoàn tất đăng ký lúc này.');
+      setBusy(false);
+    }
+  }
+
+  async function copyUsername(value: string) {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedField(field);
-      setTimeout(() => setCopiedField(null), 1800);
+      setCopiedUsername(true);
+      setTimeout(() => setCopiedUsername(false), 1800);
     } catch {
       // Ignore clipboard failure
     }
@@ -95,12 +159,23 @@ export default function TempRegisterPage() {
 
   return (
     <div className="login-page">
-      {created ? (
-        <div className="login-panel" style={{ display: 'grid', gap: '14px' }}>
-          <h1 style={{ margin: 0 }}>Đã cấp tài khoản</h1>
-          <p className="portal-table-sub" style={{ margin: 0, textAlign: 'center' }}>
-            {created.fullName} · Lớp {created.className} · {created.onlineClass.title}
-          </p>
+      {lookupResult ? (
+        <form className="login-panel" onSubmit={(e) => void handleCompleteRegistration(e)}>
+          <span
+            style={{
+              display: 'inline-block',
+              alignSelf: 'flex-start',
+              padding: '3px 10px',
+              borderRadius: '999px',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              background: 'var(--soft-blue)',
+              color: 'var(--primary)',
+            }}
+          >
+            Bước 2 / 3 · Đặt mật khẩu tài khoản
+          </span>
+          <h1 style={{ margin: '4px 0 2px' }}>Đặt mật khẩu mới</h1>
 
           <div
             style={{
@@ -109,34 +184,20 @@ export default function TempRegisterPage() {
               padding: '12px 14px',
               background: 'var(--background)',
               display: 'grid',
-              gap: '10px',
+              gap: '8px',
+              fontSize: '0.88rem',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <div>
-                <div className="portal-table-sub">Tên đăng nhập</div>
-                <strong style={{ fontSize: '1.02rem' }}>{created.username}</strong>
-              </div>
-              <button
-                type="button"
-                className="button button-secondary button-small"
-                onClick={() => void copyText('username', created.username)}
-              >
-                {copiedField === 'username' ? (
-                  <>
-                    <Check size={13} aria-hidden="true" /> Đã chép
-                  </>
-                ) : (
-                  <>
-                    <Copy size={13} aria-hidden="true" /> Sao chép
-                  </>
-                )}
-              </button>
+            <div>
+              <strong>{lookupResult.fullName}</strong> · Lớp {lookupResult.className}
+            </div>
+            <div className="portal-table-sub">
+              SĐT: {lookupResult.phone} · {lookupResult.onlineClass.title}
             </div>
             <div
               style={{
                 borderTop: '1px solid var(--border)',
-                paddingTop: '10px',
+                paddingTop: '8px',
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -144,17 +205,15 @@ export default function TempRegisterPage() {
               }}
             >
               <div>
-                <div className="portal-table-sub">Mật khẩu tạm thời</div>
-                <strong style={{ fontSize: '1.02rem', fontFamily: 'monospace' }}>
-                  {created.password}
-                </strong>
+                <div className="portal-table-sub">Tên đăng nhập của bạn (hãy lưu lại)</div>
+                <strong style={{ fontSize: '1rem' }}>{lookupResult.suggestedUsername}</strong>
               </div>
               <button
                 type="button"
                 className="button button-secondary button-small"
-                onClick={() => void copyText('password', created.password)}
+                onClick={() => void copyUsername(lookupResult.suggestedUsername)}
               >
-                {copiedField === 'password' ? (
+                {copiedUsername ? (
                   <>
                     <Check size={13} aria-hidden="true" /> Đã chép
                   </>
@@ -167,37 +226,118 @@ export default function TempRegisterPage() {
             </div>
           </div>
 
-          {created.enrollmentPending ? (
-            <div className="enrollment-register-note" role="status">
-              <strong>Yêu cầu tham gia lớp đang chờ duyệt</strong>
-              <p className="portal-table-sub" style={{ margin: '4px 0 0', lineHeight: 1.55 }}>
-                Lưu lại thông tin trên trước khi rời trang. Hãy đăng nhập, đổi mật khẩu mới và liên
-                kết tài khoản Google — yêu cầu tham gia lớp{' '}
-                <strong>{created.onlineClass.title}</strong> đã được gửi đến Quản trị viên. Sau khi
-                được duyệt, bạn sẽ thấy lịch học Google Meet và kỳ thi của lớp.
-              </p>
+          <label>
+            Mật khẩu mới (tối thiểu 8 ký tự)
+            <span className="password-input">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                placeholder="Nhập mật khẩu mới..."
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((v) => !v)}
+              >
+                {showPassword ? (
+                  <EyeOff size={18} aria-hidden="true" />
+                ) : (
+                  <Eye size={18} aria-hidden="true" />
+                )}
+              </button>
+            </span>
+          </label>
+
+          <label>
+            Xác nhận mật khẩu mới
+            <span className="password-input">
+              <input
+                type={showConfirm ? 'text' : 'password'}
+                required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                placeholder="Nhập lại mật khẩu mới..."
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                aria-label={showConfirm ? 'Ẩn mật khẩu xác nhận' : 'Hiện mật khẩu xác nhận'}
+                aria-pressed={showConfirm}
+                onClick={() => setShowConfirm((v) => !v)}
+              >
+                {showConfirm ? (
+                  <EyeOff size={18} aria-hidden="true" />
+                ) : (
+                  <Eye size={18} aria-hidden="true" />
+                )}
+              </button>
+            </span>
+          </label>
+
+          <p className="portal-table-sub" style={{ margin: 0, lineHeight: 1.5 }}>
+            Sau khi đặt mật khẩu và vào hệ thống, bạn cần <strong>liên kết tài khoản Google</strong>{' '}
+            cá nhân để Quản trị viên phê duyệt vào lớp.
+          </p>
+
+          {error && (
+            <div role="alert" className="notice error">
+              <p>{error}</p>
             </div>
-          ) : (
-            <p className="portal-table-sub" style={{ margin: 0, lineHeight: 1.55 }}>
-              Lưu lại thông tin trên trước khi rời trang. Hãy đăng nhập, đổi mật khẩu mới và liên
-              kết tài khoản Google để bắt đầu tham gia lớp{' '}
-              <strong>{created.onlineClass.title}</strong> và làm bài thi ngay.
-            </p>
           )}
 
-          <Link
+          <button
+            type="submit"
             className="button button-primary"
-            style={{ justifyContent: 'center' }}
-            href={`/login?username=${encodeURIComponent(created.username)}`}
+            style={{ width: '100%', justifyContent: 'center' }}
+            disabled={busy}
           >
-            Đăng nhập ngay
-          </Link>
-        </div>
+            {busy ? 'Đang tạo tài khoản...' : 'Tạo tài khoản & Vào hệ thống'}
+          </button>
+
+          <button
+            type="button"
+            className="button button-secondary"
+            style={{ width: '100%', justifyContent: 'center' }}
+            disabled={busy}
+            onClick={() => {
+              setLookupResult(null);
+              setError('');
+            }}
+          >
+            <ArrowLeft size={15} aria-hidden="true" /> Quay lại bước tra cứu
+          </button>
+        </form>
       ) : (
-        <form className="login-panel" onSubmit={(e) => void handleSubmit(e)}>
-          <h1>Tra cứu &amp; nhận tài khoản</h1>
+        <form className="login-panel" onSubmit={(e) => void handleLookup(e)}>
+          <span
+            style={{
+              display: 'inline-block',
+              alignSelf: 'flex-start',
+              padding: '3px 10px',
+              borderRadius: '999px',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              background: 'var(--soft-blue)',
+              color: 'var(--primary)',
+            }}
+          >
+            Bước 1 / 3 · Tra cứu hồ sơ học sinh
+          </span>
+          <h1 style={{ margin: '4px 0 2px' }}>Đăng ký tài khoản học sinh</h1>
           <label>
-            Họ và tên đã đăng ký
+            Họ và tên
             <input
               required
               minLength={2}
@@ -205,6 +345,7 @@ export default function TempRegisterPage() {
               placeholder="VD: Nguyễn Văn A"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
+              disabled={busy}
             />
           </label>
           <label>
@@ -216,6 +357,21 @@ export default function TempRegisterPage() {
               placeholder="VD: 12A1"
               value={className}
               onChange={(e) => setClassName(e.target.value)}
+              disabled={busy}
+            />
+          </label>
+          <label>
+            Số điện thoại
+            <input
+              type="tel"
+              inputMode="tel"
+              required
+              minLength={9}
+              maxLength={20}
+              placeholder="VD: 0912345678"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              disabled={busy}
             />
           </label>
           <label>
@@ -271,7 +427,7 @@ export default function TempRegisterPage() {
             style={{ width: '100%', justifyContent: 'center' }}
             disabled={busy || classesQuery.isPending || classesQuery.isError || !onlineClassId}
           >
-            {busy ? 'Đang tra cứu...' : 'Nhận tài khoản'}
+            {busy ? 'Đang tra cứu...' : 'Tra cứu'}
           </button>
 
           <p className="login-note">

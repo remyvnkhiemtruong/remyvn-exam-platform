@@ -46,3 +46,15 @@ The owner authorized HSA/QDA beyond the original V-SAT-only stage. `packages/exa
 ## UI/UX 2.0 — 28 November 2026
 
 HSA and QDA share the 2025 sectioned renderer for room and results presentation. Each route passes its exam code into the same components, while the server continues to enforce each attempt’s versioned rules, deadline, and scoring. V-SAT has its own renderer.
+
+## Anti-Account-Sharing & Session Protection Module — 18 December 2026
+
+The modular monolith adds `apps/api/src/security/` (`SecurityStoreService`, `SecurityPolicyService`, `RiskEngineService`, `SecurityRateLimitService`, `SecurityMonitoringService`, `SecurityTransferService`, `WatermarkService`, `SecurityRetentionService`, `SecurityStudentController`, `SecurityAdminController`) registered cleanly in `AppModule` alongside upgraded `auth`, `google`, `exam-attempts`, and `uploads`.
+
+- **Deadlock-Free Transaction Lock DAG**: All multi-entity security and attempt transactions acquire locks in strict ascending order:
+  1. `pg_advisory_xact_lock(hashtextextended('user:' || userId, 0))`
+  2. `pg_advisory_xact_lock(hashtextextended('attempt:' || attemptId, 0))`
+  3. `SELECT "id" FROM "ExamAttempt" WHERE "id" = $1 FOR UPDATE`
+- **Attempt Ownership Independence**: `ExamAttempt.boundSessionId` is stored as a plain `TEXT` column without a foreign key to `Session` so session revocation, rotation, or expiry cleanup never cascades or nulls out active exam bindings.
+- **Redis with PostgreSQL Source of Truth**: `SecurityRateLimitService` uses Redis atomic Lua counters (`INCRBY` + `PEXPIRE`) with bounded in-memory fallback and lab-IP exemptions; all session, device trust, transfer approval, and attempt-lease invariants remain authoritative in PostgreSQL even if Redis is unavailable.
+- **Exam Client Isolation**: Both V-SAT (`apps/web/src/exam-clients/vsat/...`) and Sectioned HSA/QDA (`apps/web/src/exam-clients/sectioned/...`) share `draft-storage.ts` (keyed strictly by `${userId}:${attemptId}` with shared-device cleanup), `multi-tab-guard.ts` (`BroadcastChannel` + `localStorage` fallback), `attempt-lock.ts` (`X-Attempt-Control-Version`), and optional `exam-watermark.tsx`.

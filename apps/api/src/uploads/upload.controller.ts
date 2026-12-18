@@ -7,6 +7,7 @@ import {
   Get,
   Inject,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Req,
@@ -25,6 +26,7 @@ import { AdminGuard } from '../admin/admin.guard.ts';
 import { AuthGuard } from '../auth/auth.guard.ts';
 import type { AuthRequest } from '../auth/auth.service.ts';
 import { DbService } from '../common/db.service.ts';
+import { SecurityPolicyService } from '../security/security-policy.service.ts';
 import { selectedPaper } from '../../../../packages/exam-core/src/sections.ts';
 import type { AnswerMap, Paper, SectionPhase } from '../../../../packages/types/src/index.ts';
 
@@ -152,7 +154,10 @@ const SAFE_FILENAME = /^[0-9a-f-]{36}\.(png|jpg|jpeg|webp|gif|mp3|wav|ogg|webm|m
 @ApiTags('Uploads')
 @Controller()
 export class UploadController {
-  constructor(@Inject(DbService) private db: DbService) {}
+  constructor(
+    @Inject(DbService) private db: DbService,
+    @Optional() @Inject(SecurityPolicyService) private securityPolicy?: SecurityPolicyService,
+  ) {}
 
   @ApiCookieAuth('exam_session')
   @UseGuards(AdminGuard)
@@ -412,6 +417,10 @@ export class UploadController {
           id: true,
           userId: true,
           status: true,
+          isPreview: true,
+          boundSessionId: true,
+          controlVersion: true,
+          transferCount: true,
           deadline: true,
           hardDeadline: true,
           phase: true,
@@ -427,6 +436,30 @@ export class UploadController {
       }
       if (attempt.status !== 'IN_PROGRESS') {
         throw new ForbiddenException('Bài làm đã kết thúc, không thể tải thêm tệp ghi âm.');
+      }
+      if (!isStaff && !attempt.isPreview && this.securityPolicy?.isExamLockEnabled()) {
+        const rawVer = req.header('x-attempt-control-version');
+        const parsedVer =
+          rawVer !== undefined && rawVer.trim() !== '' ? Number(rawVer.trim()) : undefined;
+        const versionMismatch =
+          parsedVer !== undefined &&
+          (!Number.isInteger(parsedVer) || parsedVer !== attempt.controlVersion);
+        const sessionMismatch =
+          Boolean(attempt.boundSessionId) &&
+          Boolean(req.sessionId) &&
+          attempt.boundSessionId !== req.sessionId;
+        if (sessionMismatch || versionMismatch) {
+          const isTransferred =
+            attempt.transferCount > 0 ||
+            (parsedVer !== undefined && Number.isInteger(parsedVer) && parsedVer < attempt.controlVersion);
+          throw new ConflictException({
+            code: isTransferred ? 'ATTEMPT_CONTROL_TRANSFERRED' : 'ATTEMPT_LOCKED_OTHER_DEVICE',
+            message: isTransferred
+              ? 'Quyền làm bài đã được chuyển sang thiết bị hoặc phiên khác. Không thể tải tệp ghi âm từ máy này.'
+              : 'Lượt thi này đang được mở trên thiết bị hoặc phiên khác.',
+            details: { attemptId: attempt.id, controlVersion: attempt.controlVersion },
+          });
+        }
       }
       if (!isStaff) {
         const eff = attempt.hardDeadline

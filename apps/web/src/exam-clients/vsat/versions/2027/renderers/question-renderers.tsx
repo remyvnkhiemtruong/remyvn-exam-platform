@@ -34,6 +34,7 @@ export interface RendererProps {
   onChange: (value: AnswerValue) => void;
   disabled: boolean;
   attemptId?: string;
+  controlVersion?: number;
   audioContext?: AudioPlaybackContext;
 }
 
@@ -293,12 +294,14 @@ export function VSATEssayEditor({
   onChange,
   disabled,
   attemptId,
+  controlVersion,
 }: RendererProps) {
   if (q.input?.kind === 'AUDIO') {
     return (
       <HSCASpeakingRecorder
         attemptId={attemptId}
         questionId={q.id}
+        controlVersion={controlVersion}
         value={typeof value === 'string' && value.trim() ? value : undefined}
         disabled={disabled}
         onUploaded={(audioUrl) => onChange(audioUrl)}

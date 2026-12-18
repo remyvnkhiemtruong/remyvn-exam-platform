@@ -15,6 +15,7 @@ import { VSATQuestionCard } from './components/question-card';
 import { VSATReadingPassage } from './renderers/question-renderers';
 import { formatExamCode } from '../../../../../../../packages/exam-config/src/index.ts';
 import { progress } from '../../../../../../../packages/exam-core/src/index.ts';
+import { ExamWatermark } from '../../../shared/exam-watermark';
 import './styles/tokens.css';
 import './styles/vsat.css';
 
@@ -68,8 +69,7 @@ export function VSATExamRoom({
 
   const practiceDoubtsQuery = useQuery({
     queryKey: ['practice-attempt-doubts', attemptId],
-    queryFn: () =>
-      api<{ items: PracticeQuestionThread[] }>(`/discussions/attempt/${attemptId}`),
+    queryFn: () => api<{ items: PracticeQuestionThread[] }>(`/discussions/attempt/${attemptId}`),
     enabled: Boolean(session.ready && attempt && isPracticeMode),
     staleTime: 30_000,
   });
@@ -218,12 +218,34 @@ export function VSATExamRoom({
     return (
       <div className="room-loading">
         <h1>Phòng thi {formatExamCode(examCode)}</h1>
-        <p role={session.error ? 'alert' : 'status'}>{session.error || 'Đang tải bài thi...'}</p>
-        {session.error && (
+        <p role={session.error || session.controlLock ? 'alert' : 'status'}>
+          {session.controlLock?.message || session.error || 'Đang tải bài thi...'}
+        </p>
+        {session.controlLock && !session.controlLock.canSelfResume && (
+          <p className="room-lock-hint">
+            Nếu thiết bị cũ gặp sự cố trong khi làm bài chính thức, vui lòng liên hệ giáo viên hoặc
+            giám thị để duyệt yêu cầu chuyển thiết bị. Thời hạn làm bài gốc không thay đổi.
+          </p>
+        )}
+        {(session.error || session.controlLock) && (
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '14px' }}>
+            {session.controlLock?.canSelfResume && (
+              <button
+                type="button"
+                className="button button-primary button-small"
+                disabled={session.resumingControl}
+                onClick={() => void session.resumeControl()}
+              >
+                {session.resumingControl ? 'Đang chuyển phiên...' : 'Tiếp tục làm bài trên máy này'}
+              </button>
+            )}
             <button
               type="button"
-              className="button button-primary button-small"
+              className={
+                session.controlLock?.canSelfResume
+                  ? 'button button-secondary button-small'
+                  : 'button button-primary button-small'
+              }
               onClick={() => window.location.reload()}
             >
               Thử lại
@@ -245,15 +267,40 @@ export function VSATExamRoom({
 
   return (
     <div ref={roomRef} className="vsat-room">
+      <ExamWatermark
+        enabled={Boolean(attempt.watermark?.enabled)}
+        traceCode={attempt.watermark?.traceCode}
+        insets={{ top: headerHeight + 10, bottom: 64, left: 14, right: 14 }}
+      />
       <VSATHeader
         headerRef={headerRef}
         attempt={attempt}
         getRemaining={session.getRemaining}
         onBack={handleOpenLeave}
         onSubmit={handleOpenConfirm}
-        disabled={session.submitting || session.expired}
+        disabled={session.submitting || session.expired || Boolean(session.controlLock)}
       />
-      {(session.error || session.conflict) && (
+      {session.controlLock && (
+        <div className="room-error room-control-lock" role="alert">
+          <span>{session.controlLock.message}</span>
+          <div className="room-error-actions">
+            {session.controlLock.canSelfResume && (
+              <button
+                type="button"
+                className="button button-primary button-small"
+                disabled={session.resumingControl}
+                onClick={() => void session.resumeControl()}
+              >
+                {session.resumingControl ? 'Đang chuyển phiên...' : 'Tiếp tục làm bài trên máy này'}
+              </button>
+            )}
+            <Link className="button button-secondary button-small" href={backHref}>
+              Quay lại
+            </Link>
+          </div>
+        </div>
+      )}
+      {!session.controlLock && (session.error || session.conflict) && (
         <div className="room-error" role="alert">
           <span>{session.error}</span>
           <div className="room-error-actions">
@@ -289,6 +336,38 @@ export function VSATExamRoom({
           </div>
         </div>
       )}
+      {!session.controlLock &&
+        session.multiTab.hasDuplicateTabs &&
+        session.multiTab.warningMessage && (
+          <div className="room-notice room-notice-warn" role="alert">
+            <span>{session.multiTab.warningMessage}</span>
+            {!session.multiTab.isPrimaryTab && (
+              <div className="room-error-actions">
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={session.multiTab.claimPrimary}
+                >
+                  Dùng tab này
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      {!session.controlLock && session.transferNotice && (
+        <div className="room-notice room-notice-info" role="status">
+          <span>{session.transferNotice}</span>
+          <div className="room-error-actions">
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={session.dismissTransferNotice}
+            >
+              Đã hiểu
+            </button>
+          </div>
+        </div>
+      )}
       <main className="vsat-content" aria-label="Nội dung đề thi">
         {attempt.paper.sections.map((section) => {
           const groupIds = new Set<string>();
@@ -312,7 +391,8 @@ export function VSATExamRoom({
                       <VSATReadingPassage
                         passage={passage}
                         audioContext={{
-                          storageKeyPrefix: `${attempt.id}:passage:${passage.id}`,
+                          storageKeyPrefix: `${attempt.candidate.id}:${attempt.id}:passage:${passage.id}`,
+                          userId: attempt.candidate.id,
                           simulation: isSimulationMode,
                         }}
                       />
@@ -320,6 +400,8 @@ export function VSATExamRoom({
                     <VSATQuestionCard
                       question={q}
                       attemptId={attempt.id}
+                      userId={attempt.candidate.id}
+                      controlVersion={attempt.controlVersion}
                       simulation={isSimulationMode}
                       submitting={session.submitting}
                       practiceAttemptId={isPracticeMode ? attempt.id : undefined}
@@ -361,7 +443,7 @@ export function VSATExamRoom({
           <button
             type="button"
             className="button button-danger"
-            disabled={session.submitting || session.conflict}
+            disabled={session.submitting || session.conflict || Boolean(session.controlLock)}
             onClick={() => void session.submit(session.expired)}
           >
             {session.submitting ? 'Đang xác nhận...' : 'Xác nhận nộp bài'}
@@ -404,6 +486,10 @@ export function VSATExamRoom({
             type="button"
             className="button button-primary"
             onClick={() => {
+              if (session.controlLock) {
+                router.push(backHref);
+                return;
+              }
               setLeaveError('');
               void session
                 .flush()
@@ -419,7 +505,7 @@ export function VSATExamRoom({
                 );
             }}
           >
-            Lưu và quay lại
+            {session.controlLock ? 'Quay lại' : 'Lưu và quay lại'}
           </button>
         </div>
       </Dialog>

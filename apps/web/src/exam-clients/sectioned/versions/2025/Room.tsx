@@ -18,6 +18,7 @@ import {
 } from '@/exam-clients/sectioned/use-session';
 import { formatTime } from '../../../../../../../packages/exam-core/src/index.ts';
 import { sectionedConfig } from '../../../../../../../packages/exam-config/src/sectioned.ts';
+import { ExamWatermark } from '@/exam-clients/shared/exam-watermark';
 import './room.css';
 
 const PROMPT_PREFIX_RE = /^\s*(?:(?:câu|bài)\s*(?:hỏi\s*)?\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)/i;
@@ -67,8 +68,7 @@ export function HsaQdaExamRenderer({
 
   const practiceDoubtsQuery = useQuery({
     queryKey: ['practice-attempt-doubts', attemptId],
-    queryFn: () =>
-      api<{ items: PracticeQuestionThread[] }>(`/discussions/attempt/${attemptId}`),
+    queryFn: () => api<{ items: PracticeQuestionThread[] }>(`/discussions/attempt/${attemptId}`),
     enabled: Boolean(a && isPracticeMode),
     staleTime: 30_000,
   });
@@ -136,7 +136,7 @@ export function HsaQdaExamRenderer({
   ].filter(Boolean);
 
   const blank = questions.filter((q) => !String(s.answers[q.id]?.value ?? '').trim());
-  const inputsDisabled = s.blocked || s.sectionExpired;
+  const inputsDisabled = s.blocked || s.sectionExpired || Boolean(s.controlLock);
 
   const blocks = questions.flatMap((q, index) => {
     if (q.groupId && questions[index - 1]?.groupId === q.groupId) return [];
@@ -197,9 +197,7 @@ export function HsaQdaExamRenderer({
             spellCheck={false}
             onChange={(e) => s.answer(q.id, e.target.value)}
           />
-          {q.input?.kind === 'NUMBER' && (
-            <small>Nhập số hoặc phân số; không nhập đơn vị.</small>
-          )}
+          {q.input?.kind === 'NUMBER' && <small>Nhập số hoặc phân số; không nhập đơn vị.</small>}
         </label>
       )}
       <button
@@ -230,6 +228,11 @@ export function HsaQdaExamRenderer({
       className={`sectioned-room ${slug}-room`}
       data-stage={!s.fullscreen || s.interrupted ? 'gate' : phase?.stage}
     >
+      <ExamWatermark
+        enabled={Boolean(a?.watermark?.enabled)}
+        traceCode={a?.watermark?.traceCode}
+        insets={{ top: 96, bottom: 16, left: 14, right: 'min(204px, max(12%, 90px))' }}
+      />
       <a className="exam-skip" href={`#${slug}-main`}>
         Đến câu hỏi
       </a>
@@ -300,21 +303,77 @@ export function HsaQdaExamRenderer({
         tabIndex={-1}
         style={{ fontSize: `${fontSize}px` }}
       >
-        {s.error && (
+        {s.controlLock && (
+          <div className="sectioned-banner sectioned-banner-lock" role="alert">
+            <div>
+              <p>{s.controlLock.message}</p>
+              {!s.controlLock.canSelfResume && (
+                <p className="sectioned-banner-sub">
+                  Nếu thiết bị cũ gặp sự cố trong kỳ thi chính thức, vui lòng liên hệ giáo viên hoặc
+                  giám thị để duyệt yêu cầu chuyển thiết bị. Thời hạn làm bài gốc không thay đổi.
+                </p>
+              )}
+            </div>
+            <div className="sectioned-banner-actions">
+              {s.controlLock.canSelfResume && (
+                <button
+                  type="button"
+                  className="sectioned-blue"
+                  disabled={s.resumingControl}
+                  onClick={() => void s.resumeControl()}
+                >
+                  {s.resumingControl ? 'Đang chuyển phiên…' : 'Tiếp tục làm bài trên máy này'}
+                </button>
+              )}
+              <Link className="sectioned-banner-link" href="/contests">
+                Quay lại kỳ thi
+              </Link>
+            </div>
+          </div>
+        )}
+        {!s.controlLock && s.error && (
           <p className="sectioned-error" role="alert">
             {s.error}
           </p>
         )}
-        {s.blocked && (
+        {!s.controlLock && s.blocked && (
           <button type="button" onClick={() => location.reload()}>
             Tải lại bài đã lưu
           </button>
         )}
+        {!s.controlLock && s.multiTab.hasDuplicateTabs && s.multiTab.warningMessage && (
+          <div className="sectioned-banner sectioned-banner-warn" role="alert">
+            <span>{s.multiTab.warningMessage}</span>
+            {!s.multiTab.isPrimaryTab && (
+              <button
+                type="button"
+                className="sectioned-banner-btn"
+                onClick={s.multiTab.claimPrimary}
+              >
+                Dùng tab này
+              </button>
+            )}
+          </div>
+        )}
+        {!s.controlLock && s.transferNotice && (
+          <div className="sectioned-banner sectioned-banner-info" role="status">
+            <span>{s.transferNotice}</span>
+            <button
+              type="button"
+              className="sectioned-banner-btn"
+              onClick={s.dismissTransferNotice}
+            >
+              Đã hiểu
+            </button>
+          </div>
+        )}
         {!a ? (
-          <p role="status">
-            Đang tải bài…{' '}
-            <Link href={`/login?next=/${slug}/exam-room/${attemptId}`}>Đăng nhập</Link>
-          </p>
+          s.controlLock ? null : (
+            <p role="status">
+              Đang tải bài…{' '}
+              <Link href={`/login?next=/${slug}/exam-room/${attemptId}`}>Đăng nhập</Link>
+            </p>
+          )
         ) : s.interrupted ? (
           <section className="sectioned-gate sr-center" role="alert">
             <h1>CẢNH BÁO!</h1>
@@ -327,7 +386,9 @@ export function HsaQdaExamRenderer({
           <div className="sectioned-gate sr-center">
             <h1>Yêu cầu chế độ toàn màn hình</h1>
             <p>Bạn cần vào chế độ toàn màn hình để làm bài thi. Đồng hồ vẫn tiếp tục chạy.</p>
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+            <div
+              style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}
+            >
               <button
                 type="button"
                 className="sectioned-blue"
@@ -335,11 +396,7 @@ export function HsaQdaExamRenderer({
               >
                 {s.unsupported ? 'Tiếp tục làm bài' : 'VÀO CHẾ ĐỘ TOÀN MÀN HÌNH'}
               </button>
-              <button
-                type="button"
-                className="sectioned-window"
-                onClick={s.continueWindowed}
-              >
+              <button type="button" className="sectioned-window" onClick={s.continueWindowed}>
                 Tiếp tục trong cửa sổ
               </button>
             </div>

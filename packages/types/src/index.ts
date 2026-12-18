@@ -183,6 +183,21 @@ export interface User {
   email?: string | null;
   schoolName?: string | null;
   note?: string | null;
+  mfaEnabled?: boolean;
+  mustEnrollMfa?: boolean;
+  sharedDevice?: boolean;
+  currentSessionId?: string;
+  currentDeviceId?: string | null;
+}
+export interface AttemptWatermark {
+  enabled: boolean;
+  traceCode: string;
+}
+export interface AttemptTransferNotice {
+  transferred: boolean;
+  controlVersion: number;
+  transferredAt: string | null;
+  syncedOnlyNotice: boolean;
 }
 export interface Attempt {
   phase?: SectionPhase;
@@ -196,6 +211,10 @@ export interface Attempt {
   submittedAt: string | null;
   serverTime: string;
   revision: number;
+  controlVersion?: number;
+  sharedDevice?: boolean;
+  watermark?: AttemptWatermark;
+  transferNotice?: AttemptTransferNotice;
   answers: AnswerMap;
   currentQuestion: number;
   paper: Paper;
@@ -264,4 +283,353 @@ export interface AttemptReview {
   answers: AnswerMap;
   solutions: AnswerKey;
   grade: Grade;
+}
+
+// ============================================================================
+// Anti-Account-Sharing, Device Security, Exam Locking & Monitoring Contracts
+// ============================================================================
+
+export type TrustedDeviceStatus = 'ACTIVE' | 'REVOKED';
+export type TrustedDeviceVerifyMethod = 'GOOGLE' | 'ADMIN_RECOVERY' | 'LEGACY_GRACE' | 'PASSKEY';
+export type AuthChallengePurpose =
+  | 'DEVICE_VERIFY'
+  | 'SESSION_TAKEOVER'
+  | 'DEVICE_REPLACE'
+  | 'EXAM_TRANSFER'
+  | 'ADMIN_MFA'
+  | 'ADMIN_STEP_UP';
+export type AuthChallengeStatus = 'PENDING' | 'CONSUMED' | 'EXPIRED' | 'CANCELLED' | 'LOCKED';
+export type DeviceChangeEventType =
+  | 'SELF_REPLACE'
+  | 'ADMIN_RECOVERY'
+  | 'LOST_DEVICE_REVOKE'
+  | 'LAB_EXEMPT'
+  | 'USER_REVOKE';
+export type ExamTransferStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CONSUMED';
+export type SecurityRiskSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type SecurityAlertStatus = 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | 'FALSE_POSITIVE';
+export type SessionRevokeReason =
+  | 'SESSION_TAKEOVER'
+  | 'DEVICE_REVOKED'
+  | 'DEVICE_REPLACED'
+  | 'EXAM_CONTROL_TRANSFERRED'
+  | 'ADMIN_FORCE_LOGOUT'
+  | 'PASSWORD_CHANGED'
+  | 'LOGOUT';
+
+export type LoginNextAction =
+  | 'AUTHENTICATED'
+  | 'REQUIRE_GOOGLE_VERIFY'
+  | 'REQUIRE_DEVICE_POP'
+  | 'REQUIRE_DEVICE_REPLACE'
+  | 'REQUIRE_SESSION_TAKEOVER_CONFIRM'
+  | 'REQUIRE_EXAM_TRANSFER_APPROVAL'
+  | 'REQUIRE_ADMIN_MFA'
+  | 'REQUIRE_ADMIN_RECOVERY';
+
+export type SecurityErrorCode =
+  | 'ATTEMPT_CONTROL_TRANSFERRED'
+  | 'ATTEMPT_LOCKED_OTHER_DEVICE'
+  | 'ATTEMPT_REVISION_CONFLICT'
+  | 'ATTEMPT_CLOSED'
+  | 'STEP_UP_REQUIRED'
+  | 'DEVICE_CHANGE_QUOTA_EXCEEDED'
+  | 'GOOGLE_ACCOUNT_MISMATCH'
+  | 'GOOGLE_NOT_CONFIGURED'
+  | 'GOOGLE_NOT_LINKED'
+  | 'DEVICE_POP_INVALID'
+  | 'MFA_INVALID_CODE'
+  | 'EXAM_TRANSFER_REJECTED'
+  | 'EXAM_TRANSFER_EXPIRED'
+  | 'EXAM_TRANSFER_ALREADY_USED'
+  | 'CHALLENGE_EXPIRED'
+  | 'SESSION_TAKEN_OVER'
+  | 'DEVICE_REVOKED'
+  | 'EXAM_CONTROL_TRANSFERRED';
+
+export interface DevicePublicKeyJwk {
+  kty: 'EC';
+  crv: 'P-256';
+  x: string;
+  y: string;
+  ext?: boolean;
+  key_ops?: string[];
+}
+
+export interface TrustedDeviceSummary {
+  id: string;
+  label: string;
+  browserName: string;
+  osName: string;
+  status: TrustedDeviceStatus;
+  verifiedVia: TrustedDeviceVerifyMethod;
+  isSharedDevice: boolean;
+  hasPopKey: boolean;
+  isCurrentDevice?: boolean;
+  hasActiveSession?: boolean;
+  lastIpPrefix?: string | null;
+  lastSeenAt: string;
+  createdAt: string;
+  revokedAt: string | null;
+  revokedReason: string | null;
+}
+
+export interface ActiveSessionSummary {
+  id: string;
+  userId?: string;
+  username?: string;
+  fullName?: string;
+  className?: string | null;
+  deviceId: string | null;
+  deviceLabel: string;
+  isSharedDevice: boolean;
+  isCurrentSession?: boolean;
+  ipPrefix: string | null;
+  hasActiveExam?: boolean;
+  activeExamTitle?: string | null;
+  mfaVerifiedAt: string | null;
+  stepUpVerifiedAt: string | null;
+  lastSeenAt: string | null;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface DeviceChangeQuotaSummary {
+  used: number;
+  limit: number;
+  windowDays: number;
+  remaining: number;
+  nextAvailableAt?: string | null;
+}
+
+export interface AuthChallengeResponse {
+  status: 'CHALLENGE_REQUIRED';
+  nextAction: Exclude<LoginNextAction, 'AUTHENTICATED'>;
+  challengeId: string;
+  expiresAt: string;
+  sharedDevice: boolean;
+  errorCode?: SecurityErrorCode;
+  message?: string;
+  popChallenge?: string;
+  trustedDevices?: TrustedDeviceSummary[];
+  deviceChangeQuota?: DeviceChangeQuotaSummary;
+  activeSessionSummary?: {
+    deviceLabel: string;
+    lastSeenAt: string;
+    hasPracticeAttempt: boolean;
+  };
+  activeExamTransfer?: {
+    attemptId: string;
+    examTitle: string;
+    mode: Mode;
+    contestId: string | null;
+    deadline: string;
+    transferRequestId?: string | null;
+    transferStatus?: 'NONE' | ExamTransferStatus;
+    reviewNote?: string | null;
+    expiresAt?: string | null;
+  };
+  mfaOptions?: {
+    totpEnabled: boolean;
+    passkeyEnabled: boolean;
+    recoveryCodesRemaining: number;
+    webauthnChallenge?: string;
+    allowCredentials?: Array<{ id: string; transports?: string[] }>;
+    rpId?: string;
+  };
+}
+
+export interface AuthAuthenticatedResponse {
+  status?: 'AUTHENTICATED';
+  nextAction?: 'AUTHENTICATED';
+  user: User;
+  csrfToken: string;
+  sessionId?: string;
+  deviceId?: string | null;
+  sharedDevice?: boolean;
+  mustEnrollMfa?: boolean;
+}
+
+export type AuthLoginResponse = AuthAuthenticatedResponse | AuthChallengeResponse;
+
+export interface ExamTransferRequestSummary {
+  id: string;
+  attemptId: string;
+  examTitle: string;
+  examTypeCode?: string;
+  mode: Mode;
+  attemptDeadline: string;
+  student: {
+    id: string;
+    username: string;
+    fullName: string;
+    className: string | null;
+  };
+  targetClassId: string | null;
+  targetClassName?: string | null;
+  status: ExamTransferStatus;
+  reason: string;
+  reviewNote: string;
+  ipPrefix: string | null;
+  approvedByName?: string | null;
+  approvedAt: string | null;
+  consumedAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface SecurityRiskReason {
+  signalType: string;
+  labelVi: string;
+  detailVi: string;
+  scoreContribution: number;
+  occurrences: number;
+  windowMinutes: number;
+  lastObservedAt: string;
+}
+
+export interface SecurityRiskAlertSummary {
+  id: string;
+  userId: string;
+  student: {
+    id: string;
+    username: string;
+    fullName: string;
+    className: string | null;
+  };
+  severity: SecurityRiskSeverity;
+  signalType: string;
+  scoreDelta: number;
+  confidence: 'LOW' | 'MEDIUM' | 'HIGH';
+  status: SecurityAlertStatus;
+  explanation: string;
+  reasons: SecurityRiskReason[];
+  reviewNote: string;
+  reviewedByName?: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentSecurityHistoryItem {
+  id: string;
+  event: string;
+  titleVi: string;
+  detailVi: string;
+  ipPrefix?: string | null;
+  createdAt: string;
+}
+
+export interface StudentSecurityOverview {
+  devicePolicyEnabled: boolean;
+  examLockEnabled: boolean;
+  maxTrustedDevices: number;
+  quota: DeviceChangeQuotaSummary;
+  currentSessionId: string;
+  currentDeviceId: string | null;
+  sharedDevice: boolean;
+  devices: TrustedDeviceSummary[];
+  sessions: ActiveSessionSummary[];
+  transferRequests: ExamTransferRequestSummary[];
+}
+
+export interface SecurityPolicySnapshot {
+  monitoringEnabled: boolean;
+  devicePolicyEnabled: boolean;
+  examLockEnabled: boolean;
+  adminMfaEnabled: boolean;
+  watermarkEnabled: boolean;
+  enforceRiskActions: boolean;
+  requireDevicePop: boolean;
+  strictVerifiedGoogleEmailOnly: boolean;
+  maxTrustedDevices: number;
+  maxSelfReplacements30d: number;
+  challengeTtlSeconds: number;
+  transferTtlSeconds: number;
+  stepUpTtlSeconds: number;
+  monitoringRetentionDays: number;
+  labIpPrefixes: string[];
+}
+
+export interface AdminSecurityOverview {
+  isAdmin: boolean;
+  pendingTransferCount: number;
+  activeSessionCount: number;
+  distinctActiveUsers: number;
+  multiDeviceUserCount: number;
+  openAlertCounts: {
+    high: number;
+    medium: number;
+    low: number;
+    total: number;
+  };
+  mfaEnabled: boolean;
+  stepUpValidUntil: string | null;
+  policy: SecurityPolicySnapshot;
+}
+
+export interface MfaStatusSummary {
+  enabled: boolean;
+  requiredForRole: boolean;
+  verifiedAt: string | null;
+  recoveryCodesRemaining: number;
+  passkeys: Array<{
+    id: string;
+    credentialId: string;
+    label: string;
+    deviceType: string;
+    backedUp: boolean;
+    lastUsedAt: string | null;
+    createdAt: string;
+  }>;
+  stepUpValidUntil: string | null;
+}
+
+export interface WatermarkLookupResult {
+  found: boolean;
+  match?: {
+    traceCode: string;
+    resourceType: string;
+    resourceId: string;
+    attemptId: string | null;
+    examTitle?: string | null;
+    student: {
+      id: string;
+      username: string;
+      fullName: string;
+      className: string | null;
+    };
+    sessionId: string | null;
+    issuedAt: string;
+    expiresAt: string;
+  };
+}
+
+export interface GoogleEmailAuditItem {
+  userId: string;
+  username: string;
+  fullName: string;
+  className: string | null;
+  roles: string[];
+  profileEmail: string | null;
+  googleEmail: string | null;
+  googleLinkedAt: string | null;
+  issue: 'MISMATCH' | 'MULTI_EMAIL_PROFILE' | 'UNVERIFIED_ONLY' | 'MISSING_BOTH';
+  issueLabelVi: string;
+}
+
+export interface GoogleEmailAuditResponse {
+  strictVerifiedEmailOnly: boolean;
+  summary: {
+    totalStudents: number;
+    verifiedLinkedCount: number;
+    mismatchCount: number;
+    multiEmailProfileCount: number;
+    unverifiedOnlyCount: number;
+    missingBothCount: number;
+  };
+  items: GoogleEmailAuditItem[];
+  total: number;
+  page: number;
+  pageSize: number;
 }

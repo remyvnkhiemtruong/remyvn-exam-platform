@@ -3855,6 +3855,7 @@ export class AdminService {
               fullName: true,
               className: true,
               grade: true,
+              phone: true,
               mustChangePassword: true,
               googleAccountId: true,
               googleEmail: true,
@@ -3883,6 +3884,7 @@ export class AdminService {
           fullName: r.user.fullName,
           className: r.user.className ?? '',
           grade: r.user.grade,
+          phone: r.user.phone ?? '',
           passwordChanged: !r.user.mustChangePassword,
           googleLinked: Boolean(r.user.googleAccountId),
           googleEmail: r.user.googleEmail ?? null,
@@ -3927,10 +3929,18 @@ export class AdminService {
       if (decision === 'APPROVE') {
         const freshUser = await tx.user.findUnique({
           where: { id: reqRow.userId },
-          select: { active: true },
+          select: { active: true, googleAccountId: true },
         });
         if (!freshUser?.active) {
           throw new BadRequestException('Tài khoản học sinh này đang bị khóa, không thể duyệt vào lớp.');
+        }
+        const googleConfigured = Boolean(
+          process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim(),
+        );
+        if (googleConfigured && !freshUser.googleAccountId) {
+          throw new BadRequestException(
+            'Học sinh chưa liên kết tài khoản Google. Chỉ phê duyệt vào lớp sau khi học sinh hoàn tất liên kết Google.',
+          );
         }
       }
 

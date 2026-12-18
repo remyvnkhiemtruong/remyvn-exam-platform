@@ -23,6 +23,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Shuffle,
   SlidersHorizontal,
   Trash2,
@@ -39,6 +40,7 @@ import { OnlineClassesPanel } from './online-classes-panel';
 import { DiscussionsPanel } from './discussions-panel';
 import { ContestsPanel } from './contests-panel';
 import { ExamSettingsPanel } from './exam-settings-panel';
+import { SecurityPanel } from './security-panel';
 import { EssayGradingModal } from './essay-grading-modal';
 import { StudentProfileModal } from './student-profile-modal';
 import { LatexToolbar, LatexLivePreview } from './latex-toolbar';
@@ -60,6 +62,7 @@ import {
   ROLE_LABELS,
 } from '../../../../../packages/exam-config/src/index';
 import type {
+  AdminSecurityOverview,
   QuestionKind,
   RichContent as RichContentData,
   Subject,
@@ -76,7 +79,8 @@ type AdminTab =
   | 'exam-settings'
   | 'bank'
   | 'generator'
-  | 'users';
+  | 'users'
+  | 'security';
 type ContinuousType = 'VSAT' | 'VACT' | 'HSCA' | 'THPT';
 
 const KIND_LABELS = QUESTION_KIND_LABELS;
@@ -174,6 +178,7 @@ function resolveTabFromSearchParams(
     case 'bank':
     case 'generator':
     case 'users':
+    case 'security':
       return raw;
     case 'settings':
     case 'exam-settings':
@@ -557,6 +562,17 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
     refetchInterval: 30_000,
   });
   const pendingGradingCount = attemptsBadgeQuery.data?.pendingManualCount ?? 0;
+
+  const securityBadgeQuery = useQuery({
+    queryKey: ['admin-security-badge'],
+    queryFn: () => api<AdminSecurityOverview>('/admin/security/overview'),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+  });
+  const securityBadgeCount = isSuperAdmin
+    ? (securityBadgeQuery.data?.pendingTransferCount ?? 0) +
+      (securityBadgeQuery.data?.openAlertCounts?.high ?? 0)
+    : (securityBadgeQuery.data?.pendingTransferCount ?? 0);
 
   // Exams
   const [examSearch, setExamSearch] = useState('');
@@ -1811,6 +1827,12 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
       title: 'Tài khoản & Phân quyền',
       subtitle: 'Quản lý tài khoản và quyền làm đề theo khối, lớp',
     },
+    security: {
+      title: isSuperAdmin ? 'Bảo mật & Chống dùng chung' : 'Chuyển máy thi',
+      subtitle: isSuperAdmin
+        ? 'Duyệt chuyển máy thi, giám sát phiên hoạt động, cảnh báo rủi ro, watermark và MFA'
+        : 'Duyệt yêu cầu chuyển thiết bị khi đang thi của học sinh thuộc các lớp bạn phụ trách',
+    },
   };
 
   const NAV_GROUPS: Array<{
@@ -1843,6 +1865,7 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
           label: 'HỆ THỐNG & PHÂN QUYỀN',
           items: [
             { id: 'users', label: 'Tài khoản & Phân quyền', icon: Users },
+            { id: 'security', label: 'Bảo mật & Chống dùng chung', icon: ShieldCheck },
             {
               id: 'exam-settings' as const,
               label: 'Hiển thị loại kỳ thi',
@@ -1859,6 +1882,7 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
             { id: 'grading', label: 'Chấm bài', icon: FileCheck2 },
             { id: 'contests', label: 'Quản lý kỳ thi', icon: Trophy },
             { id: 'discussions', label: 'Trao đổi với giáo viên', icon: MessageSquare },
+            { id: 'security', label: 'Chuyển máy thi', icon: ShieldCheck },
           ],
         },
         {
@@ -1966,6 +1990,9 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
                           )}
                           {item.id === 'users' && pendingEnrollmentCount > 0 && (
                             <span className="admin-nav-badge">{pendingEnrollmentCount}</span>
+                          )}
+                          {item.id === 'security' && securityBadgeCount > 0 && (
+                            <span className="admin-nav-badge">{securityBadgeCount}</span>
                           )}
                         </>
                       )}
@@ -3866,6 +3893,13 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
       {tab === 'discussions' && <DiscussionsPanel />}
 
       {isSuperAdmin && tab === 'exam-settings' && <ExamSettingsPanel />}
+
+      {tab === 'security' && (
+        <SecurityPanel
+          isSuperAdmin={isSuperAdmin}
+          onOpenStudentProfile={(uid) => setProfileUserId(uid)}
+        />
+      )}
 
       {tab === 'users' && (
         <>

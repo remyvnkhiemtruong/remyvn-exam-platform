@@ -977,7 +977,6 @@ html:has(.vsat-room) {
   font-weight: 600;
 }
 
-
 /* ==========================================================================
    Mobile Exam Room Optimization (Phones <= 700px)
    ========================================================================== */
@@ -1004,4 +1003,39 @@ html:has(.vsat-room) {
   .vsat-room textarea {
     min-height: 180px;
   }
+}
+
+.room-control-lock {
+  background: #fee2e2;
+  border-color: #b91c1c;
+  color: #7f1d1d;
+}
+.room-notice {
+  position: sticky;
+  z-index: 29;
+  top: var(--vsat-header-h, 74px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  font-size: 13px;
+  border-bottom: 1px solid;
+}
+.room-notice-warn {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #78350f;
+}
+.room-notice-info {
+  background: #e0f2fe;
+  border-color: #0284c7;
+  color: #0c4a6e;
+}
+.room-lock-hint {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #475569;
+  line-height: 1.5;
 }

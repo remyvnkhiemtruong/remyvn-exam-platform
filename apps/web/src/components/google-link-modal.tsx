@@ -98,8 +98,9 @@ export function GoogleLinkModal({ user }: { user: User }) {
             </Dialog.Title>
             <Dialog.Description asChild>
               <p className="first-login-desc">
-                Tài khoản <strong>{user.fullName}</strong> ({user.username}) cần liên kết Gmail cá
-                nhân để điểm danh Google Meet và xem lại video bài giảng.
+                Tài khoản <strong>{user.fullName}</strong> ({user.username}) bắt buộc liên kết tài
+                khoản Google cá nhân để điểm danh Google Meet, bảo vệ thiết bị và gửi yêu cầu vào
+                lớp đến Quản trị viên phê duyệt.
               </p>
             </Dialog.Description>
 

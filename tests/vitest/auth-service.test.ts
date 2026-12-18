@@ -1176,3 +1176,124 @@ describe('AuthService MAINTENANCE_MODE', () => {
     });
   });
 });
+
+describe('AuthService 2-step lookupRosterForRegistration & completeRosterRegistration', () => {
+  it('validates Vietnamese phone number on lookup and returns suggestedUsername when matched', async () => {
+    const { db } = createMockDb();
+    const service = new AuthService(db as unknown as DbService);
+
+    await expect(
+      service.lookupRosterForRegistration({
+        fullName: 'Nguyễn Văn An',
+        className: '12A1',
+        phone: '12345',
+        onlineClassId: 'cls-1',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    db.onlineClass.findFirst.mockResolvedValueOnce(makeOnlineClass());
+    db.studentRoster.findUnique.mockResolvedValueOnce({
+      id: 'r-new-1',
+      fullName: 'Nguyễn Văn An',
+      className: '12A1',
+      grade: 12,
+      normalizedName: 'nguyen van an',
+      normalizedClass: '12A1',
+      claimedUserId: null,
+    });
+    db.user.findFirst.mockResolvedValueOnce(null);
+
+    const res = await service.lookupRosterForRegistration({
+      fullName: 'Nguyễn Văn An',
+      className: '12A1',
+      phone: '+84 912 345 678',
+      onlineClassId: 'cls-1',
+    });
+    expect(res).toMatchObject({
+      rosterId: 'r-new-1',
+      fullName: 'Nguyễn Văn An',
+      className: '12A1',
+      phone: '0912345678',
+      suggestedUsername: '12a1.nguyenvanan',
+    });
+  });
+
+  it('creates user with chosen password (mustChangePassword=false, phone saved), sets session cookie and defers admin notify until Google linked', async () => {
+    await withEnv({ GOOGLE_CLIENT_ID: 'cid-test', GOOGLE_CLIENT_SECRET: 'csec-test' }, async () => {
+      const { db, tx } = createMockDb();
+      const service = new AuthService(db as unknown as DbService);
+
+      await expect(
+        service.completeRosterRegistration(
+          {
+            fullName: 'Nguyễn Văn An',
+            className: '12A1',
+            phone: '0912345678',
+            onlineClassId: 'cls-1',
+            password: 'NewPassword123',
+            confirmPassword: 'DifferentPassword',
+          },
+          makeAuthReq({ ip: '10.0.0.1' }) as unknown as Request,
+          makeMockRes(),
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      db.onlineClass.findFirst.mockResolvedValueOnce(makeOnlineClass());
+      db.studentRoster.findUnique.mockResolvedValueOnce({
+        id: 'r-new-2',
+        fullName: 'Nguyễn Văn An',
+        className: '12A1',
+        grade: 12,
+        normalizedName: 'nguyen van an',
+        normalizedClass: '12A1',
+        claimedUserId: null,
+      });
+      tx.user.findFirst.mockResolvedValueOnce(null);
+      tx.user.create.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+        id: 'stu-reg-1',
+        username: data.username,
+        fullName: data.fullName,
+        roles: ['STUDENT'],
+        active: true,
+        mustChangePassword: data.mustChangePassword,
+        examAccess: false,
+        className: data.className,
+        grade: data.grade,
+        phone: data.phone,
+        googleAccountId: null,
+        googleEmail: null,
+        dateOfBirth: null,
+        email: null,
+        schoolName: null,
+      }));
+      tx.studentRoster.updateMany.mockResolvedValueOnce({ count: 1 });
+      tx.session.create.mockResolvedValueOnce({ id: 'sess-reg-1' });
+
+      const mockRes = makeMockRes();
+      const res = await service.completeRosterRegistration(
+        {
+          fullName: 'Nguyễn Văn An',
+          className: '12A1',
+          phone: '0912345678',
+          onlineClassId: 'cls-1',
+          password: 'NewPassword123',
+          confirmPassword: 'NewPassword123',
+        },
+        makeAuthReq({ ip: '10.0.0.1' }) as unknown as Request,
+        mockRes,
+      );
+
+      expect(res.status).toBe('AUTHENTICATED');
+      expect(res.phone).toBe('0912345678');
+      expect(res.user.mustChangePassword).toBe(false);
+      expect(res.user.mustLinkGoogle).toBe(true);
+      expect(mockRes.cookie).toHaveBeenCalledWith(
+        'exam_session',
+        expect.any(String),
+        expect.objectContaining({ httpOnly: true, path: '/' }),
+      );
+      // Notification deferred until student links Google!
+      expect(tx.notification.createMany).not.toHaveBeenCalled();
+    });
+  });
+});

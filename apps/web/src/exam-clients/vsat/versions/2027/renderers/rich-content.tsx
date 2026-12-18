@@ -4,12 +4,11 @@ import katex from 'katex';
 import type { RichContent as Content } from '@/lib/types';
 import { HSCAListeningPlayer } from '@/exam-clients/hsca/HSCAMedia';
 
-type Segment =
-  | { type: 'text'; value: string }
-  | { type: 'math'; value: string; display: boolean };
+type Segment = { type: 'text'; value: string } | { type: 'math'; value: string; display: boolean };
 
 export type AudioPlaybackContext = {
   storageKeyPrefix?: string;
+  userId?: string;
   simulation?: boolean;
 };
 
@@ -258,7 +257,10 @@ export function RichContent({
 }) {
   const safeText = typeof content?.text === 'string' ? content.text : '';
   const formulaHtml = useMemo(
-    () => (typeof content?.formula === 'string' && content.formula ? renderLatex(content.formula, true) : null),
+    () =>
+      typeof content?.formula === 'string' && content.formula
+        ? renderLatex(content.formula, true)
+        : null,
     [content?.formula],
   );
 
@@ -294,6 +296,7 @@ export function RichContent({
           title={content.audio!.title}
           maxPlays={content.audio!.maxPlays}
           storageKey={audioStorageKey}
+          userId={audioContext?.userId}
           simulation={audioContext?.simulation}
         />
       )}

@@ -20,6 +20,7 @@ type EnrollmentRequestRow = {
     fullName: string;
     className: string;
     grade: number | null;
+    phone?: string;
     passwordChanged: boolean;
     googleLinked: boolean;
     googleEmail: string | null;
@@ -511,6 +512,7 @@ export function EnrollmentRequestsPanel({
                     <span className="admin-subtext">
                       {r.student.username}
                       {r.student.className ? ` · Lớp ${r.student.className}` : ''}
+                      {r.student.phone ? ` · SĐT ${r.student.phone}` : ''}
                     </span>
                   </td>
                   <td>
@@ -522,7 +524,7 @@ export function EnrollmentRequestsPanel({
                       <span
                         className={`admin-tag ${r.student.passwordChanged ? 'admin-tag-success' : 'admin-tag-warning'}`}
                       >
-                        {r.student.passwordChanged ? 'Đã đổi MK' : 'Chưa đổi MK'}
+                        {r.student.passwordChanged ? 'Đã đặt MK' : 'Chưa đặt MK'}
                       </span>
                       <span
                         className={`admin-tag ${r.student.googleLinked ? 'admin-tag-success' : 'admin-tag-muted'}`}
@@ -548,10 +550,16 @@ export function EnrollmentRequestsPanel({
                           <button
                             type="button"
                             className="button button-primary button-small"
-                            disabled={busy}
+                            disabled={busy || !r.student.googleLinked}
+                            title={
+                              r.student.googleLinked
+                                ? 'Phê duyệt học sinh vào lớp'
+                                : 'Học sinh cần liên kết Google trước khi được phê duyệt'
+                            }
                             onClick={() => void handleApproveSingle(r.id, r.student.fullName)}
                           >
-                            <CheckCircle2 size={14} aria-hidden="true" /> Duyệt vào lớp
+                            <CheckCircle2 size={14} aria-hidden="true" />{' '}
+                            {r.student.googleLinked ? 'Duyệt vào lớp' : 'Chờ liên kết Google'}
                           </button>
                           <button
                             type="button"
