@@ -115,6 +115,8 @@ export interface ClassGoogleAccessGrantResult {
   driveVideosTotal: number;
   driveVideosGranted: number;
   driveVideosFailed: number;
+  drivePermissionsRevoked?: number;
+  driveRevokeFailed?: number;
   meetSessionsTotal: number;
   meetSessionsSynced: number;
   meetSessionsFailed: number;
@@ -2151,12 +2153,16 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * Returns ONLY Google emails belonging to active users EXPLICITLY added to `classId`
+   * (`OnlineClassMember` students + `OnlineClassTeacher` teachers).
+   *
+   * SECURITY INVARIANT:
+   * Students NOT explicitly added to `OnlineClassMember` MUST NEVER receive Google Drive
+   * lecture video or Google Meet permissions, regardless of class `accessMode`.
+   */
   private async getClassMemberEmails(classId: string) {
     const strictVerifiedOnly = this.isStrictVerifiedEmailOnly();
-    const cls = await this.db.onlineClass.findUnique({
-      where: { id: classId },
-      select: { accessMode: true, allowedGrades: true, allowedClasses: true },
-    });
     const userSelect = {
       id: true,
       email: true,
@@ -2165,14 +2171,16 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       roles: true,
       active: true,
     } as const;
-    const members = await this.db.onlineClassMember.findMany({
-      where: { classId },
-      include: { user: { select: userSelect } },
-    });
-    const teachers = await this.db.onlineClassTeacher.findMany({
-      where: { classId },
-      include: { user: { select: userSelect } },
-    });
+    const [members, teachers] = await Promise.all([
+      this.db.onlineClassMember.findMany({
+        where: { classId },
+        include: { user: { select: userSelect } },
+      }),
+      this.db.onlineClassTeacher.findMany({
+        where: { classId },
+        include: { user: { select: userSelect } },
+      }),
+    ]);
 
     const userMap = new Map<
       string,
@@ -2203,53 +2211,6 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    if (cls) {
-      if (
-        cls.accessMode === 'RESTRICTED' &&
-        (cls.allowedGrades.length > 0 || cls.allowedClasses.length > 0)
-      ) {
-        const extra = await this.db.user.findMany({
-          where: {
-            active: true,
-            examAccess: true,
-            roles: { has: 'STUDENT' },
-            OR: [
-              ...(cls.allowedGrades.length > 0 ? [{ grade: { in: cls.allowedGrades } }] : []),
-              ...(cls.allowedClasses.length > 0
-                ? cls.allowedClasses.map((c) => ({
-                    className: { equals: c.trim(), mode: 'insensitive' as const },
-                  }))
-                : []),
-            ],
-          },
-          select: userSelect,
-        });
-        for (const u of extra) {
-          userMap.set(u.id, {
-            email: u.email,
-            googleEmail: u.googleEmail,
-            googleAccountId: u.googleAccountId,
-            roles: Array.isArray(u.roles) ? u.roles : ['STUDENT'],
-            active: u.active,
-          });
-        }
-      } else if (cls.accessMode === 'OPEN_TO_ALLOWED') {
-        const extra = await this.db.user.findMany({
-          where: { active: true, examAccess: true, roles: { has: 'STUDENT' } },
-          select: userSelect,
-        });
-        for (const u of extra) {
-          userMap.set(u.id, {
-            email: u.email,
-            googleEmail: u.googleEmail,
-            googleAccountId: u.googleAccountId,
-            roles: Array.isArray(u.roles) ? u.roles : ['STUDENT'],
-            active: u.active,
-          });
-        }
-      }
-    }
-
     const activeUsers = Array.from(userMap.values()).filter((u) => u.active);
     const resolvedLists = activeUsers.map((u) => {
       const isStaff = u.roles.includes('ADMIN') || u.roles.includes('TEACHER');
@@ -2267,14 +2228,380 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     return { emails, missingEmailCount, totalMembers: activeUsers.length };
   }
 
+  private async reconcileDriveFileStrict(params: {
+    accessToken: string;
+    ownerEmail: string;
+    fileId: string;
+    desiredEmails: string[];
+    emailsToEnsureGrant?: string[];
+  }): Promise<{
+    ok: boolean;
+    revokedCount: number;
+    revokeFailedCount: number;
+    publicShareBlocked: boolean;
+    failedGrantCount: number;
+  }> {
+    const { accessToken, ownerEmail, fileId, desiredEmails } = params;
+    const retryDelayMs = process.env.NODE_ENV === 'test' ? 1 : 800;
+
+    // 1. Lock file against downloading/copying and editor re-sharing (Mục 044 + 045)
+    const lockRes = await googleFetchJson<{ error?: { message?: string } }>(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          copyRequiresWriterPermission: true,
+          writersCanShare: false,
+        }),
+      },
+    );
+    if (!lockRes.ok) {
+      this.logger.warn(
+        `Download lock failed for Drive file ${fileId}: ${redactLogText(lockRes.data.error?.message ?? String(lockRes.status))}`,
+      );
+    }
+
+    // 2. Paginate ALL existing permissions (Mục 043) — fail closed if listing fails
+    type DrivePerm = {
+      id?: string;
+      emailAddress?: string;
+      role?: string;
+      type?: string;
+      permissionDetails?: Array<{ inherited?: boolean; inheritedFrom?: string }>;
+    };
+    const existingPerms: DrivePerm[] = [];
+    let permPageToken = '';
+    for (let page = 0; page < 20; page++) {
+      const pqs = new URLSearchParams({
+        fields:
+          'nextPageToken,permissions(id,emailAddress,role,type,permissionDetails(inherited,inheritedFrom))',
+        pageSize: '100',
+        supportsAllDrives: 'true',
+      });
+      if (permPageToken) pqs.set('pageToken', permPageToken);
+      const permsRes = await googleFetchJson<{
+        permissions?: DrivePerm[];
+        nextPageToken?: string;
+        error?: { message?: string };
+      }>(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?${pqs.toString()}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (!permsRes.ok) {
+        return {
+          ok: false,
+          revokedCount: 0,
+          revokeFailedCount: 0,
+          publicShareBlocked: false,
+          failedGrantCount: 1,
+        };
+      }
+      if (permsRes.data.permissions?.length) {
+        existingPerms.push(...permsRes.data.permissions);
+      }
+      if (!permsRes.data.nextPageToken) break;
+      permPageToken = permsRes.data.nextPageToken;
+    }
+
+    const desiredSet = new Set(desiredEmails.map((e) => e.toLowerCase()));
+    const existingEmails = new Set<string>();
+    const permIdsToRevoke: string[] = [];
+    const publicPermIds = new Set<string>();
+    let unrevocablePublicCount = 0;
+
+    for (const p of existingPerms) {
+      if (p.role === 'owner') continue;
+      if (p.type === 'anyone' || p.type === 'domain') {
+        if (!p.id) {
+          unrevocablePublicCount++;
+          continue;
+        }
+        publicPermIds.add(p.id);
+        permIdsToRevoke.push(p.id);
+        continue;
+      }
+      if (!p.id) continue;
+      const lowerEmail = p.emailAddress?.trim().toLowerCase() ?? '';
+      if (lowerEmail) {
+        existingEmails.add(lowerEmail);
+        // STRICT CLASS MEMBERSHIP: immediately revoke ANY non-owner email NOT in this class!
+        if (lowerEmail !== ownerEmail && !desiredSet.has(lowerEmail)) {
+          permIdsToRevoke.push(p.id);
+        }
+      }
+    }
+
+    // 3. Immediately REVOKE all unauthorized / non-class / public / domain permissions
+    let revokedCount = 0;
+    let revokeFailedCount = unrevocablePublicCount;
+    let publicRevokeFailedCount = unrevocablePublicCount;
+    await runWithConcurrency(permIdsToRevoke, GOOGLE_CONCURRENCY, async (permId) => {
+      let ok = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const delRes = await googleFetchJson(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(permId)}?supportsAllDrives=true`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${accessToken}` },
+          },
+        );
+        if (delRes.ok || delRes.status === 404) {
+          ok = true;
+          break;
+        }
+        if (delRes.status === 429 || delRes.status === 403 || delRes.status >= 500) {
+          await sleep(retryDelayMs);
+        } else {
+          break;
+        }
+      }
+      if (ok) {
+        revokedCount++;
+      } else {
+        revokeFailedCount++;
+        if (publicPermIds.has(permId)) publicRevokeFailedCount++;
+      }
+    });
+
+    const publicShareBlocked = publicRevokeFailedCount > 0;
+    let failedGrantCount = 0;
+
+    // 4. Grant Viewer ('reader') ONLY to missing authorized class emails when no public leak exists
+    if (!publicShareBlocked) {
+      const grantPool = params.emailsToEnsureGrant ?? desiredEmails;
+      const missingEmails = Array.from(
+        new Set(
+          grantPool
+            .map((e) => e.toLowerCase())
+            .filter((e) => e !== ownerEmail && desiredSet.has(e) && !existingEmails.has(e)),
+        ),
+      );
+      await runWithConcurrency(missingEmails, GOOGLE_CONCURRENCY, async (email) => {
+        let ok = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const permRes = await googleFetchJson<{ error?: { message?: string } }>(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
+            },
+          );
+          if (permRes.ok) {
+            ok = true;
+            break;
+          }
+          if (permRes.status === 429 || permRes.status === 403 || permRes.status >= 500) {
+            await sleep(retryDelayMs);
+          } else {
+            break;
+          }
+        }
+        if (!ok) failedGrantCount++;
+      });
+    }
+
+    return {
+      ok: !publicShareBlocked && failedGrantCount === 0 && revokeFailedCount === 0,
+      revokedCount,
+      revokeFailedCount,
+      publicShareBlocked,
+      failedGrantCount,
+    };
+  }
+
   /**
-   * Grants Google Drive viewer ('reader') access to ALL lecture videos of `classId`
+   * Immediately reconciles ALL Google Drive lecture videos and active/upcoming Google Meet invites
+   * for `classId` against the authoritative list of explicitly added class members & teachers:
+   * - Grants Viewer ('reader') ONLY to active members/teachers with verified Google accounts.
+   * - IMMEDIATELY REVOKES any email permission on Drive not belonging to this class.
+   * - Updates upcoming Google Meet Calendar attendees so removed/unlinked users lose Meet access.
+   */
+  async reconcileClassGoogleAccessNow(
+    actorId: string | null,
+    classId: string,
+  ): Promise<ClassGoogleAccessGrantResult> {
+    const [cls, sessions, memberEmailInfo] = await Promise.all([
+      this.db.onlineClass.findUnique({
+        where: { id: classId },
+        select: { id: true, youtubeUrl: true },
+      }),
+      this.db.onlineClassSession.findMany({
+        where: { classId },
+        select: {
+          id: true,
+          title: true,
+          googleDriveFileId: true,
+          youtubeUrl: true,
+          googleEventId: true,
+          endsAt: true,
+          actualEndedAt: true,
+          endedManually: true,
+          googleSyncError: true,
+        },
+      }),
+      this.getClassMemberEmails(classId),
+    ]);
+
+    const videoTargets = new Map<string, { fileId: string; sessionId: string | null }>();
+    for (const s of sessions) {
+      if (
+        s.youtubeUrl === null &&
+        s.googleSyncError &&
+        s.googleSyncError.toLowerCase().includes('chia sẻ công khai')
+      ) {
+        continue;
+      }
+      const fromCol = s.googleDriveFileId?.trim() || null;
+      const fromUrl = !fromCol ? extractDriveFileId(s.youtubeUrl ?? undefined) : null;
+      const fileId = fromCol || fromUrl;
+      if (fileId && !videoTargets.has(fileId)) {
+        videoTargets.set(fileId, { fileId, sessionId: s.id });
+      }
+    }
+    const classLevelDriveId = extractDriveFileId(cls?.youtubeUrl ?? undefined);
+    if (classLevelDriveId && !videoTargets.has(classLevelDriveId)) {
+      videoTargets.set(classLevelDriveId, { fileId: classLevelDriveId, sessionId: null });
+    }
+
+    const nowMs = Date.now();
+    const activeMeetSessions = sessions.filter(
+      (s) =>
+        Boolean(s.googleEventId?.trim()) &&
+        !s.endedManually &&
+        !s.actualEndedAt &&
+        s.endsAt.getTime() > nowMs,
+    );
+    const driveTargetsList = Array.from(videoTargets.values());
+
+    const result: ClassGoogleAccessGrantResult = {
+      attempted: true,
+      googleConnected: false,
+      eligibleEmails: memberEmailInfo.emails,
+      skippedUnlinkedUserIds: [],
+      driveVideosTotal: driveTargetsList.length,
+      driveVideosGranted: 0,
+      driveVideosFailed: 0,
+      drivePermissionsRevoked: 0,
+      driveRevokeFailed: 0,
+      meetSessionsTotal: activeMeetSessions.length,
+      meetSessionsSynced: 0,
+      meetSessionsFailed: 0,
+      warnings: [],
+    };
+
+    const accessToken = await this.ensureIntegrationAccessToken();
+    if (!accessToken) {
+      if (driveTargetsList.some((v) => v.sessionId)) {
+        await this.db.onlineClassSession
+          .updateMany({
+            where: { classId, googleDriveFileId: { not: null } },
+            data: { googleSyncNextAt: new Date(), googleSyncAttempts: 0 },
+          })
+          .catch(() => {});
+      }
+      result.warnings.push(
+        'Hệ thống chưa kết nối Google Drive/Calendar quản trị; quyền xem video và Google Meet chưa thể đồng bộ tự động.',
+      );
+      return result;
+    }
+
+    result.googleConnected = true;
+    const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
+    const ownerEmail = integration?.email?.toLowerCase() ?? '';
+
+    const failedSessionIds: string[] = [];
+    await runWithConcurrency(driveTargetsList, GOOGLE_CONCURRENCY, async (target) => {
+      const rec = await this.reconcileDriveFileStrict({
+        accessToken,
+        ownerEmail,
+        fileId: target.fileId,
+        desiredEmails: memberEmailInfo.emails,
+      });
+      result.drivePermissionsRevoked = (result.drivePermissionsRevoked ?? 0) + rec.revokedCount;
+      result.driveRevokeFailed = (result.driveRevokeFailed ?? 0) + rec.revokeFailedCount;
+      if (rec.ok) {
+        result.driveVideosGranted++;
+      } else {
+        result.driveVideosFailed++;
+        if (target.sessionId) failedSessionIds.push(target.sessionId);
+      }
+    });
+
+    if (failedSessionIds.length > 0) {
+      await this.db.onlineClassSession
+        .updateMany({
+          where: { id: { in: failedSessionIds } },
+          data: {
+            googleSyncNextAt: new Date(Date.now() + 60_000),
+            googleSyncAttempts: 0,
+          },
+        })
+        .catch(() => {});
+      result.warnings.push(
+        `Chưa đồng bộ xong ${result.driveVideosFailed}/${result.driveVideosTotal} video Drive (hệ thống sẽ tự động thử lại).`,
+      );
+    }
+
+    for (const session of activeMeetSessions) {
+      try {
+        await this.createOrSyncMeetForSession(actorId, classId, session.id);
+        result.meetSessionsSynced++;
+      } catch (err) {
+        result.meetSessionsFailed++;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Immediate Meet attendee sync failed for session ${session.id}: ${redactLogText(msg)}`,
+        );
+      }
+    }
+    if (result.meetSessionsFailed > 0) {
+      result.warnings.push(
+        `Chưa đồng bộ xong ${result.meetSessionsFailed}/${result.meetSessionsTotal} buổi Google Meet sắp tới.`,
+      );
+    }
+
+    await this.db.auditLog
+      .create({
+        data: {
+          userId: actorId,
+          event: 'ADMIN_GOOGLE_CLASS_ACCESS_RECONCILED',
+          resourceId: classId,
+          metadata: {
+            classId,
+            allowedEmailsCount: memberEmailInfo.emails.length,
+            driveVideosTotal: result.driveVideosTotal,
+            driveVideosGranted: result.driveVideosGranted,
+            driveVideosFailed: result.driveVideosFailed,
+            drivePermissionsRevoked: result.drivePermissionsRevoked ?? 0,
+            driveRevokeFailed: result.driveRevokeFailed ?? 0,
+            meetSessionsTotal: result.meetSessionsTotal,
+            meetSessionsSynced: result.meetSessionsSynced,
+            meetSessionsFailed: result.meetSessionsFailed,
+          },
+        },
+      })
+      .catch(() => {});
+
+    return result;
+  }
+
+  /**
+   * Grants Google Drive viewer ('reader') access to ALL lecture videos of `classId`,
+   * IMMEDIATELY revokes any non-member email permissions on those Drive videos,
    * and syncs all active/upcoming Google Meet calendar invites for newly approved/added users.
    *
    * SECURITY INVARIANT:
-   * Strictly verifies that each target user is active, belongs to `classId` (member or teacher),
-   * AND has a verified Google OAuth link (`googleAccountId` + valid `googleEmail`).
-   * Unlinked users are NEVER granted Drive video or Google Meet permissions.
+   * Strictly verifies that each target user is active, explicitly added to `classId`
+   * (`OnlineClassMember` or `OnlineClassTeacher`), AND has a verified Google OAuth link
+   * (`googleAccountId` + valid `googleEmail`). Unlinked or non-member users NEVER receive access.
    */
   async grantClassGoogleAccessForUsers(
     actorId: string | null,
@@ -2290,6 +2617,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       driveVideosTotal: 0,
       driveVideosGranted: 0,
       driveVideosFailed: 0,
+      drivePermissionsRevoked: 0,
+      driveRevokeFailed: 0,
       meetSessionsTotal: 0,
       meetSessionsSynced: 0,
       meetSessionsFailed: 0,
@@ -2363,10 +2692,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     const eligibleEmails = Array.from(eligibleEmailSet);
 
     // Collect every Google Drive lecture video belonging to this class
-    const videoTargets = new Map<
-      string,
-      { fileId: string; sessionId: string | null; needsLock: boolean }
-    >();
+    const videoTargets = new Map<string, { fileId: string; sessionId: string | null }>();
     for (const s of sessions) {
       // Preserve Mục 047 fail-closed quarantine: never grant access to a recording blocked due to public/domain leak
       if (
@@ -2380,20 +2706,12 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       const fromUrl = !fromCol ? extractDriveFileId(s.youtubeUrl ?? undefined) : null;
       const fileId = fromCol || fromUrl;
       if (fileId && !videoTargets.has(fileId)) {
-        videoTargets.set(fileId, {
-          fileId,
-          sessionId: s.id,
-          needsLock: !fromCol,
-        });
+        videoTargets.set(fileId, { fileId, sessionId: s.id });
       }
     }
     const classLevelDriveId = extractDriveFileId(cls?.youtubeUrl ?? undefined);
     if (classLevelDriveId && !videoTargets.has(classLevelDriveId)) {
-      videoTargets.set(classLevelDriveId, {
-        fileId: classLevelDriveId,
-        sessionId: null,
-        needsLock: true,
-      });
+      videoTargets.set(classLevelDriveId, { fileId: classLevelDriveId, sessionId: null });
     }
 
     const nowMs = Date.now();
@@ -2414,6 +2732,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       driveVideosTotal: driveTargetsList.length,
       driveVideosGranted: 0,
       driveVideosFailed: 0,
+      drivePermissionsRevoked: 0,
+      driveRevokeFailed: 0,
       meetSessionsTotal: activeMeetSessions.length,
       meetSessionsSynced: 0,
       meetSessionsFailed: 0,
@@ -2430,7 +2750,6 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
     const accessToken = await this.ensureIntegrationAccessToken();
     if (!accessToken) {
-      // Schedule Drive reconciliation so once Admin connects Google integration, background loop grants access.
       if (driveTargetsList.some((v) => v.sessionId)) {
         await this.db.onlineClassSession
           .updateMany({
@@ -2448,65 +2767,23 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     result.googleConnected = true;
     const integration = await this.db.googleIntegration.findUnique({ where: { id: 'default' } });
     const ownerEmail = integration?.email?.toLowerCase() ?? '';
-    const retryDelayMs = process.env.NODE_ENV === 'test' ? 1 : 800;
+    // Authoritative desired list = ONLY explicitly added active class members & teachers with verified Google
+    const { emails: classAllowedEmails } = await this.getClassMemberEmails(classId);
+    const authoritativeDesired = Array.from(new Set([...classAllowedEmails, ...eligibleEmails]));
 
-    // 1. Grant Viewer ('reader') permission on ALL Drive lecture videos of the class
+    // 1. Reconcile ALL Drive lecture videos: immediately revoke any non-member email & grant newly approved verified email(s)
     const failedSessionIds: string[] = [];
     await runWithConcurrency(driveTargetsList, GOOGLE_CONCURRENCY, async (target) => {
-      if (target.needsLock) {
-        const lockRes = await googleFetchJson<{ error?: { message?: string } }>(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(target.fileId)}?supportsAllDrives=true`,
-          {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              copyRequiresWriterPermission: true,
-              writersCanShare: false,
-            }),
-          },
-        );
-        if (!lockRes.ok) {
-          this.logger.warn(
-            `Best-effort download lock skipped for Drive file ${target.fileId}: ${redactLogText(lockRes.data.error?.message ?? String(lockRes.status))}`,
-          );
-        }
-      }
-
-      let allOk = true;
-      for (const email of eligibleEmails) {
-        if (email === ownerEmail) continue;
-        let ok = false;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const permRes = await googleFetchJson<{ error?: { message?: string } }>(
-            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(target.fileId)}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({ role: 'reader', type: 'user', emailAddress: email }),
-            },
-          );
-          if (permRes.ok) {
-            ok = true;
-            break;
-          }
-          if (permRes.status === 429 || permRes.status === 403 || permRes.status >= 500) {
-            await sleep(retryDelayMs);
-          } else {
-            break;
-          }
-        }
-        if (!ok) {
-          allOk = false;
-        }
-      }
-
-      if (allOk) {
+      const rec = await this.reconcileDriveFileStrict({
+        accessToken,
+        ownerEmail,
+        fileId: target.fileId,
+        desiredEmails: authoritativeDesired,
+        emailsToEnsureGrant: authoritativeDesired,
+      });
+      result.drivePermissionsRevoked = (result.drivePermissionsRevoked ?? 0) + rec.revokedCount;
+      result.driveRevokeFailed = (result.driveRevokeFailed ?? 0) + rec.revokeFailedCount;
+      if (rec.ok) {
         result.driveVideosGranted++;
       } else {
         result.driveVideosFailed++;
@@ -2527,7 +2804,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
         })
         .catch(() => {});
       result.warnings.push(
-        `Chưa cấp quyền xong cho ${result.driveVideosFailed}/${result.driveVideosTotal} video Drive (hệ thống sẽ tự động thử lại).`,
+        `Chưa cấp/đối soát quyền xong cho ${result.driveVideosFailed}/${result.driveVideosTotal} video Drive (hệ thống sẽ tự động thử lại).`,
       );
     }
 
@@ -2564,6 +2841,8 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             driveVideosTotal: result.driveVideosTotal,
             driveVideosGranted: result.driveVideosGranted,
             driveVideosFailed: result.driveVideosFailed,
+            drivePermissionsRevoked: result.drivePermissionsRevoked ?? 0,
+            driveRevokeFailed: result.driveRevokeFailed ?? 0,
             meetSessionsTotal: result.meetSessionsTotal,
             meetSessionsSynced: result.meetSessionsSynced,
             meetSessionsFailed: result.meetSessionsFailed,
@@ -3093,11 +3372,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
           if (p.emailAddress) {
             const lowerEmail = p.emailAddress.toLowerCase();
             existingByEmail.set(lowerEmail, { id: p.id, role: p.role ?? '' });
-            if (
-              lowerEmail !== ownerEmail &&
-              !desiredSet.has(lowerEmail) &&
-              (p.role === 'reader' || p.role === 'commenter')
-            ) {
+            if (lowerEmail !== ownerEmail && !desiredSet.has(lowerEmail)) {
               permIdsToRevoke.push(p.id);
             }
           }

@@ -51,6 +51,8 @@ type GoogleSyncSummary = {
   driveVideosTotal: number;
   driveVideosGranted: number;
   driveVideosFailed: number;
+  drivePermissionsRevoked?: number;
+  driveRevokeFailed?: number;
   meetSessionsTotal: number;
   meetSessionsSynced: number;
   meetSessionsFailed: number;
@@ -70,6 +72,9 @@ function formatGoogleSyncSuffix(sync?: GoogleSyncSummary): string {
   const parts: string[] = [];
   if (sync.driveVideosTotal > 0) {
     parts.push(`cấp quyền xem ${sync.driveVideosGranted}/${sync.driveVideosTotal} video Drive`);
+  }
+  if ((sync.drivePermissionsRevoked ?? 0) > 0) {
+    parts.push(`thu hồi ngay ${sync.drivePermissionsRevoked} quyền ngoài lớp`);
   }
   if (sync.meetSessionsTotal > 0) {
     parts.push(`đồng bộ ${sync.meetSessionsSynced}/${sync.meetSessionsTotal} buổi Google Meet`);

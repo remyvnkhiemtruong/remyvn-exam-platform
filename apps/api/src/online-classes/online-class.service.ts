@@ -1086,10 +1086,15 @@ export class OnlineClassService {
         },
       });
     });
+    let googleSync: ClassGoogleAccessGrantResult | undefined;
     if (this.google) {
-      void this.google.syncUpcomingMeetSessionsForClass(actorId, classId).catch(() => {});
+      try {
+        googleSync = await this.google.reconcileClassGoogleAccessNow(actorId, classId);
+      } catch {
+        // Fallback: googleSyncNextAt was already set in DB transaction so background loop retries automatically
+      }
     }
-    return { deleted: true };
+    return { deleted: true, ...(googleSync ? { googleSync } : {}) };
   }
 
   async listSubmissions(actorId: string, classId: string) {

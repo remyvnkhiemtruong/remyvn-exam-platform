@@ -1183,6 +1183,23 @@ export class AdminService {
       });
       return user;
     });
+    if (this.google && existing.active && input.active === false) {
+      try {
+        const [mRows, tRows] = await Promise.all([
+          this.db.onlineClassMember.findMany({ where: { userId: id }, select: { classId: true } }),
+          this.db.onlineClassTeacher.findMany({ where: { userId: id }, select: { classId: true } }),
+        ]);
+        const affectedClassIds = Array.from(
+          new Set([...mRows.map((r) => r.classId), ...tRows.map((r) => r.classId)]),
+        );
+        for (const cid of affectedClassIds) {
+          await this.google.reconcileClassGoogleAccessNow(actorId, cid);
+        }
+      } catch {
+        // Best-effort immediate revocation; DB active=false already persisted
+      }
+    }
+
     return {
       id: updated.id,
       username: updated.username,
@@ -3173,6 +3190,29 @@ export class AdminService {
         },
       });
     });
+
+    if (this.google) {
+      try {
+        const [mRows, tRows] = await Promise.all([
+          this.db.onlineClassMember.findMany({
+            where: { userId: targetUserId },
+            select: { classId: true },
+          }),
+          this.db.onlineClassTeacher.findMany({
+            where: { userId: targetUserId },
+            select: { classId: true },
+          }),
+        ]);
+        const affectedClassIds = Array.from(
+          new Set([...mRows.map((r) => r.classId), ...tRows.map((r) => r.classId)]),
+        );
+        for (const cid of affectedClassIds) {
+          await this.google.reconcileClassGoogleAccessNow(actorId, cid);
+        }
+      } catch {
+        // Best-effort immediate revocation; DB google unlink already persisted
+      }
+    }
     return { unlinked: true };
   }
 
@@ -4215,6 +4255,8 @@ export class AdminService {
       let driveVideosTotal = 0;
       let driveVideosGranted = 0;
       let driveVideosFailed = 0;
+      let drivePermissionsRevoked = 0;
+      let driveRevokeFailed = 0;
       let meetSessionsTotal = 0;
       let meetSessionsSynced = 0;
       let meetSessionsFailed = 0;
@@ -4228,6 +4270,8 @@ export class AdminService {
           driveVideosTotal += grant.driveVideosTotal;
           driveVideosGranted += grant.driveVideosGranted;
           driveVideosFailed += grant.driveVideosFailed;
+          drivePermissionsRevoked += grant.drivePermissionsRevoked ?? 0;
+          driveRevokeFailed += grant.driveRevokeFailed ?? 0;
           meetSessionsTotal += grant.meetSessionsTotal;
           meetSessionsSynced += grant.meetSessionsSynced;
           meetSessionsFailed += grant.meetSessionsFailed;
@@ -4249,6 +4293,8 @@ export class AdminService {
         driveVideosTotal,
         driveVideosGranted,
         driveVideosFailed,
+        drivePermissionsRevoked,
+        driveRevokeFailed,
         meetSessionsTotal,
         meetSessionsSynced,
         meetSessionsFailed,

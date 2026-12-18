@@ -347,31 +347,34 @@ describe('GoogleService.grantClassGoogleAccessForUsers', () => {
         ]);
 
         // Call 1: membership check in grantClassGoogleAccessForUsers
-        // Call 2: getClassMemberEmails inside createOrSyncMeetForSession
+        // Call 2: getClassMemberEmails for Drive reconciliation
+        // Call 3: getClassMemberEmails inside createOrSyncMeetForSession
+        const memberRowsWithUsers = [
+          {
+            user: {
+              id: 'stu-linked',
+              email: 'other-profile@gmail.com',
+              googleEmail: 'linked.student@gmail.com',
+              googleAccountId: 'sub-linked-1',
+              roles: ['STUDENT'],
+              active: true,
+            },
+          },
+          {
+            user: {
+              id: 'stu-unlinked',
+              email: 'unlinked-profile@gmail.com',
+              googleEmail: null,
+              googleAccountId: null,
+              roles: ['STUDENT'],
+              active: true,
+            },
+          },
+        ];
         db.onlineClassMember.findMany
           .mockResolvedValueOnce([{ userId: 'stu-linked' }, { userId: 'stu-unlinked' }])
-          .mockResolvedValueOnce([
-            {
-              user: {
-                id: 'stu-linked',
-                email: 'other-profile@gmail.com',
-                googleEmail: 'linked.student@gmail.com',
-                googleAccountId: 'sub-linked-1',
-                roles: ['STUDENT'],
-                active: true,
-              },
-            },
-            {
-              user: {
-                id: 'stu-unlinked',
-                email: 'unlinked-profile@gmail.com',
-                googleEmail: null,
-                googleAccountId: null,
-                roles: ['STUDENT'],
-                active: true,
-              },
-            },
-          ]);
+          .mockResolvedValueOnce(memberRowsWithUsers)
+          .mockResolvedValueOnce(memberRowsWithUsers);
 
         db.onlineClassSession.findMany.mockResolvedValueOnce([
           {
@@ -446,6 +449,31 @@ describe('GoogleService.grantClassGoogleAccessForUsers', () => {
           const body = typeof init?.body === 'string' ? init.body : undefined;
           calls.push({ url, method, body });
 
+          if (
+            method === 'GET' &&
+            url.includes('/drive/v3/files/') &&
+            url.includes('/permissions')
+          ) {
+            return new Response(
+              JSON.stringify({
+                permissions: [
+                  {
+                    id: 'perm-owner',
+                    emailAddress: 'owner@school.edu.vn',
+                    role: 'owner',
+                    type: 'user',
+                  },
+                  {
+                    id: 'perm-intruder',
+                    emailAddress: 'outsider-not-in-class@gmail.com',
+                    role: 'reader',
+                    type: 'user',
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
           if (url.includes('/calendar/v3/calendars/primary/events/ev-upcoming-3')) {
             return new Response(
               JSON.stringify({
@@ -479,9 +507,19 @@ describe('GoogleService.grantClassGoogleAccessForUsers', () => {
         expect(res.driveVideosTotal).toBe(2);
         expect(res.driveVideosGranted).toBe(2);
         expect(res.driveVideosFailed).toBe(0);
+        expect(res.drivePermissionsRevoked).toBe(2);
         expect(res.meetSessionsTotal).toBe(1);
         expect(res.meetSessionsSynced).toBe(1);
         expect(res.meetSessionsFailed).toBe(0);
+
+        // Verify unauthorized outsider email NOT in class was IMMEDIATELY REVOKED on both Drive videos
+        const driveRevokeCalls = calls.filter(
+          (c) =>
+            c.method === 'DELETE' &&
+            c.url.includes('/drive/v3/files/') &&
+            c.url.includes('/permissions/perm-intruder'),
+        );
+        expect(driveRevokeCalls).toHaveLength(2);
 
         // Verify Drive permission calls on both valid videos & NONE on quarantined video
         const drivePermCalls = calls.filter(
@@ -575,5 +613,83 @@ describe('GoogleService.grantClassGoogleAccessForUsers', () => {
         }),
       );
     });
+  });
+
+  it('reconcileClassGoogleAccessNow immediately revokes ALL non-member emails (including when class has 0 students)', async () => {
+    await withEnv(
+      {
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        GOOGLE_STRICT_VERIFIED_EMAIL_ONLY: 'true',
+      },
+      async () => {
+        const { db } = createGoogleMockDb();
+        // Zero active members in class!
+        db.onlineClassMember.findMany.mockResolvedValue([]);
+        db.onlineClassTeacher.findMany.mockResolvedValue([]);
+        db.onlineClassSession.findMany.mockResolvedValueOnce([
+          {
+            id: 's1',
+            title: 'Buổi 1',
+            googleDriveFileId: 'drive-vid-clean',
+            youtubeUrl: 'https://drive.google.com/file/d/drive-vid-clean/preview',
+            googleEventId: null,
+            endsAt: new Date(Date.now() - 3600_000),
+            actualEndedAt: new Date(Date.now() - 3600_000),
+            endedManually: false,
+            googleSyncError: null,
+          },
+        ]);
+
+        const revokedIds: string[] = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (method === 'GET' && url.includes('/permissions')) {
+            return new Response(
+              JSON.stringify({
+                permissions: [
+                  {
+                    id: 'p-owner',
+                    emailAddress: 'owner@school.edu.vn',
+                    role: 'owner',
+                    type: 'user',
+                  },
+                  {
+                    id: 'p-old-1',
+                    emailAddress: 'removed1@gmail.com',
+                    role: 'reader',
+                    type: 'user',
+                  },
+                  {
+                    id: 'p-old-2',
+                    emailAddress: 'removed2@gmail.com',
+                    role: 'writer',
+                    type: 'user',
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (method === 'DELETE' && url.includes('/permissions/')) {
+            const match = url.match(/\/permissions\/([^?]+)/);
+            if (match?.[1]) revokedIds.push(match[1]);
+          }
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        });
+
+        const google = new GoogleService(db as unknown as DbService);
+        const res = await google.reconcileClassGoogleAccessNow('adm-1', 'cls-1');
+
+        expect(res.driveVideosTotal).toBe(1);
+        expect(res.driveVideosGranted).toBe(1);
+        expect(res.drivePermissionsRevoked).toBe(2);
+        expect(revokedIds.sort()).toEqual(['p-old-1', 'p-old-2']);
+      },
+    );
   });
 });
