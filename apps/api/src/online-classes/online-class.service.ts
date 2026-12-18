@@ -667,7 +667,7 @@ export class OnlineClassService {
     }
     const autoMeetEnabled =
       input.autoMeetEnabled ?? input.meetUrl.trim().toLowerCase() === 'https://meet.google.com/new';
-    return this.db.$transaction(async (tx) => {
+    const created = await this.db.$transaction(async (tx) => {
       const session = await tx.onlineClassSession.create({
         data: {
           classId,
@@ -691,6 +691,27 @@ export class OnlineClassService {
       });
       return session;
     });
+
+    // Automatically create Google Meet room & send strictly 1-time calendar invite for upcoming sessions
+    if (this.google && autoMeetEnabled && endsAt.getTime() > Date.now()) {
+      try {
+        const googleMeetSync = await this.google.createOrSyncMeetForSession(
+          actorId,
+          classId,
+          created.id,
+        );
+        return {
+          ...created,
+          meetUrl: googleMeetSync.meetUrl,
+          googleEventId: googleMeetSync.googleEventId,
+          googleMeetSync,
+        };
+      } catch {
+        // Non-fatal: runAutoMeetCycle background job will retry automatically within 60s
+      }
+    }
+
+    return created;
   }
 
   async updateSession(
@@ -735,7 +756,7 @@ export class OnlineClassService {
       input.endsAt !== undefined &&
       (endsAt.getTime() > existing.endsAt.getTime() || endsAt.getTime() > nowDate.getTime());
 
-    return this.db.$transaction(async (tx) => {
+    const updated = await this.db.$transaction(async (tx) => {
       const row = await tx.onlineClassSession.update({
         where: { id: sessionId },
         data: {
@@ -804,6 +825,33 @@ export class OnlineClassService {
       });
       return row;
     });
+
+    // Best-effort silent sync when upcoming session schedule/title changes or autoMeetEnabled is enabled
+    const detailsEdited =
+      (input.title !== undefined && input.title !== existing.title) ||
+      (input.description !== undefined && input.description !== existing.description) ||
+      (input.startsAt !== undefined && startsAt.getTime() !== existing.startsAt.getTime()) ||
+      (input.endsAt !== undefined && endsAt.getTime() !== existing.endsAt.getTime());
+    const shouldAutoSyncMeet =
+      Boolean(this.google) &&
+      !updated.endedManually &&
+      !updated.actualEndedAt &&
+      updated.endsAt.getTime() > Date.now() &&
+      ((Boolean(updated.googleEventId) && detailsEdited) ||
+        (!updated.googleEventId && updated.autoMeetEnabled));
+    if (shouldAutoSyncMeet && this.google) {
+      try {
+        const synced = await this.google.createOrSyncMeetForSession(actorId, classId, sessionId);
+        return {
+          ...updated,
+          meetUrl: synced.meetUrl,
+          googleEventId: synced.googleEventId,
+        };
+      } catch {
+        // Non-fatal: runAutoMeetCycle will retry safely without sending duplicate invites
+      }
+    }
+    return updated;
   }
 
   async removeSession(actorId: string, classId: string, sessionId: string) {

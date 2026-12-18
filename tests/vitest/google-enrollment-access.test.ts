@@ -693,3 +693,469 @@ describe('GoogleService.grantClassGoogleAccessForUsers', () => {
     );
   });
 });
+
+describe('GoogleService automatic strictly-once Meet invitations (zero duplicates)', () => {
+  const baseSession = {
+    id: 'sess-dedup-1',
+    classId: 'cls-1',
+    title: 'Buổi 3',
+    description: 'Ôn thi V-SAT',
+    startsAt: new Date('2026-12-19T12:30:00.000Z'),
+    endsAt: new Date('2026-12-19T14:00:00.000Z'),
+    meetUrl: 'https://meet.google.com/abc-defg-hij',
+    googleEventId: 'evt-dedup-1',
+    googleInvitedEmails: ['stu1@gmail.com', 'teacher@gmail.com'],
+    googleSyncError: null,
+    onlineClass: {
+      title: 'Lớp Văn Thầy Bảo',
+      subjectName: 'Ngữ văn',
+      teacherName: 'Thầy Bảo',
+    },
+  };
+
+  const makeMember = (id: string, email: string) => ({
+    user: {
+      id,
+      email,
+      googleEmail: email,
+      googleAccountId: `sub-${id}`,
+      roles: ['STUDENT'],
+      active: true,
+    },
+  });
+
+  const makeTeacher = (id: string, email: string) => ({
+    user: {
+      id,
+      email,
+      googleEmail: email,
+      googleAccountId: `sub-${id}`,
+      roles: ['TEACHER'],
+      active: true,
+    },
+  });
+
+  it('skips Calendar PATCH completely (0 emails, 0 PATCH calls) when attendees and event details are unchanged', async () => {
+    await withEnv(
+      {
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        GOOGLE_STRICT_VERIFIED_EMAIL_ONLY: 'true',
+      },
+      async () => {
+        const { db, tx } = createGoogleMockDb();
+        db.onlineClassMember.findMany.mockResolvedValue([makeMember('s1', 'stu1@gmail.com')]);
+        db.onlineClassTeacher.findMany.mockResolvedValue([makeTeacher('t1', 'teacher@gmail.com')]);
+        db.onlineClassSession.findFirst
+          .mockResolvedValueOnce({ id: baseSession.id })
+          .mockResolvedValueOnce({ ...baseSession });
+
+        const calls: Array<{ url: string; method: string; body?: string }> = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+          if (method === 'GET' && url.includes('/events/evt-dedup-1')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-dedup-1',
+                status: 'confirmed',
+                summary: '[Lớp Văn Thầy Bảo] Buổi 3',
+                description: 'Ôn thi V-SAT',
+                start: { dateTime: '2026-12-19T19:30:00+07:00' },
+                end: { dateTime: '2026-12-19T21:00:00+07:00' },
+                guestsCanInviteOthers: false,
+                guestsCanModify: false,
+                guestsCanSeeOtherGuests: false,
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+                attendees: [
+                  { email: 'stu1@gmail.com', responseStatus: 'accepted' },
+                  { email: 'teacher@gmail.com', responseStatus: 'accepted' },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          throw new Error(`Unexpected fetch ${method} ${url}`);
+        });
+
+        const google = new GoogleService(db as unknown as DbService);
+        const res = await google.createOrSyncMeetForSession(null, 'cls-1', baseSession.id);
+
+        expect(res.skippedNoChange).toBe(true);
+        expect(res.newlyInvitedCount).toBe(0);
+        expect(res.invitedCount).toBe(2);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.method).toBe('GET');
+        expect(tx.onlineClassSession.update).not.toHaveBeenCalled();
+        expect(tx.auditLog.create).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it('patches ONLY attendees (preserving responseStatus, omitting start/end/summary) with sendUpdates=all when 1 new student joins', async () => {
+    await withEnv(
+      {
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        GOOGLE_STRICT_VERIFIED_EMAIL_ONLY: 'true',
+      },
+      async () => {
+        const { db, tx } = createGoogleMockDb();
+        db.onlineClassMember.findMany.mockResolvedValue([
+          makeMember('s1', 'stu1@gmail.com'),
+          makeMember('s2', 'stu2.new@gmail.com'),
+        ]);
+        db.onlineClassTeacher.findMany.mockResolvedValue([makeTeacher('t1', 'teacher@gmail.com')]);
+        db.onlineClassSession.findFirst
+          .mockResolvedValueOnce({ id: baseSession.id })
+          .mockResolvedValueOnce({ ...baseSession });
+
+        const calls: Array<{ url: string; method: string; body?: string }> = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+          if (method === 'GET' && url.includes('/events/evt-dedup-1')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-dedup-1',
+                status: 'confirmed',
+                summary: '[Lớp Văn Thầy Bảo] Buổi 3',
+                description: 'Ôn thi V-SAT',
+                start: { dateTime: '2026-12-19T19:30:00+07:00' },
+                end: { dateTime: '2026-12-19T21:00:00+07:00' },
+                guestsCanInviteOthers: false,
+                guestsCanModify: false,
+                guestsCanSeeOtherGuests: false,
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+                attendees: [
+                  { email: 'stu1@gmail.com', responseStatus: 'accepted' },
+                  { email: 'teacher@gmail.com', responseStatus: 'tentative' },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (method === 'PATCH' && url.includes('/events/evt-dedup-1')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-dedup-1',
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          throw new Error(`Unexpected fetch ${method} ${url}`);
+        });
+
+        const google = new GoogleService(db as unknown as DbService);
+        const res = await google.createOrSyncMeetForSession(null, 'cls-1', baseSession.id);
+
+        expect(res.skippedNoChange).toBe(false);
+        expect(res.newlyInvitedCount).toBe(1);
+        expect(res.invitedCount).toBe(3);
+
+        const patches = calls.filter((c) => c.method === 'PATCH');
+        expect(patches).toHaveLength(1);
+        expect(patches[0]!.url).toContain('sendUpdates=all');
+        const payload = JSON.parse(patches[0]!.body!) as Record<string, unknown>;
+        // Must NOT resend summary/description/start/end so existing guests receive ZERO duplicate emails
+        expect(payload.summary).toBeUndefined();
+        expect(payload.description).toBeUndefined();
+        expect(payload.start).toBeUndefined();
+        expect(payload.end).toBeUndefined();
+        // Preserves existing attendees' responseStatus and adds ONLY the new student
+        expect(payload.attendees).toEqual([
+          { email: 'stu1@gmail.com', responseStatus: 'accepted' },
+          { email: 'stu2.new@gmail.com' },
+          { email: 'teacher@gmail.com', responseStatus: 'tentative' },
+        ]);
+
+        // Persists updated googleInvitedEmails in DB
+        expect(tx.onlineClassSession.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { id: baseSession.id },
+            data: expect.objectContaining({
+              googleInvitedEmails: ['stu1@gmail.com', 'stu2.new@gmail.com', 'teacher@gmail.com'],
+            }),
+          }),
+        );
+      },
+    );
+  });
+
+  it('uses sendUpdates=none when removing a student or re-adding an email already in googleInvitedEmails (0 duplicate emails)', async () => {
+    await withEnv(
+      {
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        GOOGLE_STRICT_VERIFIED_EMAIL_ONLY: 'true',
+      },
+      async () => {
+        const { db } = createGoogleMockDb();
+        // stu1 was previously invited (in googleInvitedEmails), stu2 was removed from class
+        db.onlineClassMember.findMany.mockResolvedValue([makeMember('s1', 'stu1@gmail.com')]);
+        db.onlineClassTeacher.findMany.mockResolvedValue([makeTeacher('t1', 'teacher@gmail.com')]);
+        db.onlineClassSession.findFirst
+          .mockResolvedValueOnce({ id: baseSession.id })
+          .mockResolvedValueOnce({
+            ...baseSession,
+            googleInvitedEmails: ['stu1@gmail.com', 'stu2.expelled@gmail.com', 'teacher@gmail.com'],
+          });
+
+        const calls: Array<{ url: string; method: string; body?: string }> = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+          if (method === 'GET' && url.includes('/events/evt-dedup-1')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-dedup-1',
+                status: 'confirmed',
+                summary: '[Lớp Văn Thầy Bảo] Buổi 3',
+                description: 'Ôn thi V-SAT',
+                start: { dateTime: '2026-12-19T19:30:00+07:00' },
+                end: { dateTime: '2026-12-19T21:00:00+07:00' },
+                guestsCanInviteOthers: false,
+                guestsCanModify: false,
+                guestsCanSeeOtherGuests: false,
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+                // Suppose stu1 was missing on Calendar (re-added) & stu2.expelled is still on Calendar
+                attendees: [
+                  { email: 'stu2.expelled@gmail.com', responseStatus: 'accepted' },
+                  { email: 'teacher@gmail.com', responseStatus: 'accepted' },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (method === 'PATCH' && url.includes('/events/evt-dedup-1')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-dedup-1',
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          throw new Error(`Unexpected fetch ${method} ${url}`);
+        });
+
+        const google = new GoogleService(db as unknown as DbService);
+        const res = await google.createOrSyncMeetForSession(null, 'cls-1', baseSession.id);
+
+        expect(res.newlyInvitedCount).toBe(0);
+        expect(res.removedCount).toBe(1);
+        const patches = calls.filter((c) => c.method === 'PATCH');
+        expect(patches).toHaveLength(1);
+        expect(patches[0]!.url).toContain('sendUpdates=none');
+        const payload = JSON.parse(patches[0]!.body!) as { attendees: Array<{ email: string }> };
+        expect(payload.attendees.map((a) => a.email)).toEqual([
+          'stu1@gmail.com',
+          'teacher@gmail.com',
+        ]);
+      },
+    );
+  });
+
+  it('silently patches details (sendUpdates=none) separately from new attendees (sendUpdates=all) when both change', async () => {
+    await withEnv(
+      {
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        GOOGLE_STRICT_VERIFIED_EMAIL_ONLY: 'true',
+      },
+      async () => {
+        const { db } = createGoogleMockDb();
+        db.onlineClassMember.findMany.mockResolvedValue([
+          makeMember('s1', 'stu1@gmail.com'),
+          makeMember('s2', 'brandnew@gmail.com'),
+        ]);
+        db.onlineClassTeacher.findMany.mockResolvedValue([]);
+        db.onlineClassSession.findFirst
+          .mockResolvedValueOnce({ id: baseSession.id })
+          .mockResolvedValueOnce({
+            ...baseSession,
+            title: 'Buổi 3 (Đổi tiêu đề)',
+            googleInvitedEmails: ['stu1@gmail.com'],
+          });
+
+        const calls: Array<{ url: string; method: string; body?: string }> = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+          if (method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-dedup-1',
+                status: 'confirmed',
+                summary: '[Lớp Văn Thầy Bảo] Buổi 3',
+                description: 'Ôn thi V-SAT',
+                start: { dateTime: '2026-12-19T19:30:00+07:00' },
+                end: { dateTime: '2026-12-19T21:00:00+07:00' },
+                guestsCanInviteOthers: false,
+                guestsCanModify: false,
+                guestsCanSeeOtherGuests: false,
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+                attendees: [{ email: 'stu1@gmail.com', responseStatus: 'accepted' }],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              id: 'evt-dedup-1',
+              hangoutLink: 'https://meet.google.com/abc-defg-hij',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        });
+
+        const google = new GoogleService(db as unknown as DbService);
+        const res = await google.createOrSyncMeetForSession(null, 'cls-1', baseSession.id);
+
+        expect(res.newlyInvitedCount).toBe(1);
+        const patches = calls.filter((c) => c.method === 'PATCH');
+        expect(patches).toHaveLength(2);
+        // Patch 1: details with sendUpdates=none (no duplicate update spam!)
+        expect(patches[0]!.url).toContain('sendUpdates=none');
+        expect(JSON.parse(patches[0]!.body!).summary).toBe(
+          '[Lớp Văn Thầy Bảo] Buổi 3 (Đổi tiêu đề)',
+        );
+        // Patch 2: attendees ONLY with sendUpdates=all (invites ONLY brandnew@gmail.com once!)
+        expect(patches[1]!.url).toContain('sendUpdates=all');
+        expect(JSON.parse(patches[1]!.body!).summary).toBeUndefined();
+        expect(JSON.parse(patches[1]!.body!).attendees).toEqual([
+          { email: 'brandnew@gmail.com' },
+          { email: 'stu1@gmail.com', responseStatus: 'accepted' },
+        ]);
+      },
+    );
+  });
+
+  it('runAutoMeetCycle auto-creates Meet for upcoming sessions and auto-invites uninvited members once (0 calls when already invited)', async () => {
+    await withEnv(
+      {
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        GOOGLE_STRICT_VERIFIED_EMAIL_ONLY: 'true',
+      },
+      async () => {
+        const { db } = createGoogleMockDb();
+        // Cycle 1: 1 upcoming session without Meet (even > 24h away), 1 existing Meet with 1 uninvited member, 1 existing Meet already synced
+        db.onlineClassSession.findMany
+          .mockResolvedValueOnce([
+            { id: 's-new-tomorrow', classId: 'cls-1', googleSyncAttempts: 0 },
+          ])
+          .mockResolvedValueOnce([
+            {
+              id: 's-needs-invite',
+              classId: 'cls-1',
+              googleInvitedEmails: ['stu1@gmail.com'],
+              googleSyncAttempts: 0,
+            },
+            {
+              id: 's-already-done',
+              classId: 'cls-1',
+              googleInvitedEmails: ['stu1@gmail.com', 'stu2@gmail.com'],
+              googleSyncAttempts: 0,
+            },
+          ]);
+
+        db.onlineClassMember.findMany.mockResolvedValue([
+          makeMember('s1', 'stu1@gmail.com'),
+          makeMember('s2', 'stu2@gmail.com'),
+        ]);
+        db.onlineClassTeacher.findMany.mockResolvedValue([]);
+
+        db.onlineClassSession.findFirst
+          // For s-new-tomorrow
+          .mockResolvedValueOnce({ id: 's-new-tomorrow' })
+          .mockResolvedValueOnce({
+            ...baseSession,
+            id: 's-new-tomorrow',
+            googleEventId: null,
+            googleInvitedEmails: [],
+          })
+          // For s-needs-invite
+          .mockResolvedValueOnce({ id: 's-needs-invite' })
+          .mockResolvedValueOnce({
+            ...baseSession,
+            id: 's-needs-invite',
+            googleEventId: 'evt-existing-2',
+            googleInvitedEmails: ['stu1@gmail.com'],
+          });
+
+        const calls: Array<{ url: string; method: string }> = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          calls.push({ url, method });
+          if (method === 'POST' && url.includes('/calendar/v3/calendars/primary/events')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-created-new',
+                hangoutLink: 'https://meet.google.com/new-aaa-bbb',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (method === 'GET' && url.includes('/events/evt-existing-2')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-existing-2',
+                status: 'confirmed',
+                summary: '[Lớp Văn Thầy Bảo] Buổi 3',
+                description: 'Ôn thi V-SAT',
+                start: { dateTime: '2026-12-19T19:30:00+07:00' },
+                end: { dateTime: '2026-12-19T21:00:00+07:00' },
+                guestsCanInviteOthers: false,
+                guestsCanModify: false,
+                guestsCanSeeOtherGuests: false,
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+                attendees: [{ email: 'stu1@gmail.com', responseStatus: 'accepted' }],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (method === 'PATCH' && url.includes('/events/evt-existing-2')) {
+            return new Response(
+              JSON.stringify({
+                id: 'evt-existing-2',
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({ name: 'spaces/new' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        });
+
+        const google = new GoogleService(db as unknown as DbService);
+        await google.runAutoMeetCycle();
+
+        // s-new-tomorrow created via POST with sendUpdates=all
+        expect(calls.some((c) => c.method === 'POST' && c.url.includes('sendUpdates=all'))).toBe(
+          true,
+        );
+        // s-needs-invite patched via PATCH with sendUpdates=all
+        expect(
+          calls.some(
+            (c) =>
+              c.method === 'PATCH' &&
+              c.url.includes('evt-existing-2') &&
+              c.url.includes('sendUpdates=all'),
+          ),
+        ).toBe(true);
+        // s-already-done was NEVER touched (0 Calendar calls)
+        expect(calls.some((c) => c.url.includes('s-already-done'))).toBe(false);
+        expect(db.onlineClassSession.findFirst).toHaveBeenCalledTimes(4);
+      },
+    );
+  });
+});

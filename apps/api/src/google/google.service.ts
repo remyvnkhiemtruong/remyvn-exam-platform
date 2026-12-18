@@ -382,6 +382,56 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     return task;
   }
 
+  /**
+   * Serializes Google Meet Calendar creation/sync across both cluster nodes using a short
+   * Redis NX lock (falling back gracefully to in-process queue lock when Redis is absent),
+   * preventing concurrent approvals or background ticks from ever sending duplicate invites.
+   */
+  private async withMeetDistributedLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    return this.withSessionLock(`meet:${sessionId}`, false, async () => {
+      const redis = this.oauthRedis;
+      if (!redis) {
+        return fn();
+      }
+      const lockKey = `meet:sync:lock:${sessionId}`;
+      const token = randomUUID();
+      let acquired = false;
+      try {
+        if (redis.status === 'wait') {
+          await redis.connect().catch(() => undefined);
+        }
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const ok = await redis.set(lockKey, token, 'PX', 30_000, 'NX').catch(() => null);
+          if (ok === 'OK') {
+            acquired = true;
+            break;
+          }
+          if (ok === null && redis.status !== 'ready') {
+            // Redis unavailable — proceed under local session lock so Meet sync never stalls
+            break;
+          }
+          await sleep(250);
+        }
+      } catch {
+        // Fallback safely to in-process lock
+      }
+      try {
+        return await fn();
+      } finally {
+        if (acquired) {
+          await redis
+            .eval(
+              "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+              1,
+              lockKey,
+              token,
+            )
+            .catch(() => undefined);
+        }
+      }
+    });
+  }
+
   private async safeBindGoogleMeetUserId(userId: string, gUid: string): Promise<void> {
     try {
       const owner = await this.db.user.findFirst({
@@ -413,7 +463,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     // Decoupled Zero-RAM automation tickers (each runs under its own guard/timer so slow
     // recording or attendance sweeps NEVER delay time-critical -30m Auto-Meet creation):
     // 0) Track live teacher presence in Google Meet (keeps overtime sessions LIVE until teacher leaves)
-    // 1) Auto-create Google Meet 30 minutes before session start (for autoMeetEnabled sessions)
+    // 1) Auto-create Google Meet & send strictly one-time invites for upcoming sessions + new members
     // 2) Auto-scan Google Meet REST v2 recordings & reconcile Drive permissions
     // 3) Auto-sync Google Meet attendance continuously every 5 minutes while live and up to 15m post-end
     this.bootTimer = setTimeout(() => {
@@ -506,7 +556,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async runAutoMeetCycle() {
+  async runAutoMeetCycle() {
     if (this.autoMeetRunning) return;
     const cfg = getGoogleConfig();
     if (!cfg.configured) return;
@@ -515,23 +565,23 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       const accessToken = await this.ensureIntegrationAccessToken();
       if (!accessToken) return;
 
-      const now = Date.now();
-      const nowDate = new Date(now);
-      const thirtyMinAhead = new Date(now + 30 * 60_000);
-      const upcomingSessions = await this.db.onlineClassSession.findMany({
+      const nowDate = new Date();
+      // 1) Auto-create Google Meet & send initial 1-time invite for any upcoming autoMeetEnabled session
+      const sessionsToCreate = await this.db.onlineClassSession.findMany({
         where: {
           autoMeetEnabled: true,
           googleEventId: null,
-          startsAt: { lte: thirtyMinAhead },
+          endedManually: false,
+          actualEndedAt: null,
           endsAt: { gt: nowDate },
           googleSyncAttempts: { lt: MAX_AUTO_MEET_ATTEMPTS },
           OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
         },
         orderBy: { startsAt: 'asc' },
-        take: 5,
+        take: 10,
         select: { id: true, classId: true, googleSyncAttempts: true },
       });
-      for (const s of upcomingSessions) {
+      for (const s of sessionsToCreate) {
         try {
           await this.createOrSyncMeetForSession(null, s.classId, s.id);
         } catch (err) {
@@ -548,6 +598,64 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
               },
             })
             .catch(() => {});
+        }
+      }
+
+      // 2) Auto-invite any newly approved/linked verified class members to upcoming sessions
+      // that already have a Google Meet event (strictly 1-time per email; 0 API calls when in sync)
+      const activeMeetSessions = await this.db.onlineClassSession.findMany({
+        where: {
+          googleEventId: { not: null },
+          endedManually: false,
+          actualEndedAt: null,
+          endsAt: { gt: nowDate },
+          googleSyncAttempts: { lt: MAX_AUTO_MEET_ATTEMPTS },
+          OR: [{ googleSyncNextAt: null }, { googleSyncNextAt: { lte: nowDate } }],
+        },
+        orderBy: { startsAt: 'asc' },
+        take: 15,
+        select: {
+          id: true,
+          classId: true,
+          googleInvitedEmails: true,
+          googleSyncAttempts: true,
+        },
+      });
+      if (activeMeetSessions.length > 0) {
+        const classEmailCache = new Map<string, string[]>();
+        for (const s of activeMeetSessions) {
+          let desiredEmails = classEmailCache.get(s.classId);
+          if (!desiredEmails) {
+            const info = await this.getClassMemberEmails(s.classId);
+            desiredEmails = Array.from(
+              new Set(info.emails.map((e) => e.trim().toLowerCase()).filter(Boolean)),
+            );
+            classEmailCache.set(s.classId, desiredEmails);
+          }
+          const invitedSet = new Set(
+            (s.googleInvitedEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean),
+          );
+          const hasUninvited = desiredEmails.some((e) => !invitedSet.has(e));
+          if (!hasUninvited) continue;
+          try {
+            await this.createOrSyncMeetForSession(null, s.classId, s.id);
+          } catch (err) {
+            const nextAttempts = s.googleSyncAttempts + 1;
+            const msg = err instanceof Error ? err.message : String(err);
+            this.logger.warn(
+              `Auto Meet attendee invite sync failed for session ${s.id}: ${redactLogText(msg)}`,
+            );
+            await this.db.onlineClassSession
+              .update({
+                where: { id: s.id },
+                data: {
+                  googleSyncAttempts: nextAttempts,
+                  googleSyncNextAt: new Date(Date.now() + backoffDelayMs(nextAttempts)),
+                  googleSyncError: msg.slice(0, 400),
+                },
+              })
+              .catch(() => {});
+          }
         }
       }
     } catch (err) {
@@ -2890,7 +2998,7 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
       select: { id: true },
     });
     if (!owns) throw new NotFoundException('Không tìm thấy buổi học trong lớp này.');
-    return this.withSessionLock(`meet:${classId}:${sessionId}`, true, async () => {
+    return this.withMeetDistributedLock(sessionId, async () => {
       const session = await this.db.onlineClassSession.findFirst({
         where: { id: sessionId, classId },
         include: { onlineClass: { select: { title: true, subjectName: true, teacherName: true } } },
@@ -2899,66 +3007,62 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
 
       const accessToken = await this.getValidAccessToken();
       const { emails, missingEmailCount } = await this.getClassMemberEmails(classId);
+      const desiredEmails = Array.from(
+        new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean)),
+      ).sort();
+      const desiredSet = new Set(desiredEmails);
+      const storedInvitedEmails = Array.from(
+        new Set(
+          (session.googleInvitedEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean),
+        ),
+      ).sort();
+      const alreadyNotifiedSet = new Set(storedInvitedEmails);
 
       const summary = `[${session.onlineClass.title}] ${session.title}`;
+      const description =
+        session.description ||
+        `Buổi học môn ${session.onlineClass.subjectName} — Giáo viên: ${session.onlineClass.teacherName}`;
       const baseEventBody = {
         summary,
-        description:
-          session.description ||
-          `Buổi học môn ${session.onlineClass.subjectName} — Giáo viên: ${session.onlineClass.teacherName}`,
+        description,
         start: { dateTime: session.startsAt.toISOString(), timeZone: 'Asia/Ho_Chi_Minh' },
         end: { dateTime: session.endsAt.toISOString(), timeZone: 'Asia/Ho_Chi_Minh' },
-        attendees: emails.map((email) => ({ email })),
+        attendees: desiredEmails.map((email) => ({ email })),
         guestsCanInviteOthers: false,
         guestsCanModify: false,
         guestsCanSeeOtherGuests: false,
       };
 
+      type CalAttendee = {
+        email?: string;
+        displayName?: string;
+        optional?: boolean;
+        organizer?: boolean;
+        self?: boolean;
+        responseStatus?: string;
+        comment?: string;
+        additionalGuests?: number;
+      };
       type CalRes = {
         id?: string;
+        status?: string;
+        summary?: string;
+        description?: string;
+        start?: { dateTime?: string };
+        end?: { dateTime?: string };
+        attendees?: CalAttendee[];
+        guestsCanInviteOthers?: boolean;
+        guestsCanModify?: boolean;
+        guestsCanSeeOtherGuests?: boolean;
         hangoutLink?: string;
         conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
         error?: { message?: string };
       };
 
-      let res: { ok: boolean; status: number; data: CalRes };
-      if (session.googleEventId) {
-        res = await googleFetchJson<CalRes>(
-          `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(session.googleEventId)}?sendUpdates=all`,
-          {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(baseEventBody),
-          },
-        );
-        // If event was deleted externally (404/410), recreate cleanly via POST
-        if (res.status === 404 || res.status === 410) {
-          res = await googleFetchJson<CalRes>(
-            `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                ...baseEventBody,
-                conferenceData: {
-                  createRequest: {
-                    requestId: randomUUID(),
-                    conferenceSolutionKey: { type: 'hangoutsMeet' },
-                  },
-                },
-              }),
-            },
-          );
-        }
-      } else {
-        res = await googleFetchJson<CalRes>(
-          `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all`,
+      const createCalendarEvent = async () => {
+        const sendUpdates = desiredEmails.length > 0 ? 'all' : 'none';
+        return googleFetchJson<CalRes>(
+          `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=${sendUpdates}`,
           {
             method: 'POST',
             headers: {
@@ -2976,57 +3080,261 @@ export class GoogleService implements OnModuleInit, OnModuleDestroy {
             }),
           },
         );
-      }
+      };
 
-      if (!res.ok || !res.data.id) {
-        throw new BadRequestException(
-          `Không tạo/đồng bộ được Google Meet: ${res.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
-        );
+      let finalEventData: CalRes;
+      let createdNewEvent = false;
+      let skippedNoChange = false;
+      let newlyInvitedEmails: string[] = [];
+      let removedEmails: string[] = [];
+      let nextInvitedEmails: string[] = storedInvitedEmails;
+
+      if (session.googleEventId) {
+        const eventUrl = `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(session.googleEventId)}`;
+        const liveRes = await googleFetchJson<CalRes>(eventUrl, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+
+        if (
+          liveRes.status === 404 ||
+          liveRes.status === 410 ||
+          liveRes.data.status === 'cancelled'
+        ) {
+          const recreated = await createCalendarEvent();
+          if (!recreated.ok || !recreated.data.id) {
+            throw new BadRequestException(
+              `Không tạo/đồng bộ được Google Meet: ${recreated.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
+            );
+          }
+          finalEventData = recreated.data;
+          createdNewEvent = true;
+          newlyInvitedEmails = [...desiredEmails];
+          nextInvitedEmails = [...desiredEmails];
+        } else if (!liveRes.ok || !liveRes.data.id) {
+          throw new BadRequestException(
+            `Không đọc được trạng thái Google Meet hiện tại: ${liveRes.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
+          );
+        } else {
+          const liveEvent = liveRes.data;
+          const preservedSpecialAttendees: CalAttendee[] = [];
+          const existingGuestMap = new Map<string, CalAttendee>();
+          const existingCalEmails = new Set<string>();
+
+          for (const rawAtt of liveEvent.attendees ?? []) {
+            const norm = rawAtt.email?.trim().toLowerCase();
+            if (!norm) continue;
+            existingCalEmails.add(norm);
+            const cleaned: CalAttendee = {
+              email: rawAtt.email!.trim(),
+              ...(rawAtt.displayName !== undefined ? { displayName: rawAtt.displayName } : {}),
+              ...(rawAtt.optional !== undefined ? { optional: rawAtt.optional } : {}),
+              ...(rawAtt.responseStatus !== undefined
+                ? { responseStatus: rawAtt.responseStatus }
+                : {}),
+              ...(rawAtt.comment !== undefined ? { comment: rawAtt.comment } : {}),
+              ...(rawAtt.additionalGuests !== undefined
+                ? { additionalGuests: rawAtt.additionalGuests }
+                : {}),
+            };
+            if (rawAtt.organizer || rawAtt.self) {
+              preservedSpecialAttendees.push(cleaned);
+            }
+            if (!existingGuestMap.has(norm)) {
+              existingGuestMap.set(norm, cleaned);
+            }
+          }
+
+          const organizerOrSelfSet = new Set(
+            preservedSpecialAttendees.map((a) => a.email!.trim().toLowerCase()),
+          );
+          const addedToCal = desiredEmails.filter((e) => !existingCalEmails.has(e));
+          removedEmails = Array.from(existingCalEmails).filter(
+            (e) => !desiredSet.has(e) && !organizerOrSelfSet.has(e),
+          );
+          // Strictly once per (session, email): an email already on Calendar or in DB history is NEVER re-invited
+          const effectiveAlreadyInvitedSet = new Set<string>([
+            ...alreadyNotifiedSet,
+            ...existingCalEmails,
+          ]);
+          newlyInvitedEmails = addedToCal.filter((e) => !effectiveAlreadyInvitedSet.has(e));
+
+          const summaryChanged =
+            typeof liveEvent.summary === 'string' && liveEvent.summary !== summary;
+          const descriptionChanged =
+            typeof liveEvent.description === 'string' && liveEvent.description !== description;
+          const liveStartMs = liveEvent.start?.dateTime
+            ? Date.parse(liveEvent.start.dateTime)
+            : NaN;
+          const liveEndMs = liveEvent.end?.dateTime ? Date.parse(liveEvent.end.dateTime) : NaN;
+          const startChanged =
+            Number.isFinite(liveStartMs) &&
+            Math.abs(liveStartMs - session.startsAt.getTime()) > 1000;
+          const endChanged =
+            Number.isFinite(liveEndMs) && Math.abs(liveEndMs - session.endsAt.getTime()) > 1000;
+          const detailsChanged = summaryChanged || descriptionChanged || startChanged || endChanged;
+          const guestPermsNeedHardening =
+            liveEvent.guestsCanInviteOthers !== false ||
+            liveEvent.guestsCanModify !== false ||
+            liveEvent.guestsCanSeeOtherGuests !== false;
+          const attendeesChanged = addedToCal.length > 0 || removedEmails.length > 0;
+
+          finalEventData = liveEvent;
+
+          if (!detailsChanged && !attendeesChanged && !guestPermsNeedHardening) {
+            skippedNoChange = true;
+          } else {
+            // Patch schedule/title/description silently (sendUpdates=none) so existing guests NEVER get duplicate emails
+            if (detailsChanged) {
+              const detailRes = await googleFetchJson<CalRes>(`${eventUrl}?sendUpdates=none`, {
+                method: 'PATCH',
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  summary,
+                  description,
+                  start: baseEventBody.start,
+                  end: baseEventBody.end,
+                }),
+              });
+              if (!detailRes.ok || !detailRes.data.id) {
+                throw new BadRequestException(
+                  `Không cập nhật được thông tin buổi học Google Meet: ${detailRes.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
+                );
+              }
+              finalEventData = detailRes.data;
+            }
+
+            // Patch attendees (and guest restrictions if needed):
+            // - Preserves existing attendee objects (responseStatus, etc.) untouched
+            // - Uses sendUpdates=all ONLY when at least one brand-new email has NEVER been invited
+            // - Uses sendUpdates=none for removals, re-syncs, or permission hardening (0 spam emails!)
+            if (attendeesChanged || guestPermsNeedHardening) {
+              const mergedAttendees: CalAttendee[] = [];
+              const mergedSeen = new Set<string>();
+              for (const special of preservedSpecialAttendees) {
+                const norm = special.email!.trim().toLowerCase();
+                if (!mergedSeen.has(norm)) {
+                  mergedSeen.add(norm);
+                  mergedAttendees.push(special);
+                }
+              }
+              for (const email of desiredEmails) {
+                if (mergedSeen.has(email)) continue;
+                mergedSeen.add(email);
+                const existingEntry = existingGuestMap.get(email);
+                mergedAttendees.push(existingEntry ?? { email });
+              }
+
+              const sendUpdates = newlyInvitedEmails.length > 0 ? 'all' : 'none';
+              const attendeePatchBody: Record<string, unknown> = {
+                ...(attendeesChanged ? { attendees: mergedAttendees } : {}),
+                ...(guestPermsNeedHardening
+                  ? {
+                      guestsCanInviteOthers: false,
+                      guestsCanModify: false,
+                      guestsCanSeeOtherGuests: false,
+                    }
+                  : {}),
+              };
+              const attRes = await googleFetchJson<CalRes>(
+                `${eventUrl}?sendUpdates=${sendUpdates}`,
+                {
+                  method: 'PATCH',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(attendeePatchBody),
+                },
+              );
+              if (!attRes.ok || !attRes.data.id) {
+                throw new BadRequestException(
+                  `Không tạo/đồng bộ được Google Meet: ${attRes.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
+                );
+              }
+              finalEventData = attRes.data;
+            }
+          }
+
+          nextInvitedEmails = Array.from(
+            new Set([...effectiveAlreadyInvitedSet, ...desiredEmails]),
+          ).sort();
+        }
+      } else {
+        const created = await createCalendarEvent();
+        if (!created.ok || !created.data.id) {
+          throw new BadRequestException(
+            `Không tạo/đồng bộ được Google Meet: ${created.data.error?.message ?? 'Lỗi từ Google Calendar API.'}`,
+          );
+        }
+        finalEventData = created.data;
+        createdNewEvent = true;
+        newlyInvitedEmails = [...desiredEmails];
+        nextInvitedEmails = [...desiredEmails];
       }
 
       const meetUrl =
-        res.data.hangoutLink ||
-        res.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
+        finalEventData.hangoutLink ||
+        finalEventData.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')
+          ?.uri ||
         session.meetUrl;
 
-      // Best-effort: try enabling auto-recording + RESTRICTED accessType via Google Meet REST API v2
-      const { autoRecordingEnabled, accessTypeRestricted } = await this.tryEnableMeetAutoRecording(
-        accessToken,
-        meetUrl,
-      );
+      // Best-effort: enable auto-recording + RESTRICTED accessType on newly created events or manual sync
+      const shouldCheckSpaceSettings = createdNewEvent || (!skippedNoChange && actorId !== null);
+      const { autoRecordingEnabled, accessTypeRestricted } = shouldCheckSpaceSettings
+        ? await this.tryEnableMeetAutoRecording(accessToken, meetUrl)
+        : { autoRecordingEnabled: false, accessTypeRestricted: false };
 
-      await this.db.$transaction(async (tx) => {
-        await tx.onlineClassSession.update({
-          where: { id: sessionId },
-          data: {
-            meetUrl,
-            googleEventId: res.data.id!,
-            googleSyncAttempts: 0,
-            googleSyncNextAt: null,
-            googleSyncError: null,
-          },
-        });
-        await tx.auditLog.create({
-          data: {
-            userId: actorId,
-            event: 'ADMIN_GOOGLE_MEET_SYNCED',
-            resourceId: sessionId,
-            metadata: {
-              classId,
-              googleEventId: res.data.id,
-              invitedCount: emails.length,
-              autoRecordingEnabled,
-              accessTypeRestricted,
-              automated: actorId === null,
+      const invitedListChanged =
+        nextInvitedEmails.length !== storedInvitedEmails.length ||
+        nextInvitedEmails.some((e, i) => e !== storedInvitedEmails[i]);
+
+      if (!skippedNoChange || invitedListChanged || Boolean(session.googleSyncError)) {
+        await this.db.$transaction(async (tx) => {
+          await tx.onlineClassSession.update({
+            where: { id: sessionId },
+            data: {
+              meetUrl,
+              googleEventId: finalEventData.id!,
+              googleInvitedEmails: nextInvitedEmails,
+              googleSyncAttempts: 0,
+              googleSyncNextAt: null,
+              googleSyncError: null,
             },
-          },
+          });
+          if (!skippedNoChange || actorId !== null) {
+            await tx.auditLog.create({
+              data: {
+                userId: actorId,
+                event: 'ADMIN_GOOGLE_MEET_SYNCED',
+                resourceId: sessionId,
+                metadata: {
+                  classId,
+                  googleEventId: finalEventData.id,
+                  invitedCount: desiredEmails.length,
+                  newlyInvitedCount: newlyInvitedEmails.length,
+                  removedCount: removedEmails.length,
+                  skippedNoChange,
+                  autoRecordingEnabled,
+                  accessTypeRestricted,
+                  automated: actorId === null,
+                },
+              },
+            });
+          }
         });
-      });
+      }
 
       return {
         meetUrl,
-        googleEventId: res.data.id,
-        invitedCount: emails.length,
+        googleEventId: finalEventData.id!,
+        invitedCount: desiredEmails.length,
+        newlyInvitedCount: newlyInvitedEmails.length,
+        removedCount: removedEmails.length,
+        skippedNoChange,
         missingEmailCount,
         autoRecordingEnabled,
         accessTypeRestricted,

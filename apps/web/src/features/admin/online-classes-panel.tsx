@@ -236,11 +236,7 @@ export function OnlineClassesPanel() {
     }
     sp.delete('google');
     const clean = sp.toString();
-    window.history.replaceState(
-      {},
-      '',
-      `${window.location.pathname}${clean ? `?${clean}` : ''}`,
-    );
+    window.history.replaceState({}, '', `${window.location.pathname}${clean ? `?${clean}` : ''}`);
   }, [queryClient]);
 
   const teachersQuery = useQuery({
@@ -531,45 +527,39 @@ export function OnlineClassesPanel() {
         });
         setNotice({ kind: 'success', text: `Đã cập nhật buổi học "${body.title}".` });
       } else {
-        const created = await api<{ id: string }>(`/admin/online-classes/${cls.id}/sessions`, {
+        const created = await api<{
+          id: string;
+          googleEventId?: string | null;
+          googleMeetSync?: {
+            invitedCount: number;
+            newlyInvitedCount?: number;
+            missingEmailCount: number;
+          };
+        }>(`/admin/online-classes/${cls.id}/sessions`, {
           method: 'POST',
           body: JSON.stringify(body),
+          signal: googleSyncSignal(),
         });
-        const startsAtMs = new Date(sessionStartsAt).getTime();
         const wantsAutoMeet =
           Boolean(created?.id) &&
           Boolean(googleQuery.data?.connected) &&
           autoCreateGoogleMeet &&
           !sessionMeetUrl.trim();
-        const withinImmediateWindow = startsAtMs - Date.now() <= 35 * 60_000;
 
-        if (wantsAutoMeet && withinImmediateWindow) {
-          try {
-            const g = await api<{
-              invitedCount: number;
-              missingEmailCount: number;
-            }>(`/admin/online-classes/${cls.id}/sessions/${created.id}/google-meet`, {
-              method: 'POST',
-              signal: googleSyncSignal(),
-            });
-            const warn =
-              g.missingEmailCount > 0
-                ? ` (${g.missingEmailCount} học sinh chưa có email).`
-                : '.';
-            setNotice({
-              kind: 'success',
-              text: `Đã thêm buổi học "${body.title}", tự tạo Google Meet và mời ${g.invitedCount} email học sinh${warn}`,
-            });
-          } catch (gErr) {
-            setNotice({
-              kind: 'error',
-              text: `Đã thêm buổi học "${body.title}", nhưng tạo Google Meet tự động thất bại: ${gErr instanceof Error ? gErr.message : 'Lỗi kết nối Google.'} Bạn có thể bấm "Tạo Meet + Mời email" để thử lại.`,
-            });
-          }
+        if (created.googleMeetSync) {
+          const g = created.googleMeetSync;
+          const warn =
+            g.missingEmailCount > 0
+              ? ` (${g.missingEmailCount} học sinh chưa liên kết Google).`
+              : '.';
+          setNotice({
+            kind: 'success',
+            text: `Đã thêm buổi học "${body.title}", tự tạo Google Meet và gửi lời mời 1 lần đến ${g.invitedCount} email thành viên${warn}`,
+          });
         } else if (wantsAutoMeet) {
           setNotice({
             kind: 'success',
-            text: `Đã thêm buổi học "${body.title}". Hệ thống sẽ tự động tạo phòng Google Meet và gửi lời mời email trước giờ học 30 phút.`,
+            text: `Đã thêm buổi học "${body.title}". Hệ thống sẽ tự động tạo Google Meet và gửi lời mời 1 lần duy nhất (không gửi trùng) trong vài phút tới.`,
           });
         } else {
           setNotice({ kind: 'success', text: `Đã thêm buổi học "${body.title}" vào lớp.` });
@@ -838,6 +828,9 @@ export function OnlineClassesPanel() {
         meetUrl: string;
         googleEventId: string;
         invitedCount: number;
+        newlyInvitedCount?: number;
+        removedCount?: number;
+        skippedNoChange?: boolean;
         missingEmailCount: number;
         autoRecordingEnabled?: boolean;
       }>(`/admin/online-classes/${clsId}/sessions/${session.id}/google-meet`, {
@@ -849,12 +842,18 @@ export function OnlineClassesPanel() {
         : ' (Hãy bấm nút Ghi lại khi vào phòng Meet nếu tài khoản chưa hỗ trợ tự ghi).';
       const warn =
         res.missingEmailCount > 0
-          ? ` Lưu ý: có ${res.missingEmailCount} học sinh chưa cập nhật email trong hồ sơ.`
+          ? ` Lưu ý: có ${res.missingEmailCount} học sinh chưa liên kết Google.`
           : '';
-      setNotice({
-        kind: 'success',
-        text: `Đã tạo/đồng bộ Google Meet cho "${session.title}" và gửi lời mời đến ${res.invitedCount} email.${recNote}${warn}`,
-      });
+      const newly = res.newlyInvitedCount ?? res.invitedCount;
+      let text: string;
+      if (res.skippedNoChange) {
+        text = `Google Meet cho "${session.title}" đã đồng bộ đầy đủ (${res.invitedCount} email đã được mời trước đó — không gửi trùng).${warn}`;
+      } else if (newly === 0) {
+        text = `Đã cập nhật danh sách Google Meet cho "${session.title}" (${res.invitedCount} thành viên hợp lệ${res.removedCount ? `, gỡ ${res.removedCount} email ngoài lớp` : ''} — không gửi lại lời mời trùng).${warn}`;
+      } else {
+        text = `Đã tạo/đồng bộ Google Meet cho "${session.title}": gửi lời mời 1 lần đến ${newly} email mới (tổng ${res.invitedCount} thành viên lớp).${recNote}${warn}`;
+      }
+      setNotice({ kind: 'success', text });
       refresh();
     } catch (err) {
       setNotice({
@@ -1366,10 +1365,7 @@ export function OnlineClassesPanel() {
               {filteredItems.map((item) => {
                 const isSelected = selectedClass?.id === item.id;
                 return (
-                  <tr
-                    key={item.id}
-                    className={isSelected ? 'admin-row-selected' : undefined}
-                  >
+                  <tr key={item.id} className={isSelected ? 'admin-row-selected' : undefined}>
                     <td>
                       <strong>{item.title}</strong>
                       <div className="admin-sub">
@@ -1508,9 +1504,7 @@ export function OnlineClassesPanel() {
                   marginBottom: '12px',
                 }}
               >
-                <span className="admin-sub">
-                  {selectedClass.sessions.length} buổi học
-                </span>
+                <span className="admin-sub">{selectedClass.sessions.length} buổi học</span>
                 <button
                   type="button"
                   className={`button button-small ${sessionFormOpen ? 'button-secondary' : 'button-primary'}`}
@@ -1624,8 +1618,8 @@ export function OnlineClassesPanel() {
                         checked={autoCreateGoogleMeet}
                         onChange={(e) => setAutoCreateGoogleMeet(e.target.checked)}
                       />
-                      Tự động tạo phòng Google Meet &amp; mời email học sinh (tạo ngay nếu buổi học
-                      bắt đầu trong 35 phút, hoặc tự động trước giờ học 30 phút)
+                      Tự động tạo phòng Google Meet &amp; gửi lời mời email 1 lần duy nhất cho thành
+                      viên lớp (tự động mời học sinh mới được duyệt, không gửi trùng)
                     </label>
                   )}
                   <div className="admin-form-full admin-actions-inline">
@@ -1731,7 +1725,11 @@ export function OnlineClassesPanel() {
                                     className="button button-secondary button-small"
                                     disabled={busy || !driveLinkDraft.trim()}
                                     onClick={() =>
-                                      void handleGoogleDriveSync(selectedClass.id, s, driveLinkDraft)
+                                      void handleGoogleDriveSync(
+                                        selectedClass.id,
+                                        s,
+                                        driveLinkDraft,
+                                      )
                                     }
                                   >
                                     Đồng bộ theo liên kết
@@ -1777,7 +1775,8 @@ export function OnlineClassesPanel() {
                           </span>
                           {(() => {
                             const notes: string[] = [];
-                            if (s.status === 'LIVE' && s.teacherInMeet) notes.push('GV trong phòng');
+                            if (s.status === 'LIVE' && s.teacherInMeet)
+                              notes.push('GV trong phòng');
                             if (s.attendanceSyncedAt) {
                               notes.push(
                                 `Điểm danh ${s.attendancePresentCount ?? 0}/${s.attendanceTotalCount ?? selectedClass.memberCount}`,
@@ -1843,7 +1842,9 @@ export function OnlineClassesPanel() {
                               items={[
                                 {
                                   label:
-                                    copiedId === s.id ? 'Đã sao chép liên kết' : 'Sao chép liên kết Meet',
+                                    copiedId === s.id
+                                      ? 'Đã sao chép liên kết'
+                                      : 'Sao chép liên kết Meet',
                                   onClick: () => void handleCopyUrl(s.id, s.meetUrl),
                                 },
                                 {
@@ -1969,7 +1970,8 @@ export function OnlineClassesPanel() {
                   </form>
                 ) : (
                   <p className="admin-sub" style={{ margin: 0 }}>
-                    Giáo viên vui lòng duyệt yêu cầu tham gia lớp của học sinh tại mục Tài khoản &amp; Phân quyền.
+                    Giáo viên vui lòng duyệt yêu cầu tham gia lớp của học sinh tại mục Tài khoản
+                    &amp; Phân quyền.
                   </p>
                 )}
 
@@ -2025,7 +2027,8 @@ export function OnlineClassesPanel() {
                           </div>
                         </td>
                         <td>
-                          {m.grade ? `Khối ${m.grade}` : '—'} {m.className ? `· ${m.className}` : ''}
+                          {m.grade ? `Khối ${m.grade}` : '—'}{' '}
+                          {m.className ? `· ${m.className}` : ''}
                         </td>
                         <td>
                           <span
@@ -2231,9 +2234,7 @@ export function OnlineClassesPanel() {
                             {sub.score !== null ? `${sub.score} / ${sub.maxPoints}` : '—'}
                           </strong>
                           {sub.submittedAt && (
-                            <div className="admin-sub">
-                              {formatDateTimeShort(sub.submittedAt)}
-                            </div>
+                            <div className="admin-sub">{formatDateTimeShort(sub.submittedAt)}</div>
                           )}
                         </td>
                         <td>

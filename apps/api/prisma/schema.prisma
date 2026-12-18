@@ -320,6 +320,7 @@ model OnlineClassSession {
   meetUrl String
   youtubeUrl String?
   googleEventId String?
+  googleInvitedEmails String[] @default([])
   googleDriveFileId String? @unique
   autoMeetEnabled Boolean @default(false)
   googleSyncAttempts Int @default(0)
