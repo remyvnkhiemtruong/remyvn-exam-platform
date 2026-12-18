@@ -496,6 +496,8 @@ export class AntiShareFixtureContext {
     password?: string;
     googleAccountId?: string | null;
   }): Promise<CreatedFixtureUser> {
+    const googleAccountId =
+      options.googleAccountId === undefined ? `sub-${options.suffix}` : options.googleAccountId;
     return this.createUser({
       suffix: options.suffix,
       fullName: options.fullName ?? `Giáo viên ${options.suffix}`,
@@ -505,8 +507,8 @@ export class AntiShareFixtureContext {
       grade: null,
       examAccess: true,
       mustChangePassword: false,
-      googleAccountId: options.googleAccountId ?? null,
-      googleEmail: null,
+      googleAccountId,
+      googleEmail: googleAccountId ? `${options.suffix}@teacher.test.local` : null,
     });
   }
 

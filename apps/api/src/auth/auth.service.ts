@@ -24,10 +24,7 @@ import { GoogleService } from '../google/google.service.ts';
 import { SecurityMonitoringService } from '../security/security-monitoring.service.ts';
 import { SecurityPolicyService } from '../security/security-policy.service.ts';
 import { SecurityRateLimitService } from '../security/security-rate-limit.service.ts';
-import {
-  SecurityStoreService,
-  type SecurityDbOrTx,
-} from '../security/security-store.service.ts';
+import { SecurityStoreService, type SecurityDbOrTx } from '../security/security-store.service.ts';
 import {
   DEVICE_COOKIE_NAME,
   clearChallengeCookie,
@@ -268,10 +265,9 @@ export function publicUser(u: {
   currentSessionId?: string;
   currentDeviceId?: string | null;
 }): User {
-  const isStaff = u.roles.includes('ADMIN') || u.roles.includes('TEACHER');
+  const isAdmin = u.roles.includes('ADMIN');
   const linked = u.googleLinked ?? Boolean(u.googleAccountId);
-  const mustLink =
-    u.mustLinkGoogle ?? (!isStaff && !linked && isGoogleOAuthConfigured());
+  const mustLink = u.mustLinkGoogle ?? (!isAdmin && !linked && isGoogleOAuthConfigured());
   return {
     id: u.id,
     username: u.username,
@@ -776,10 +772,7 @@ export class AuthService {
     if (challenge.transferRequestId) {
       const byId = await this.securityStore.getExamTransferRequestById(challenge.transferRequestId);
       if (byId && byId.userId === challenge.userId && byId.attemptId === attemptId) {
-        if (
-          (byId.status === 'PENDING' || byId.status === 'APPROVED') &&
-          byId.expiresAt <= now
-        ) {
+        if ((byId.status === 'PENDING' || byId.status === 'APPROVED') && byId.expiresAt <= now) {
           return { ...byId, status: 'EXPIRED' as ExamTransferStatus };
         }
         return byId;
@@ -872,7 +865,8 @@ export class AuthService {
     const requireDevicePop = this.isRequireDevicePopEnabled();
     const meta = asMetadataObject(challenge.metadata);
 
-    const priorCookie = typeof req.cookies?.exam_session === 'string' ? req.cookies.exam_session : '';
+    const priorCookie =
+      typeof req.cookies?.exam_session === 'string' ? req.cookies.exam_session : '';
     let priorSessionId: string | null = null;
     if (priorCookie) {
       const ps = await this.db.session.findUnique({
@@ -931,7 +925,8 @@ export class AuthService {
           if (updated) challenge = updated;
         }
         return baseResponse('REQUIRE_ADMIN_MFA', {
-          message: 'Vui lòng nhập mã xác thực 2 bước (TOTP, Passkey hoặc mã khôi phục) để đăng nhập.',
+          message:
+            'Vui lòng nhập mã xác thực 2 bước (TOTP, Passkey hoặc mã khôi phục) để đăng nhập.',
           mfaOptions,
         });
       }
@@ -1064,7 +1059,11 @@ export class AuthService {
           protectedExam.id,
           now,
         );
-        if (latestTransfer && latestTransfer.status === 'APPROVED' && latestTransfer.expiresAt > now) {
+        if (
+          latestTransfer &&
+          latestTransfer.status === 'APPROVED' &&
+          latestTransfer.expiresAt > now
+        ) {
           approvedTransfer = {
             requestId: latestTransfer.id,
             attemptId: protectedExam.id,
@@ -1355,7 +1354,8 @@ export class AuthService {
       tx: Prisma.TransactionClient,
       freshChallenge: ChallengeRow,
     ): Promise<DevicePlan> => {
-      const candidateExistingId = freshChallenge.matchedDeviceId ?? params.matchedDevice?.id ?? null;
+      const candidateExistingId =
+        freshChallenge.matchedDeviceId ?? params.matchedDevice?.id ?? null;
       if (candidateExistingId) {
         const existing = await tx.trustedDevice.findUnique({ where: { id: candidateExistingId } });
         if (existing && existing.userId === user.id && existing.status === 'ACTIVE') {
@@ -2011,9 +2011,9 @@ export class AuthService {
       }
     }
 
-    // Onboarding exception: brand-new account that must change password or link Google for first time
+    // Onboarding exception: account that must change password or link Google for first time
     // (ONLY if they have zero active protected exams, zero other active sessions, and zero primary trusted devices!)
-    if (user.mustChangePassword || (!isStaff && !user.googleAccountId)) {
+    if (user.mustChangePassword || (!isAdmin && !user.googleAccountId)) {
       const [activeExam, otherSessions, existingDevices] = await Promise.all([
         examLockEnabled
           ? this.findProtectedActiveAttempt(this.db, user.id, { priorSessionId, now })
@@ -2106,7 +2106,10 @@ export class AuthService {
             now,
           });
           if (activeExam) {
-            return { kind: 'NEEDS_CHALLENGE' as const, purpose: 'EXAM_TRANSFER' as AuthChallengePurpose };
+            return {
+              kind: 'NEEDS_CHALLENGE' as const,
+              purpose: 'EXAM_TRANSFER' as AuthChallengePurpose,
+            };
           }
         }
         const activeSessions = await this.securityStore!.listActiveSessions(
@@ -2281,7 +2284,8 @@ export class AuthService {
     if (challenge.status !== 'PENDING' || challenge.expiresAt.getTime() <= Date.now()) {
       throw new UnauthorizedException({
         code: 'CHALLENGE_EXPIRED',
-        message: 'Phiên xác minh đăng nhập đã hết hạn hoặc đã được sử dụng. Vui lòng đăng nhập lại.',
+        message:
+          'Phiên xác minh đăng nhập đã hết hạn hoặc đã được sử dụng. Vui lòng đăng nhập lại.',
       });
     }
     const user = await this.db.user.findUnique({ where: { id: challenge.userId } });
@@ -2484,7 +2488,11 @@ export class AuthService {
           protectedExam.id,
           now,
         );
-        if (!latestTransfer || latestTransfer.status !== 'APPROVED' || latestTransfer.expiresAt <= now) {
+        if (
+          !latestTransfer ||
+          latestTransfer.status !== 'APPROVED' ||
+          latestTransfer.expiresAt <= now
+        ) {
           return this.evaluateChallengeStep({
             user,
             challenge,
@@ -2740,7 +2748,12 @@ export class AuthService {
     });
 
     const isStaff = user.roles.includes('ADMIN') || user.roles.includes('TEACHER');
-    if (!isStaff && this.isDevicePolicyEnabled() && !challenge.matchedDeviceId && !challenge.googleVerifiedAt) {
+    if (
+      !isStaff &&
+      this.isDevicePolicyEnabled() &&
+      !challenge.matchedDeviceId &&
+      !challenge.googleVerifiedAt
+    ) {
       throw new ForbiddenException(
         'Vui lòng hoàn tất xác minh Google trước khi gửi yêu cầu chuyển máy đang thi.',
       );
@@ -2840,10 +2853,11 @@ export class AuthService {
             data: recipientIds.map((uid) => ({
               userId: uid,
               type: 'SYSTEM',
-              title: `Yêu cầu chuyển máy đang thi: ${user.fullName} (${user.className ?? ''})`.slice(
-                0,
-                200,
-              ),
+              title:
+                `Yêu cầu chuyển máy đang thi: ${user.fullName} (${user.className ?? ''})`.slice(
+                  0,
+                  200,
+                ),
               body: `Tài khoản ${user.username} xin chuyển phiên thi "${activeExam.examTitle}". Lý do: ${reason.trim() || 'Không nêu lý do'}.`.slice(
                 0,
                 500,
@@ -3006,10 +3020,7 @@ export class AuthService {
       return true;
     }
     const ttlSec = maxAgeSeconds ?? this.getStepUpTtlSeconds();
-    if (
-      req.stepUpVerifiedAt &&
-      Date.now() - req.stepUpVerifiedAt.getTime() <= ttlSec * 1000
-    ) {
+    if (req.stepUpVerifiedAt && Date.now() - req.stepUpVerifiedAt.getTime() <= ttlSec * 1000) {
       return true;
     }
     throw new ForbiddenException({
@@ -3153,7 +3164,12 @@ export class AuthService {
         await failMfa('Dữ liệu xác thực Passkey không đầy đủ.');
       }
       const passkey = await this.securityStore.findPasskeyByCredentialId(input.credentialId!);
-      if (!passkey || passkey.userId !== user.id || passkey.status !== 'ACTIVE' || !passkey.publicKeyJwk) {
+      if (
+        !passkey ||
+        passkey.userId !== user.id ||
+        passkey.status !== 'ACTIVE' ||
+        !passkey.publicKeyJwk
+      ) {
         await failMfa('Passkey không tồn tại hoặc đã bị thu hồi.');
       }
       const { rpId, allowedOrigins } = resolveWebAuthnConfig();
@@ -3235,7 +3251,8 @@ export class AuthService {
     const enabled = mfaCred?.status === 'ACTIVE' || passkeys.length > 0;
     const ttlMs = this.getStepUpTtlSeconds() * 1000;
     const validUntilMs = req.stepUpVerifiedAt ? req.stepUpVerifiedAt.getTime() + ttlMs : 0;
-    const stepUpValidUntil = validUntilMs > Date.now() ? new Date(validUntilMs).toISOString() : null;
+    const stepUpValidUntil =
+      validUntilMs > Date.now() ? new Date(validUntilMs).toISOString() : null;
     return {
       enabled,
       requiredForRole: req.user.roles.includes('ADMIN') && this.isAdminMfaPolicyEnabled(),
@@ -3598,7 +3615,9 @@ export class AuthService {
       })
       .catch(() => {});
 
-    const stepUpValidUntil = new Date(now.getTime() + this.getStepUpTtlSeconds() * 1000).toISOString();
+    const stepUpValidUntil = new Date(
+      now.getTime() + this.getStepUpTtlSeconds() * 1000,
+    ).toISOString();
     return { stepUpValidUntil };
   }
 
@@ -3656,8 +3675,7 @@ export class AuthService {
     }
 
     const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
-    const isStaff =
-      session.user.roles.includes('ADMIN') || session.user.roles.includes('TEACHER');
+    const isStaff = session.user.roles.includes('ADMIN') || session.user.roles.includes('TEACHER');
     if (isMaintenanceMode() && !isStaff && normalizedPath !== '/api/v1/auth/logout') {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng truy cập dành cho học sinh, vui lòng quay lại sau.',
@@ -4008,11 +4026,7 @@ export class AuthService {
     });
   }
 
-  async registerTempStudent(input: {
-    fullName: string;
-    className: string;
-    onlineClassId: string;
-  }) {
+  async registerTempStudent(input: { fullName: string; className: string; onlineClassId: string }) {
     if (isMaintenanceMode()) {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng cấp tài khoản học sinh, vui lòng quay lại sau.',
@@ -4084,7 +4098,9 @@ export class AuthService {
         },
       });
       if (!existingUser || !existingUser.active) {
-        throw new NotFoundException('Không tìm thấy tài khoản tương ứng. Vui lòng liên hệ giáo viên.');
+        throw new NotFoundException(
+          'Không tìm thấy tài khoản tương ứng. Vui lòng liên hệ giáo viên.',
+        );
       }
       if (
         !existingUser.mustChangePassword ||

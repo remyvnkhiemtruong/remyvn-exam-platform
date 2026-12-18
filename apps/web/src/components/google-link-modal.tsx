@@ -21,7 +21,7 @@ export function GoogleLinkModal({ user }: { user: User }) {
     if (!status) return;
     if (status === 'already_used') {
       setError(
-        'Tài khoản Google bạn vừa chọn đã được liên kết với một tài khoản học sinh khác. Vui lòng chọn đúng Gmail cá nhân của bạn.',
+        'Tài khoản Google bạn vừa chọn đã được liên kết với một tài khoản khác. Vui lòng chọn đúng Gmail cá nhân của bạn.',
       );
     } else if (status === 'cancelled') {
       setError(
@@ -34,11 +34,7 @@ export function GoogleLinkModal({ user }: { user: User }) {
     }
     sp.delete('google_link');
     const clean = sp.toString();
-    window.history.replaceState(
-      {},
-      '',
-      `${window.location.pathname}${clean ? `?${clean}` : ''}`,
-    );
+    window.history.replaceState({}, '', `${window.location.pathname}${clean ? `?${clean}` : ''}`);
   }, []);
 
   async function handleStartLink() {
@@ -46,12 +42,14 @@ export function GoogleLinkModal({ user }: { user: User }) {
     setBusy(true);
     setError('');
     try {
+      const fallbackNext =
+        user.roles.includes('TEACHER') || user.roles.includes('ADMIN') ? '/admin' : '/contests';
       const next =
         typeof window !== 'undefined' &&
         window.location.pathname &&
         window.location.pathname !== '/login'
           ? window.location.pathname
-          : '/contests';
+          : fallbackNext;
       const res = await api<{ url: string }>(
         `/auth/google/link-url?next=${encodeURIComponent(next)}`,
         {
@@ -97,11 +95,19 @@ export function GoogleLinkModal({ user }: { user: User }) {
               <h2>Liên kết tài khoản Google</h2>
             </Dialog.Title>
             <Dialog.Description asChild>
-              <p className="first-login-desc">
-                Tài khoản <strong>{user.fullName}</strong> ({user.username}) bắt buộc liên kết tài
-                khoản Google cá nhân để điểm danh Google Meet, bảo vệ thiết bị và gửi yêu cầu vào
-                lớp đến Quản trị viên phê duyệt.
-              </p>
+              {user.roles.includes('TEACHER') ? (
+                <p className="first-login-desc">
+                  Tài khoản giáo viên <strong>{user.fullName}</strong> ({user.username}) bắt buộc
+                  liên kết tài khoản Google cá nhân để đồng bộ lịch dạy Google Meet, quản lý điểm
+                  danh và truy cập bản ghi Google Drive.
+                </p>
+              ) : (
+                <p className="first-login-desc">
+                  Tài khoản <strong>{user.fullName}</strong> ({user.username}) bắt buộc liên kết tài
+                  khoản Google cá nhân để điểm danh Google Meet, bảo vệ thiết bị và gửi yêu cầu vào
+                  lớp đến Quản trị viên phê duyệt.
+                </p>
+              )}
             </Dialog.Description>
 
             {user.email?.trim() && (

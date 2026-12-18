@@ -888,7 +888,7 @@ describe('AuthService.authenticate', () => {
     }
   });
 
-  it('enforces mustLinkGoogle allowlist for unlinked students when Google OAuth is configured and exempts staff', async () => {
+  it('enforces mustLinkGoogle allowlist for unlinked students and teachers when Google OAuth is configured and exempts admin', async () => {
     await withEnv({ GOOGLE_CLIENT_ID: 'cid-test', GOOGLE_CLIENT_SECRET: 'csec-test' }, async () => {
       const { db } = createMockDb();
       const service = new AuthService(db as unknown as DbService);
@@ -930,12 +930,25 @@ describe('AuthService.authenticate', () => {
         expect((err as Error).message).toMatch(/liên kết tài khoản Google/i);
       }
 
-      // Staff without Google account is exempt
+      // Teacher without Google account must also link Google before accessing portal routes
       db.session.findUnique.mockResolvedValueOnce({
         id: 's-tch',
         csrfToken: 'csrf-ok',
         expiresAt: new Date(Date.now() + 3600_000),
         user: mockSessionUser({ roles: ['TEACHER'], googleAccountId: null }),
+      });
+      const teacherErr = await service
+        .authenticate(makeAuthReq({ method: 'GET', path: '/api/v1/admin/overview', cookie: 'tok' }))
+        .catch((e: unknown) => e);
+      expect(teacherErr).toBeInstanceOf(ForbiddenException);
+      expect((teacherErr as Error).message).toMatch(/liên kết tài khoản Google/i);
+
+      // Admin without Google account remains exempt
+      db.session.findUnique.mockResolvedValueOnce({
+        id: 's-adm',
+        csrfToken: 'csrf-ok',
+        expiresAt: new Date(Date.now() + 3600_000),
+        user: mockSessionUser({ roles: ['ADMIN'], googleAccountId: null }),
       });
       await expect(
         service.authenticate(
@@ -1249,23 +1262,25 @@ describe('AuthService 2-step lookupRosterForRegistration & completeRosterRegistr
         claimedUserId: null,
       });
       tx.user.findFirst.mockResolvedValueOnce(null);
-      tx.user.create.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
-        id: 'stu-reg-1',
-        username: data.username,
-        fullName: data.fullName,
-        roles: ['STUDENT'],
-        active: true,
-        mustChangePassword: data.mustChangePassword,
-        examAccess: false,
-        className: data.className,
-        grade: data.grade,
-        phone: data.phone,
-        googleAccountId: null,
-        googleEmail: null,
-        dateOfBirth: null,
-        email: null,
-        schoolName: null,
-      }));
+      tx.user.create.mockImplementationOnce(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          id: 'stu-reg-1',
+          username: data.username,
+          fullName: data.fullName,
+          roles: ['STUDENT'],
+          active: true,
+          mustChangePassword: data.mustChangePassword,
+          examAccess: false,
+          className: data.className,
+          grade: data.grade,
+          phone: data.phone,
+          googleAccountId: null,
+          googleEmail: null,
+          dateOfBirth: null,
+          email: null,
+          schoolName: null,
+        }),
+      );
       tx.studentRoster.updateMany.mockResolvedValueOnce({ count: 1 });
       tx.session.create.mockResolvedValueOnce({ id: 'sess-reg-1' });
 
