@@ -190,7 +190,7 @@ function resolveWebAuthnConfig(): {
   const rpName =
     process.env.WEBAUTHN_RP_NAME?.trim() ||
     process.env.NEXT_PUBLIC_PLATFORM_NAME?.trim() ||
-    'Nền tảng thi trực tuyến';
+    'RemyVN Education';
   return { rpId, rpName, allowedOrigins };
 }
 
@@ -3276,7 +3276,7 @@ export class AuthService {
     const secret = generateTotpSecret(20);
     const encrypted = encryptTotpSecret(secret);
     await this.securityStore!.upsertPendingMfaCredential(req.user.id, encrypted);
-    const issuer = process.env.NEXT_PUBLIC_PLATFORM_NAME?.trim() || 'ExamPlatform';
+    const issuer = process.env.NEXT_PUBLIC_PLATFORM_NAME?.trim() || 'RemyVN Education';
     const otpauthUrl = buildOtpAuthUri({
       issuer,
       accountName: req.user.username,
