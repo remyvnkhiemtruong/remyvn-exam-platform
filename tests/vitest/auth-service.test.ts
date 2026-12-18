@@ -1038,3 +1038,141 @@ describe('AuthService.login per-(ip, username) lockout', () => {
     expect(unlockedRes.cookie).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('AuthService MAINTENANCE_MODE', () => {
+  const baseUser = {
+    id: 'u-maint-1',
+    username: '12a1.hocsinh',
+    fullName: 'Học sinh Test',
+    passwordHash: 'mock-scrypt$CorrectPass1',
+    roles: ['STUDENT'],
+    active: true,
+    examAccess: true,
+    mustChangePassword: false,
+    googleAccountId: 'g-1',
+    googleEmail: 'hs@gmail.com',
+    grade: 12,
+    className: '12A1',
+    dateOfBirth: null,
+    phone: null,
+    email: null,
+    schoolName: null,
+  };
+
+  it('blocks student login (503) while allowing ADMIN and TEACHER login normally', async () => {
+    await withEnv({ MAINTENANCE_MODE: 'true' }, async () => {
+      const { db, tx } = createMockDb();
+      const service = new AuthService(db as unknown as DbService);
+
+      const makeLoginReq = (ip: string) =>
+        ({
+          ip,
+          socket: { remoteAddress: ip },
+          cookies: {},
+        }) as unknown as Request;
+
+      // Student login -> 503 and no session created
+      db.user.findFirst.mockResolvedValueOnce(baseUser);
+      const stuRes = makeMockRes();
+      const err = await service
+        .login('12a1.hocsinh', 'CorrectPass1', makeLoginReq('10.1.0.1'), stuRes)
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(HttpException);
+      expect((err as { getStatus: () => number }).getStatus()).toBe(503);
+      expect(tx.session.create).not.toHaveBeenCalled();
+      expect(stuRes.cookie).not.toHaveBeenCalled();
+
+      // ADMIN login -> succeeds
+      db.user.findFirst.mockResolvedValueOnce({
+        ...baseUser,
+        id: 'u-adm',
+        username: 'khiemtm',
+        roles: ['ADMIN'],
+      });
+      const admRes = makeMockRes();
+      const admLogin = await service.login(
+        'khiemtm',
+        'CorrectPass1',
+        makeLoginReq('10.1.0.2'),
+        admRes,
+      );
+      expect(admLogin.user.roles).toContain('ADMIN');
+      expect(admRes.cookie).toHaveBeenCalledTimes(1);
+
+      // TEACHER login -> succeeds
+      db.user.findFirst.mockResolvedValueOnce({
+        ...baseUser,
+        id: 'u-tch',
+        username: 'gv.lenguyenthebao',
+        roles: ['TEACHER'],
+      });
+      const tchRes = makeMockRes();
+      const tchLogin = await service.login(
+        'gv.lenguyenthebao',
+        'CorrectPass1',
+        makeLoginReq('10.1.0.3'),
+        tchRes,
+      );
+      expect(tchLogin.user.roles).toContain('TEACHER');
+      expect(tchRes.cookie).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('blocks active student sessions (503) except /api/v1/auth/logout, while allowing staff sessions and blocking temp registration', async () => {
+    await withEnv({ MAINTENANCE_MODE: 'true' }, async () => {
+      const { db } = createMockDb();
+      const service = new AuthService(db as unknown as DbService);
+
+      const studentSession = {
+        id: 's-stu',
+        csrfToken: 'csrf-maint',
+        expiresAt: new Date(Date.now() + 3600_000),
+        user: baseUser,
+      };
+
+      // Student /auth/me -> 503
+      db.session.findUnique.mockResolvedValueOnce(studentSession);
+      const err = await service
+        .authenticate(makeAuthReq({ method: 'GET', path: '/api/v1/auth/me', cookie: 'tok' }))
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(HttpException);
+      expect((err as { getStatus: () => number }).getStatus()).toBe(503);
+
+      // Student /auth/logout -> allowed (with valid CSRF)
+      db.session.findUnique.mockResolvedValueOnce(studentSession);
+      await expect(
+        service.authenticate(
+          makeAuthReq({
+            method: 'POST',
+            path: '/api/v1/auth/logout',
+            cookie: 'tok',
+            csrfHeader: 'csrf-maint',
+          }),
+        ),
+      ).resolves.toBe(true);
+
+      // Staff session -> allowed
+      db.session.findUnique.mockResolvedValueOnce({
+        ...studentSession,
+        id: 's-adm',
+        user: { ...baseUser, id: 'u-adm', roles: ['ADMIN'] },
+      });
+      await expect(
+        service.authenticate(
+          makeAuthReq({ method: 'GET', path: '/api/v1/admin/overview', cookie: 'tok' }),
+        ),
+      ).resolves.toBe(true);
+
+      // Public temp registration -> 503
+      const regErr = await service
+        .registerTempStudent({
+          fullName: 'Nguyễn Văn A',
+          className: '12A1',
+          onlineClassId: 'cls-1',
+        })
+        .catch((e: unknown) => e);
+      expect(regErr).toBeInstanceOf(HttpException);
+      expect((regErr as { getStatus: () => number }).getStatus()).toBe(503);
+    });
+  });
+});

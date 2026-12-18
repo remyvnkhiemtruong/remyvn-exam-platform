@@ -35,6 +35,10 @@ function isGoogleOAuthConfigured(): boolean {
   return Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
 }
 
+function isMaintenanceMode(): boolean {
+  return process.env.MAINTENANCE_MODE?.trim().toLowerCase() === 'true';
+}
+
 function isUsernameUniqueConflict(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { code?: unknown; meta?: { target?: unknown } };
@@ -318,6 +322,14 @@ export class AuthService {
     }
     this.failedLogins.delete(lockKey);
 
+    const isStaff = user.roles.includes('ADMIN') || user.roles.includes('TEACHER');
+    if (isMaintenanceMode() && !isStaff) {
+      throw new HttpException(
+        'Hệ thống đang thực hiện cập nhật. Tạm thời khóa đăng nhập dành cho học sinh, vui lòng quay lại sau.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
     const priorCookie = typeof req.cookies?.exam_session === 'string' ? req.cookies.exam_session : '';
     const raw = token();
     const csrf = token();
@@ -358,6 +370,15 @@ export class AuthService {
     });
     if (!session || session.expiresAt.getTime() <= Date.now() || !session.user.active)
       throw new UnauthorizedException('Phiên đăng nhập đã hết hạn.');
+    const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
+    const isStaff =
+      session.user.roles.includes('ADMIN') || session.user.roles.includes('TEACHER');
+    if (isMaintenanceMode() && !isStaff && normalizedPath !== '/api/v1/auth/logout') {
+      throw new HttpException(
+        'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng truy cập dành cho học sinh, vui lòng quay lại sau.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
     req.user = publicUser(session.user);
     req.sessionId = session.id;
     req.csrfToken = session.csrfToken;
@@ -373,7 +394,6 @@ export class AuthService {
       '/api/v1/auth/change-password',
       '/api/v1/auth/logout',
     ]);
-    const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
     if (session.user.mustChangePassword) {
       if (!allowedWhileMustChange.has(normalizedPath)) {
         throw new ForbiddenException(
@@ -630,6 +650,12 @@ export class AuthService {
     className: string;
     onlineClassId: string;
   }) {
+    if (isMaintenanceMode()) {
+      throw new HttpException(
+        'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng cấp tài khoản học sinh, vui lòng quay lại sau.',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
     const inputNameNorm = normalizeRosterName(input.fullName);
     const inputClassNorm = normalizeRosterClass(input.className);
     if (inputNameNorm.length < 2) {

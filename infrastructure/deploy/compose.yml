@@ -72,6 +72,7 @@ services:
       GOOGLE_STATE_SECRET: ${GOOGLE_STATE_SECRET:-}
       GOOGLE_TOKEN_ENCRYPTION_KEY: ${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-https://thi.tmkhiem.id.vn/api/v1/admin/google/callback}
+      MAINTENANCE_MODE: ${MAINTENANCE_MODE:-false}
       NODE_OPTIONS: --max-old-space-size=256
       UV_THREADPOOL_SIZE: '4'
     volumes: [uploads:/var/lib/exam-uploads]
@@ -106,6 +107,7 @@ services:
     environment:
       NODE_ENV: production
       API_INTERNAL_URL: http://api:4000
+      MAINTENANCE_MODE: ${MAINTENANCE_MODE:-false}
       NEXT_TELEMETRY_DISABLED: '1'
       NODE_OPTIONS: --max-old-space-size=160
     ports: ['127.0.0.1:3100:3000']

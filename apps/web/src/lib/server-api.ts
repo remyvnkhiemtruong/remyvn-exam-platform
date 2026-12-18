@@ -43,7 +43,7 @@ export async function getServerUser(): Promise<User | null> {
     const data = await serverApi<{ user: User }>('/auth/me');
     return data.user ?? null;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 503)) {
       return null;
     }
     throw error;

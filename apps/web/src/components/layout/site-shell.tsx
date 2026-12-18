@@ -12,7 +12,15 @@ import { GoogleLinkModal } from '@/components/google-link-modal';
 import { ChangePasswordModal } from '@/components/change-password-modal';
 import { NotificationBell } from '@/components/notification-bell';
 
-export function SiteShell({ children }: { children: ReactNode }) {
+export function SiteShell({
+  children,
+  maintenanceMode = false,
+  initialAuthenticated = false,
+}: {
+  children: ReactNode;
+  maintenanceMode?: boolean;
+  initialAuthenticated?: boolean;
+}) {
   const pathname = usePathname(),
     user = useUser(),
     client = useQueryClient();
@@ -32,6 +40,9 @@ export function SiteShell({ children }: { children: ReactNode }) {
     pathname === '/login/' ||
     pathname === '/dang-ky' ||
     pathname === '/dang-ky/';
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+  const isAuthed = user.isPending ? initialAuthenticated : Boolean(user.data);
+  const isMaintenanceAdminLogin = maintenanceMode && isAdminRoute && !isAuthed;
   const isPublicInfoRoute =
     pathname === '/policy' ||
     pathname === '/policy/' ||
@@ -134,6 +145,16 @@ export function SiteShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (isAuthRoute || isPublicInfoRoute) return;
     if (!user.isPending && !user.isError && user.data === null) {
+      if (maintenanceMode) {
+        if (isAdminRoute) {
+          if (initialAuthenticated) {
+            window.location.replace('/admin');
+          }
+          return;
+        }
+        window.location.replace('/maintenance');
+        return;
+      }
       const next = `${pathname}${window.location.search}`;
       const target =
         next && next !== '/' && next !== '/login'
@@ -141,7 +162,17 @@ export function SiteShell({ children }: { children: ReactNode }) {
           : '/login';
       window.location.replace(target);
     }
-  }, [isAuthRoute, isPublicInfoRoute, pathname, user.isPending, user.isError, user.data]);
+  }, [
+    initialAuthenticated,
+    isAdminRoute,
+    isAuthRoute,
+    isPublicInfoRoute,
+    maintenanceMode,
+    pathname,
+    user.isPending,
+    user.isError,
+    user.data,
+  ]);
 
   function toggleTheme() {
     const value = !dark;
@@ -169,16 +200,17 @@ export function SiteShell({ children }: { children: ReactNode }) {
     if (loggingOut) return;
     setLoggingOut(true);
     setError('');
+    const logoutTarget = maintenanceMode ? '/admin' : '/login';
     try {
       await api('/auth/logout', { method: 'POST', body: '{}' });
       setCsrfToken('');
       client.clear();
-      location.replace('/login');
+      location.replace(logoutTarget);
     } catch (e) {
-      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403 || e.status === 503)) {
         setCsrfToken('');
         client.clear();
-        location.replace('/login');
+        location.replace(logoutTarget);
         return;
       }
       setError(e instanceof Error ? e.message : 'Không thể đăng xuất.');
@@ -198,7 +230,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
     );
   }
 
-  if (isAuthRoute) {
+  if (isAuthRoute || isMaintenanceAdminLogin) {
     return (
       <div className="portal-shell auth-shell">
         <div className="auth-theme-bar">
@@ -215,21 +247,24 @@ export function SiteShell({ children }: { children: ReactNode }) {
         <main id="main" tabIndex={-1} className="auth-shell-main">
           {onboardingBlocked ? null : children}
         </main>
-        <footer className="portal-mini-footer auth-mini-footer">
-          <nav aria-label="Thông tin và hỗ trợ" className="portal-mini-footer-links">
-            <Link href="/policy">Chính sách bảo mật</Link>
-            <span aria-hidden="true">·</span>
-            <Link href="/help">Hướng dẫn</Link>
-          </nav>
-        </footer>
+        {!maintenanceMode && (
+          <footer className="portal-mini-footer auth-mini-footer">
+            <nav aria-label="Thông tin và hỗ trợ" className="portal-mini-footer-links">
+              <Link href="/policy">Chính sách bảo mật</Link>
+              <span aria-hidden="true">·</span>
+              <Link href="/help">Hướng dẫn</Link>
+            </nav>
+          </footer>
+        )}
         {user.data && <FirstLoginPasswordModal user={user.data} />}
         {user.data && <GoogleLinkModal user={user.data} />}
       </div>
     );
   }
 
-  const loginHref =
-    pathname && pathname !== '/' && pathname !== '/login'
+  const loginHref = maintenanceMode
+    ? '/admin'
+    : pathname && pathname !== '/' && pathname !== '/login'
       ? `/login?next=${encodeURIComponent(pathname)}`
       : '/login';
 
@@ -402,15 +437,17 @@ export function SiteShell({ children }: { children: ReactNode }) {
           }
         >
           <span>{site.name}</span>
-          <nav aria-label="Thông tin và hỗ trợ" className="portal-mini-footer-links">
-            <Link href="/policy" aria-current={pathname === '/policy' ? 'page' : undefined}>
-              Chính sách bảo mật
-            </Link>
-            <span aria-hidden="true">·</span>
-            <Link href="/help" aria-current={pathname === '/help' ? 'page' : undefined}>
-              Hướng dẫn
-            </Link>
-          </nav>
+          {!maintenanceMode && (
+            <nav aria-label="Thông tin và hỗ trợ" className="portal-mini-footer-links">
+              <Link href="/policy" aria-current={pathname === '/policy' ? 'page' : undefined}>
+                Chính sách bảo mật
+              </Link>
+              <span aria-hidden="true">·</span>
+              <Link href="/help" aria-current={pathname === '/help' ? 'page' : undefined}>
+                Hướng dẫn
+              </Link>
+            </nav>
+          )}
         </div>
       </footer>
       {user.data && <FirstLoginPasswordModal user={user.data} />}

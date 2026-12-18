@@ -45,17 +45,27 @@ function sanitizeNext(rawNext: string | null, isStaff: boolean): string {
   return fallback;
 }
 
-export function LoginForm() {
+export function LoginForm({ staffOnly = false }: { staffOnly?: boolean }) {
   const client = useQueryClient();
   const user = useUser();
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  function navigateAfterLogin(isStaff: boolean) {
+    const next = new URLSearchParams(window.location.search).get('next');
+    const target = sanitizeNext(next, isStaff);
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (target === current) {
+      window.location.reload();
+      return;
+    }
+    window.location.replace(target);
+  }
+
   useEffect(() => {
     if (!user.data) return;
     const isStaff = user.data.roles.includes('ADMIN') || user.data.roles.includes('TEACHER');
-    const next = new URLSearchParams(window.location.search).get('next');
-    window.location.replace(sanitizeNext(next, isStaff));
+    navigateAfterLogin(isStaff);
   }, [user.data]);
 
   const {
@@ -81,8 +91,7 @@ export function LoginForm() {
       client.setQueryData(['me'], result.user);
       const isStaff =
         result.user.roles.includes('ADMIN') || result.user.roles.includes('TEACHER');
-      const next = new URLSearchParams(window.location.search).get('next');
-      window.location.replace(sanitizeNext(next, isStaff));
+      navigateAfterLogin(isStaff);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Đăng nhập chưa thành công.');
     }
@@ -90,7 +99,31 @@ export function LoginForm() {
 
   return (
     <form className="login-panel" onSubmit={handleSubmit(submit)}>
-      <h1>{site.name}</h1>
+      {staffOnly && (
+        <span
+          style={{
+            display: 'inline-block',
+            alignSelf: 'flex-start',
+            padding: '4px 10px',
+            borderRadius: '999px',
+            fontSize: '0.78rem',
+            fontWeight: 600,
+            background: 'var(--portal-warning-bg, #fffbeb)',
+            color: 'var(--portal-warning, #b45309)',
+            border: '1px solid var(--portal-warning-border, #fde68a)',
+            marginBottom: '6px',
+          }}
+        >
+          Đang cập nhật hệ thống
+        </span>
+      )}
+      <h1>{staffOnly ? 'Đăng nhập Quản trị & Giáo viên' : site.name}</h1>
+      {staffOnly && (
+        <p className="login-note" style={{ marginTop: '-4px', marginBottom: '4px' }}>
+          Cổng học sinh đang tạm khóa để bảo trì. Chỉ tài khoản Quản trị viên và Giáo viên được phép
+          đăng nhập.
+        </p>
+      )}
       <label>
         Tên đăng nhập
         <input
@@ -145,12 +178,14 @@ export function LoginForm() {
       <Button disabled={isSubmitting} aria-busy={isSubmitting} type="submit">
         {isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
       </Button>
-      <p className="login-note">
-        Chưa có tài khoản?{' '}
-        <Link href="/dang-ky" style={{ color: 'var(--primary)', fontWeight: 600 }}>
-          Nhận tài khoản tạm thời
-        </Link>
-      </p>
+      {!staffOnly && (
+        <p className="login-note">
+          Chưa có tài khoản?{' '}
+          <Link href="/dang-ky" style={{ color: 'var(--primary)', fontWeight: 600 }}>
+            Nhận tài khoản tạm thời
+          </Link>
+        </p>
+      )}
       <p className="login-note">Quên mật khẩu? Liên hệ quản trị viên.</p>
     </form>
   );

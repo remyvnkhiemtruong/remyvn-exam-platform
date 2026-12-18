@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '@/lib/api';
 import type { User } from '../../../../packages/types/src/index.ts';
 
-const NON_RETRYABLE_STATUSES = new Set([401, 403, 404, 409, 429]);
+const NON_RETRYABLE_STATUSES = new Set([401, 403, 404, 409, 429, 503]);
 const KEEPALIVE_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -91,7 +91,7 @@ export function useUser() {
         setCsrfToken(response.csrfToken);
         return response.user;
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) {
+        if (error instanceof ApiError && (error.status === 401 || error.status === 503)) {
           setCsrfToken('');
           return null;
         }
