@@ -1,0 +1,168 @@
+# Cluster Worker + Hot-Standby Replica Compose for VPS #2 (WireGuard IP 10.66.0.2, 1 GB RAM + 2 GB Swap)
+# Runs bit-identical prebuilt images from VPS #1 (ZERO local builds on VPS #2):
+#   - api & web: active worker nodes connected to Primary PostgreSQL & Redis over encrypted WireGuard (10.66.0.1)
+#   - db-replica: PostgreSQL 17 real-time streaming Hot-Standby replica of Primary (10.66.0.1:5432)
+#   - redis-replica: Redis 7 real-time replica of Primary (10.66.0.1:6379)
+name: thi-tmkhiem
+services:
+  db-replica:
+    image: postgres:17-alpine
+    command:
+      [
+        postgres,
+        -c,
+        shared_buffers=48MB,
+        -c,
+        work_mem=2MB,
+        -c,
+        maintenance_work_mem=16MB,
+        -c,
+        max_connections=30,
+        -c,
+        hot_standby=on,
+      ]
+    volumes:
+      - database:/var/lib/postgresql/data
+    ports:
+      - '127.0.0.1:5432:5432'
+    restart: unless-stopped
+    mem_limit: 160m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  redis-replica:
+    image: redis:7-alpine
+    command:
+      [
+        redis-server,
+        --replicaof,
+        10.66.0.1,
+        '6379',
+        --maxmemory,
+        32mb,
+        --maxmemory-policy,
+        allkeys-lru,
+        --save,
+        '',
+        --appendonly,
+        'no',
+      ]
+    volumes:
+      - redis:/data
+    ports:
+      - '127.0.0.1:6379:6379'
+    restart: unless-stopped
+    mem_limit: 48m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  api:
+    image: thi-tmkhiem-api:local
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://exam_app:${APP_DB_PASSWORD:?}@10.66.0.1:5432/exam?schema=public&connection_limit=6&pool_timeout=15&connect_timeout=5
+      REDIS_URL: redis://10.66.0.1:6379
+      WEB_ORIGIN: ${WEB_ORIGIN:-https://thi.tmkhiem.id.vn}
+      EXAM_UPLOAD_DIR: /var/lib/exam-uploads
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_STATE_SECRET: ${GOOGLE_STATE_SECRET:-}
+      GOOGLE_TOKEN_ENCRYPTION_KEY: ${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-https://thi.tmkhiem.id.vn/api/v1/admin/google/callback}
+      MAINTENANCE_MODE: ${MAINTENANCE_MODE:-false}
+      ANTI_SHARE_MONITORING_ENABLED: ${ANTI_SHARE_MONITORING_ENABLED:-true}
+      ANTI_SHARE_DEVICE_POLICY_ENABLED: ${ANTI_SHARE_DEVICE_POLICY_ENABLED:-true}
+      ANTI_SHARE_EXAM_LOCK_ENABLED: ${ANTI_SHARE_EXAM_LOCK_ENABLED:-true}
+      ANTI_SHARE_ADMIN_MFA_ENABLED: ${ANTI_SHARE_ADMIN_MFA_ENABLED:-false}
+      ANTI_SHARE_WATERMARK_ENABLED: ${ANTI_SHARE_WATERMARK_ENABLED:-true}
+      ANTI_SHARE_ENFORCE_RISK_ACTIONS: ${ANTI_SHARE_ENFORCE_RISK_ACTIONS:-false}
+      ANTI_SHARE_REQUIRE_DEVICE_POP: ${ANTI_SHARE_REQUIRE_DEVICE_POP:-false}
+      ANTI_SHARE_MAX_TRUSTED_DEVICES: ${ANTI_SHARE_MAX_TRUSTED_DEVICES:-2}
+      ANTI_SHARE_MAX_SELF_REPLACEMENTS_30D: ${ANTI_SHARE_MAX_SELF_REPLACEMENTS_30D:-2}
+      ANTI_SHARE_CHALLENGE_TTL_SECONDS: ${ANTI_SHARE_CHALLENGE_TTL_SECONDS:-600}
+      ANTI_SHARE_TRANSFER_TTL_SECONDS: ${ANTI_SHARE_TRANSFER_TTL_SECONDS:-900}
+      ANTI_SHARE_STEP_UP_TTL_SECONDS: ${ANTI_SHARE_STEP_UP_TTL_SECONDS:-900}
+      ANTI_SHARE_MONITORING_RETENTION_DAYS: ${ANTI_SHARE_MONITORING_RETENTION_DAYS:-90}
+      ANTI_SHARE_LAB_IP_PREFIXES: ${ANTI_SHARE_LAB_IP_PREFIXES:-}
+      GOOGLE_STRICT_VERIFIED_EMAIL_ONLY: ${GOOGLE_STRICT_VERIFIED_EMAIL_ONLY:-true}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-thi.tmkhiem.id.vn}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-RemyVN Exam Platform}
+      AUTH_MFA_ENCRYPTION_KEY: ${AUTH_MFA_ENCRYPTION_KEY:-}
+      DISABLE_BACKGROUND_SCHEDULERS: 'true'
+      NODE_OPTIONS: --max-old-space-size=224
+      UV_THREADPOOL_SIZE: '2'
+    volumes:
+      - uploads:/var/lib/exam-uploads
+    ports:
+      - '127.0.0.1:4100:4000'
+      - '10.66.0.2:4100:4000'
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    mem_limit: 320m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:4000/api/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+
+  web:
+    image: thi-tmkhiem-web:local
+    environment:
+      NODE_ENV: production
+      API_ORIGIN: http://api:4000
+      NEXT_PUBLIC_PLATFORM_NAME: ${NEXT_PUBLIC_PLATFORM_NAME:-Hệ thống Thi trực tuyến}
+      MAINTENANCE_MODE: ${MAINTENANCE_MODE:-false}
+      NODE_OPTIONS: --max-old-space-size=160
+      UV_THREADPOOL_SIZE: '2'
+    ports:
+      - '127.0.0.1:3100:3000'
+      - '10.66.0.2:3100:3000'
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    mem_limit: 220m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+
+volumes:
+  database:
+  redis:
+  uploads:

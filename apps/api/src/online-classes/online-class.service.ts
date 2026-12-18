@@ -4,9 +4,11 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
+import { GoogleService, type ClassGoogleAccessGrantResult } from '../google/google.service.ts';
 import {
   computeAttendanceStatus,
   computeEffectiveSessionStatus,
@@ -42,13 +44,21 @@ export interface CreateOnlineClassSessionInput {
   endNow?: boolean;
 }
 
-function computeSessionStatus(startsAt: Date, endsAt: Date, now: number): 'UPCOMING' | 'LIVE' | 'ENDED' {
+function computeSessionStatus(
+  startsAt: Date,
+  endsAt: Date,
+  now: number,
+): 'UPCOMING' | 'LIVE' | 'ENDED' {
   const startMs = startsAt.getTime();
   const endMs = endsAt.getTime();
   return now > endMs ? 'ENDED' : now >= startMs - EARLY_JOIN_MS ? 'LIVE' : 'UPCOMING';
 }
 
-function computeContestStatus(startsAt: Date, endsAt: Date, now: number): 'UPCOMING' | 'RUNNING' | 'ENDED' {
+function computeContestStatus(
+  startsAt: Date,
+  endsAt: Date,
+  now: number,
+): 'UPCOMING' | 'RUNNING' | 'ENDED' {
   if (now < startsAt.getTime()) return 'UPCOMING';
   if (now <= endsAt.getTime()) return 'RUNNING';
   return 'ENDED';
@@ -93,12 +103,22 @@ export function isStudentEligibleForClass(
 
 @Injectable()
 export class OnlineClassService {
-  constructor(@Inject(DbService) private db: DbService) {}
+  constructor(
+    @Inject(DbService) private db: DbService,
+    @Optional() @Inject(GoogleService) private readonly google?: GoogleService,
+  ) {}
 
   async listForStudent(userId: string) {
     const actor = await this.db.user.findUnique({
       where: { id: userId },
-      select: { id: true, active: true, roles: true, examAccess: true, grade: true, className: true },
+      select: {
+        id: true,
+        active: true,
+        roles: true,
+        examAccess: true,
+        grade: true,
+        className: true,
+      },
     });
     if (!actor || !actor.active) {
       return { permitted: false, reason: 'Tài khoản không hợp lệ hoặc đã bị khóa.', items: [] };
@@ -152,7 +172,11 @@ export class OnlineClassService {
       accessMode: string;
       lifecycleStatus: string;
       type: { status: string };
-      accessGrants: Array<{ userId: string | null; className: string | null; grade: number | null }>;
+      accessGrants: Array<{
+        userId: string | null;
+        className: string | null;
+        grade: number | null;
+      }>;
     };
     const examMap = examIds.length
       ? new Map<string, LinkedClassExam>(
@@ -236,8 +260,8 @@ export class OnlineClassService {
               (allowGroupGrants &&
                 (Boolean(
                   g.className &&
-                    actor.className &&
-                    g.className.trim().toUpperCase() === actor.className.trim().toUpperCase(),
+                  actor.className &&
+                  g.className.trim().toUpperCase() === actor.className.trim().toUpperCase(),
                 ) ||
                   (g.grade !== null && actor.grade !== null && g.grade === actor.grade))),
           );
@@ -448,9 +472,7 @@ export class OnlineClassService {
     }
     const roles = await this.getActorRoles(actorId);
     const isSuperAdmin = roles.includes('ADMIN');
-    const teacherIds = isSuperAdmin
-      ? Array.from(new Set(input.teacherIds ?? []))
-      : [actorId];
+    const teacherIds = isSuperAdmin ? Array.from(new Set(input.teacherIds ?? [])) : [actorId];
     const validTeachers = teacherIds.length
       ? await this.db.user.findMany({
           where: {
@@ -479,7 +501,9 @@ export class OnlineClassService {
           youtubeUrl: input.youtubeUrl?.trim() || null,
           accessMode: input.accessMode,
           allowedGrades: input.allowedGrades ?? [],
-          allowedClasses: (input.allowedClasses ?? []).map((c) => c.trim().toUpperCase()).filter(Boolean),
+          allowedClasses: (input.allowedClasses ?? [])
+            .map((c) => c.trim().toUpperCase())
+            .filter(Boolean),
           published: input.published ?? true,
         },
       });
@@ -566,7 +590,11 @@ export class OnlineClassService {
           ...(input.accessMode !== undefined ? { accessMode: input.accessMode } : {}),
           ...(input.allowedGrades !== undefined ? { allowedGrades: input.allowedGrades } : {}),
           ...(input.allowedClasses !== undefined
-            ? { allowedClasses: input.allowedClasses.map((c) => c.trim().toUpperCase()).filter(Boolean) }
+            ? {
+                allowedClasses: input.allowedClasses
+                  .map((c) => c.trim().toUpperCase())
+                  .filter(Boolean),
+              }
             : {}),
           ...(input.published !== undefined ? { published: input.published } : {}),
         },
@@ -638,8 +666,7 @@ export class OnlineClassService {
       throw new BadRequestException('Thời gian kết thúc phải sau thời gian bắt đầu.');
     }
     const autoMeetEnabled =
-      input.autoMeetEnabled ??
-      (input.meetUrl.trim().toLowerCase() === 'https://meet.google.com/new');
+      input.autoMeetEnabled ?? input.meetUrl.trim().toLowerCase() === 'https://meet.google.com/new';
     return this.db.$transaction(async (tx) => {
       const session = await tx.onlineClassSession.create({
         data: {
@@ -967,7 +994,9 @@ export class OnlineClassService {
         select: { id: true },
       });
       if (!users.length) {
-        throw new NotFoundException(`Không tìm thấy học sinh nào thuộc lớp "${input.className.trim()}".`);
+        throw new NotFoundException(
+          `Không tìm thấy học sinh nào thuộc lớp "${input.className.trim()}".`,
+        );
       }
     } else if (input.grade !== undefined) {
       users = await this.db.user.findMany({
@@ -978,7 +1007,9 @@ export class OnlineClassService {
         throw new NotFoundException(`Không tìm thấy học sinh nào thuộc khối ${input.grade}.`);
       }
     } else {
-      throw new BadRequestException('Vui lòng nhập tên đăng nhập, lớp hoặc khối học sinh cần thêm.');
+      throw new BadRequestException(
+        'Vui lòng nhập tên đăng nhập, lớp hoặc khối học sinh cần thêm.',
+      );
     }
 
     const targetUserIds = users.map((u) => u.id);
@@ -1012,7 +1043,24 @@ export class OnlineClassService {
       return created;
     });
 
-    return { addedCount: result.count, matchedCount: users.length };
+    let googleSync: ClassGoogleAccessGrantResult | undefined;
+    if (this.google && targetUserIds.length > 0) {
+      try {
+        googleSync = await this.google.grantClassGoogleAccessForUsers(
+          actorId,
+          classId,
+          targetUserIds,
+        );
+      } catch {
+        // Never fail DB member addition if external Google sync hits transient error
+      }
+    }
+
+    return {
+      addedCount: result.count,
+      matchedCount: users.length,
+      ...(googleSync ? { googleSync } : {}),
+    };
   }
 
   async removeMember(actorId: string, classId: string, userId: string) {
@@ -1038,6 +1086,9 @@ export class OnlineClassService {
         },
       });
     });
+    if (this.google) {
+      void this.google.syncUpcomingMeetSessionsForClass(actorId, classId).catch(() => {});
+    }
     return { deleted: true };
   }
 
@@ -1290,11 +1341,7 @@ export class OnlineClassService {
     const memberIdSet = new Set<string>();
     for (const m of members) {
       memberIdSet.add(m.user.id);
-      if (
-        m.user.active &&
-        !m.user.roles.includes('ADMIN') &&
-        !m.user.roles.includes('TEACHER')
-      ) {
+      if (m.user.active && !m.user.roles.includes('ADMIN') && !m.user.roles.includes('TEACHER')) {
         rosterMap.set(m.user.id, m.user);
       }
     }
@@ -1428,9 +1475,7 @@ export class OnlineClassService {
     const partialCount = items.filter((i) => i.status === 'PARTIAL').length;
     const excusedCount = items.filter((i) => i.status === 'EXCUSED').length;
     const absentCount = items.filter((i) => i.status === 'ABSENT').length;
-    const attendanceRate = items.length
-      ? Math.round((presentCount / items.length) * 1000) / 10
-      : 0;
+    const attendanceRate = items.length ? Math.round((presentCount / items.length) * 1000) / 10 : 0;
 
     return {
       session: {
@@ -1485,7 +1530,12 @@ export class OnlineClassService {
         className: true,
       },
     });
-    if (!student || !student.active || student.roles.includes('ADMIN') || student.roles.includes('TEACHER')) {
+    if (
+      !student ||
+      !student.active ||
+      student.roles.includes('ADMIN') ||
+      student.roles.includes('TEACHER')
+    ) {
       throw new NotFoundException('Không tìm thấy tài khoản học sinh hợp lệ.');
     }
     const [clsMeta, isMember] = await Promise.all([
@@ -1574,7 +1624,12 @@ export class OnlineClassService {
         className: true,
       },
     });
-    if (!student || !student.active || student.roles.includes('ADMIN') || student.roles.includes('TEACHER')) {
+    if (
+      !student ||
+      !student.active ||
+      student.roles.includes('ADMIN') ||
+      student.roles.includes('TEACHER')
+    ) {
       throw new NotFoundException('Không tìm thấy học sinh hợp lệ.');
     }
     const [clsMeta, isMember] = await Promise.all([

@@ -1,0 +1,44 @@
+# Cluster overlay for VPS #1 (Primary Data + App Node 1 — WireGuard IP 10.66.0.1)
+# Usage:
+#   docker compose -f infrastructure/deploy/compose.yml \
+#     -f infrastructure/deploy/compose.cluster-primary.yml \
+#     --env-file /opt/thi-tmkhiem/production.env up -d
+services:
+  db:
+    command:
+      [
+        postgres,
+        -c,
+        shared_buffers=96MB,
+        -c,
+        work_mem=4MB,
+        -c,
+        maintenance_work_mem=32MB,
+        -c,
+        max_connections=50,
+        -c,
+        listen_addresses=*,
+        -c,
+        wal_level=replica,
+        -c,
+        max_wal_senders=4,
+        -c,
+        max_replication_slots=4,
+        -c,
+        wal_keep_size=128MB,
+        -c,
+        hot_standby=on,
+      ]
+    ports:
+      - '10.66.0.1:5432:5432'
+  redis:
+    ports:
+      - '10.66.0.1:6379:6379'
+  api:
+    environment:
+      DISABLE_BACKGROUND_SCHEDULERS: 'false'
+    ports:
+      - '10.66.0.1:4100:4000'
+  web:
+    ports:
+      - '10.66.0.1:3100:3000'

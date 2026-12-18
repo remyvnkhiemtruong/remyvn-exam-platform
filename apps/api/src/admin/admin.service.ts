@@ -5,9 +5,11 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
+import { GoogleService, type ClassGoogleAccessGrantResult } from '../google/google.service.ts';
 import { buildCsvDocument } from '../common/csv.ts';
 import { createSeededRng, generateReadableSeed, seededShuffle } from '../common/prng.ts';
 import {
@@ -64,7 +66,10 @@ function summarizeStudentAnswer(q: Question, value: unknown): string {
   if (q.kind === 'TRUE_FALSE' && Array.isArray(value)) {
     const letters = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     return value
-      .map((v, idx) => `${letters[idx] ?? String(idx + 1)}: ${v === true ? 'Đ' : v === false ? 'S' : '—'}`)
+      .map(
+        (v, idx) =>
+          `${letters[idx] ?? String(idx + 1)}: ${v === true ? 'Đ' : v === false ? 'S' : '—'}`,
+      )
       .join(', ');
   }
   if (q.kind === 'MATCHING' && Array.isArray(value)) {
@@ -124,7 +129,9 @@ export function validateAndCanonicalizeRubric(
       );
     }
     if (seenIds.has(item.criterionId)) {
-      throw new BadRequestException(`Tiêu chí "${item.criterionId}" ở Câu ${q.number} bị trùng lặp.`);
+      throw new BadRequestException(
+        `Tiêu chí "${item.criterionId}" ở Câu ${q.number} bị trùng lặp.`,
+      );
     }
     seenIds.add(item.criterionId);
     const lvl = crit.levels.find((l) => l.level === item.level);
@@ -171,7 +178,10 @@ export function validateAndCanonicalizeRubric(
   };
 }
 
-const KIND_DEFAULT_TITLE: Record<QuestionKind, { title: string; instruction: string; points: number }> = {
+const KIND_DEFAULT_TITLE: Record<
+  QuestionKind,
+  { title: string; instruction: string; points: number }
+> = {
   TRUE_FALSE: {
     title: 'Phần I. Câu trắc nghiệm đúng sai',
     instruction: 'Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.',
@@ -364,7 +374,10 @@ function assertValidBankQuestion(input: BankQuestionInput, label = 'Câu hỏi')
 
 @Injectable()
 export class AdminService {
-  constructor(@Inject(DbService) private db: DbService) {}
+  constructor(
+    @Inject(DbService) private db: DbService,
+    @Optional() @Inject(GoogleService) private readonly google?: GoogleService,
+  ) {}
 
   private async teacherScopedClassIds(actorId: string): Promise<string[]> {
     const rows = await this.db.onlineClassTeacher.findMany({
@@ -374,7 +387,9 @@ export class AdminService {
     return rows.map((r) => r.classId);
   }
 
-  private async teacherScopedAttemptWhere(actorId: string): Promise<Prisma.ExamAttemptWhereInput | null> {
+  private async teacherScopedAttemptWhere(
+    actorId: string,
+  ): Promise<Prisma.ExamAttemptWhereInput | null> {
     const classIds = await this.teacherScopedClassIds(actorId);
     if (classIds.length === 0) return null;
     const contests = await this.db.contest.findMany({
@@ -430,7 +445,9 @@ export class AdminService {
       `),
     ]);
     const publishedByType = new Map(publishedExamGroups.map((g) => [g.typeCode, g._count._all]));
-    const activeContestsByType = new Map(activeContestRows.map((r) => [r.typeCode, Number(r.count)]));
+    const activeContestsByType = new Map(
+      activeContestRows.map((r) => [r.typeCode, Number(r.count)]),
+    );
     return {
       items: rows.map((r) => {
         const m = (r.manifest ?? {}) as { name?: string; fullName?: string; slug?: string };
@@ -527,9 +544,13 @@ export class AdminService {
       }),
       this.db.exam.count(),
       this.db.exam.count({ where: { published: true } }),
-      teacherAttemptWhere ? this.db.examAttempt.count({ where: teacherAttemptWhere }) : Promise.resolve(0),
       teacherAttemptWhere
-        ? this.db.examAttempt.count({ where: { AND: [teacherAttemptWhere, { status: 'IN_PROGRESS' }] } })
+        ? this.db.examAttempt.count({ where: teacherAttemptWhere })
+        : Promise.resolve(0),
+      teacherAttemptWhere
+        ? this.db.examAttempt.count({
+            where: { AND: [teacherAttemptWhere, { status: 'IN_PROGRESS' }] },
+          })
         : Promise.resolve(0),
       this.db.questionBankItem.count({ where: { active: true } }),
       this.db.questionBankItem.groupBy({
@@ -713,7 +734,13 @@ export class AdminService {
 
     const classMap = new Map<
       string,
-      { className: string; grade: number | null; total: number; allowed: number; globalAllowed: number }
+      {
+        className: string;
+        grade: number | null;
+        total: number;
+        allowed: number;
+        globalAllowed: number;
+      }
     >();
     const gradeMap = new Map<
       number,
@@ -731,7 +758,12 @@ export class AdminService {
       allowedStudents += rowAllowed;
       globalAllowedStudents += rowGlobalAllowed;
       if (s.grade !== null) {
-        const g = gradeMap.get(s.grade) ?? { grade: s.grade, total: 0, allowed: 0, globalAllowed: 0 };
+        const g = gradeMap.get(s.grade) ?? {
+          grade: s.grade,
+          total: 0,
+          allowed: 0,
+          globalAllowed: 0,
+        };
         g.total += rowTotal;
         g.allowed += rowAllowed;
         g.globalAllowed += rowGlobalAllowed;
@@ -935,7 +967,9 @@ export class AdminService {
     const isAdmin = actorRoles.includes('ADMIN');
     const dedupRoles = [...new Set(input.roles)];
     if (!isAdmin && (dedupRoles.includes('ADMIN') || dedupRoles.includes('TEACHER'))) {
-      throw new ForbiddenException('Chỉ quản trị viên mới có quyền tạo tài khoản quản trị hoặc giáo viên.');
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền tạo tài khoản quản trị hoặc giáo viên.',
+      );
     }
     if (
       !isAdmin &&
@@ -960,7 +994,9 @@ export class AdminService {
         select: { id: true },
       });
       if (!teachesClass) {
-        throw new ForbiddenException('Bạn chỉ có thể thêm học sinh vào lớp học trực tuyến do mình phụ trách.');
+        throw new ForbiddenException(
+          'Bạn chỉ có thể thêm học sinh vào lớp học trực tuyến do mình phụ trách.',
+        );
       }
     } else if (targetClassId) {
       const cls = await this.db.onlineClass.findUnique({
@@ -978,8 +1014,8 @@ export class AdminService {
     const passwordHash = await hashPassword(input.password);
     const examAccess = isAdmin ? (input.examAccess ?? !dedupRoles.includes('STUDENT')) : false;
     const grade = isAdmin ? (input.grade ?? null) : null;
-    const className = isAdmin ? (input.className?.trim() || null) : null;
-    const note = isAdmin ? (input.note?.trim() || null) : null;
+    const className = isAdmin ? input.className?.trim() || null : null;
+    const note = isAdmin ? input.note?.trim() || null : null;
     try {
       const created = await this.db.$transaction(async (tx) => {
         const user = await tx.user.create({
@@ -1307,7 +1343,13 @@ export class AdminService {
   }
 
   async listExams(
-    query: { type?: string; subject?: string; published?: string; lifecycleStatus?: string; q?: string },
+    query: {
+      type?: string;
+      subject?: string;
+      published?: string;
+      lifecycleStatus?: string;
+      q?: string;
+    },
     actorRoles: string[],
   ) {
     const isAdmin = actorRoles.includes('ADMIN');
@@ -1387,8 +1429,12 @@ export class AdminService {
         : Promise.resolve([]),
     ]);
 
-    const questionCountByVersion = new Map(questionCountRows.map((r) => [r.id, Number(r.questionCount)]));
-    const attemptCountByExam = new Map(attemptCountRows.map((r) => [r.examId, Number(r.attemptCount)]));
+    const questionCountByVersion = new Map(
+      questionCountRows.map((r) => [r.id, Number(r.questionCount)]),
+    );
+    const attemptCountByExam = new Map(
+      attemptCountRows.map((r) => [r.examId, Number(r.attemptCount)]),
+    );
 
     return {
       items: exams.map((e) => {
@@ -1443,7 +1489,9 @@ export class AdminService {
     if (!existing) throw new NotFoundException('Không tìm thấy đề thi.');
     const isAdmin = actorRoles.includes('ADMIN');
     if (!isAdmin && (existing.kind === 'OFFICIAL' || existing.kind === 'INTERNAL')) {
-      throw new ForbiddenException('Chỉ quản trị viên mới có quyền chỉnh sửa đề thi chính thức hoặc nội bộ.');
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền chỉnh sửa đề thi chính thức hoặc nội bộ.',
+      );
     }
     if (!isAdmin && (existing.published || existing.lifecycleStatus !== 'DRAFT')) {
       throw new ForbiddenException(
@@ -1451,7 +1499,9 @@ export class AdminService {
       );
     }
     if (!isAdmin && (input.kind === 'OFFICIAL' || input.kind === 'INTERNAL')) {
-      throw new ForbiddenException('Chỉ quản trị viên mới có quyền chuyển đề sang loại chính thức hoặc nội bộ.');
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền chuyển đề sang loại chính thức hoặc nội bộ.',
+      );
     }
     if (
       !isAdmin &&
@@ -1582,7 +1632,12 @@ export class AdminService {
     const page = Math.max(1, query.page);
     const pageSize = Math.max(1, Math.min(query.pageSize, 200));
     const filter = query.filter ?? 'ALL';
-    const baseWhere = await this.buildAttemptsScopeWhere(actorId, actorRoles, query.examId, query.q);
+    const baseWhere = await this.buildAttemptsScopeWhere(
+      actorId,
+      actorRoles,
+      query.examId,
+      query.q,
+    );
     if (!baseWhere) {
       return {
         items: [],
@@ -1698,7 +1753,11 @@ export class AdminService {
     pageSize: number;
   }) {
     const activeFilter =
-      query.status === 'ARCHIVED' ? { active: false } : query.status === 'ALL' ? {} : { active: true };
+      query.status === 'ARCHIVED'
+        ? { active: false }
+        : query.status === 'ALL'
+          ? {}
+          : { active: true };
     const where: Prisma.QuestionBankItemWhereInput = {
       ...activeFilter,
       ...(query.type ? { typeCode: query.type } : {}),
@@ -1893,7 +1952,8 @@ export class AdminService {
           : (input.statements ?? undefined),
       options:
         input.options === undefined
-          ? ((existing.options as unknown as { id: string; content: RichContent }[] | null) ?? undefined)
+          ? ((existing.options as unknown as { id: string; content: RichContent }[] | null) ??
+            undefined)
           : (input.options ?? undefined),
       items:
         input.items === undefined
@@ -1901,8 +1961,10 @@ export class AdminService {
           : (input.items ?? undefined),
       input:
         input.input === undefined
-          ? ((existing.input as unknown as { kind: 'TEXT' | 'NUMBER' | 'AUDIO'; maxLength: number } | null) ??
-            undefined)
+          ? ((existing.input as unknown as {
+              kind: 'TEXT' | 'NUMBER' | 'AUDIO';
+              maxLength: number;
+            } | null) ?? undefined)
           : (input.input ?? undefined),
       maxPoints: input.maxPoints ?? existing.maxPoints,
       solution: input.solution ?? (existing.solution as unknown as Solution),
@@ -1974,7 +2036,9 @@ export class AdminService {
     for (const [idx, item] of items.entries()) {
       const subj = subjectBySlug.get(item.subjectSlug);
       if (!subj) {
-        throw new BadRequestException(`Câu #${idx + 1}: không tìm thấy môn học "${item.subjectSlug}".`);
+        throw new BadRequestException(
+          `Câu #${idx + 1}: không tìm thấy môn học "${item.subjectSlug}".`,
+        );
       }
       if (subj.typeCode !== item.typeCode.toUpperCase()) {
         throw new BadRequestException(
@@ -2051,7 +2115,8 @@ export class AdminService {
     });
     const seen = new Set(
       existingItems.map(
-        (x) => `${x.subjectSlug}::${x.kind}::${((x.prompt as Partial<RichContent>)?.text ?? '').trim()}`,
+        (x) =>
+          `${x.subjectSlug}::${x.kind}::${((x.prompt as Partial<RichContent>)?.text ?? '').trim()}`,
       ),
     );
 
@@ -2090,7 +2155,8 @@ export class AdminService {
                 typeCode: exam.typeCode,
                 subjectSlug: exam.subjectSlug,
                 kind: q.kind,
-                difficulty: exam.difficulty === 'MEDIUM' ? 'STANDARD' : (exam.difficulty || 'STANDARD'),
+                difficulty:
+                  exam.difficulty === 'MEDIUM' ? 'STANDARD' : exam.difficulty || 'STANDARD',
                 topic: exam.title,
                 tags: ['synced-from-exam'],
                 prompt: json(q.prompt),
@@ -2123,7 +2189,9 @@ export class AdminService {
   async importExam(actorId: string, actorRoles: string[], input: ImportExamInput) {
     const isAdmin = actorRoles.includes('ADMIN');
     if (!isAdmin && (input.kind === 'OFFICIAL' || input.kind === 'INTERNAL')) {
-      throw new ForbiddenException('Chỉ quản trị viên mới có quyền tạo đề thi chính thức hoặc nội bộ.');
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền tạo đề thi chính thức hoặc nội bộ.',
+      );
     }
     const published = isAdmin ? Boolean(input.published) : false;
     const subject = await this.db.subject.findUnique({ where: { slug: input.subjectSlug } });
@@ -2240,10 +2308,10 @@ export class AdminService {
     }
 
     const totalPoints = round2(
-      [
-        ...paper.questions,
-        ...(paper.sectioned?.branches[0]?.questions ?? []),
-      ].reduce((s, q) => s + (q.isPilot ? 0 : q.maxPoints), 0),
+      [...paper.questions, ...(paper.sectioned?.branches[0]?.questions ?? [])].reduce(
+        (s, q) => s + (q.isPilot ? 0 : q.maxPoints),
+        0,
+      ),
     );
 
     const bankRowsToCreate: Prisma.QuestionBankItemCreateManyInput[] = [];
@@ -2364,7 +2432,9 @@ export class AdminService {
 
     const activeRules = input.blueprint.filter((r) => r.count > 0);
     if (!activeRules.length) {
-      throw new BadRequestException('Ma trận sinh đề phải có ít nhất 1 dạng câu hỏi với số lượng > 0.');
+      throw new BadRequestException(
+        'Ma trận sinh đề phải có ít nhất 1 dạng câu hỏi với số lượng > 0.',
+      );
     }
     const totalRequested = activeRules.reduce((sum, r) => sum + r.count, 0);
     if (totalRequested > 200) {
@@ -2383,7 +2453,9 @@ export class AdminService {
             subjectSlug: input.subjectSlug,
             kind: rule.kind,
             ...difficultyWhere(rule.difficulty),
-            ...(rule.topic?.trim() ? { topic: { contains: rule.topic.trim(), mode: 'insensitive' } } : {}),
+            ...(rule.topic?.trim()
+              ? { topic: { contains: rule.topic.trim(), mode: 'insensitive' } }
+              : {}),
           },
           select: { id: true },
           orderBy: { id: 'asc' },
@@ -2471,19 +2543,26 @@ export class AdminService {
       async (tx) => {
         const createdList = [];
         for (const variant of variants) {
-          const title =
-            variantCount > 1 ? `${input.title} – Mã đề ${variant.code}` : input.title;
-          const created = await this.persistGeneratedExam(tx, actorId, input, published, subject, scoringRule, {
-            title,
-            paper: variant.paper,
-            answerKey: variant.answerKey,
-            totalPoints: variant.totalPoints,
-            questionCount: variant.questionCount,
-            variantCode: variantCount > 1 ? variant.code : null,
-            groupTag,
-            seed,
-            blueprint: blueprintSummary,
-          });
+          const title = variantCount > 1 ? `${input.title} – Mã đề ${variant.code}` : input.title;
+          const created = await this.persistGeneratedExam(
+            tx,
+            actorId,
+            input,
+            published,
+            subject,
+            scoringRule,
+            {
+              title,
+              paper: variant.paper,
+              answerKey: variant.answerKey,
+              totalPoints: variant.totalPoints,
+              questionCount: variant.questionCount,
+              variantCode: variantCount > 1 ? variant.code : null,
+              groupTag,
+              seed,
+              blueprint: blueprintSummary,
+            },
+          );
           createdList.push({ ...created, variantCode: variantCount > 1 ? variant.code : null });
         }
         return createdList;
@@ -2510,16 +2589,19 @@ export class AdminService {
 
   private buildGeneratedPaper(
     activeRules: GenerateExamInput['blueprint'],
-    picks: Map<number, Array<{
-      kind: string;
-      prompt: unknown;
-      statements: unknown;
-      options: unknown;
-      items: unknown;
-      input: unknown;
-      solution: unknown;
-      maxPoints: number;
-    }>>,
+    picks: Map<
+      number,
+      Array<{
+        kind: string;
+        prompt: unknown;
+        statements: unknown;
+        options: unknown;
+        items: unknown;
+        input: unknown;
+        solution: unknown;
+        maxPoints: number;
+      }>
+    >,
     scoringRule: ReturnType<typeof getScoringRuleForExam>,
     typeCode: string,
     shuffleQuestionOrder: boolean,
@@ -2690,11 +2772,7 @@ export class AdminService {
     };
   }
 
-  private async assertCanGradeAttempt(
-    attemptId: string,
-    actorId: string,
-    actorRoles: string[],
-  ) {
+  private async assertCanGradeAttempt(attemptId: string, actorId: string, actorRoles: string[]) {
     if (actorRoles.includes('ADMIN')) return;
     const teacherWhere = await this.teacherScopedAttemptWhere(actorId);
     if (!teacherWhere) {
@@ -2705,7 +2783,9 @@ export class AdminService {
       select: { id: true },
     });
     if (!allowed) {
-      throw new ForbiddenException('Giáo viên chỉ được chấm bài thuộc lớp học trực tuyến do mình phụ trách.');
+      throw new ForbiddenException(
+        'Giáo viên chỉ được chấm bài thuộc lớp học trực tuyến do mình phụ trách.',
+      );
     }
   }
 
@@ -2732,7 +2812,10 @@ export class AdminService {
       : rawPaper;
     const answerKey = (attempt.version.answerKey ?? {}) as unknown as AnswerKey;
     const passageById = new Map((activePaper.passages ?? []).map((p) => [p.id, p]));
-    const answers = (attempt.answers ?? {}) as Record<string, { value: unknown; flagged?: boolean }>;
+    const answers = (attempt.answers ?? {}) as Record<
+      string,
+      { value: unknown; flagged?: boolean }
+    >;
     const grade = (attempt.grade ?? null) as (Grade & { gradeRevision?: number }) | null;
 
     const essayQuestions = (activePaper.questions ?? [])
@@ -2908,7 +2991,9 @@ export class AdminService {
       for (const [qId, val] of Object.entries(scores)) {
         const q = essayMap.get(qId);
         if (!q) {
-          throw new BadRequestException(`Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`);
+          throw new BadRequestException(
+            `Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`,
+          );
         }
         if (!Number.isFinite(val) || val < 0 || val > q.maxPoints) {
           throw new BadRequestException(
@@ -2919,14 +3004,18 @@ export class AdminService {
       }
       for (const qId of Object.keys(comments)) {
         if (!essayMap.has(qId)) {
-          throw new BadRequestException(`Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`);
+          throw new BadRequestException(
+            `Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`,
+          );
         }
       }
       const canonicalRubrics: Record<string, EssayRubricRecord | null> = {};
       for (const [qId, rb] of Object.entries(rubrics)) {
         const q = essayMap.get(qId);
         if (!q) {
-          throw new BadRequestException(`Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`);
+          throw new BadRequestException(
+            `Câu hỏi "${qId}" không phải câu tự luận tính điểm của đề này.`,
+          );
         }
         if (rb === null) {
           canonicalRubrics[qId] = null;
@@ -2984,7 +3073,9 @@ export class AdminService {
       const rubricChanged = Object.keys(roundedScores).some((qId) => {
         const prevItem = grade.questions.find((gq) => gq.questionId === qId);
         const nextItem = nextQuestions.find((gq) => gq.questionId === qId);
-        return JSON.stringify(prevItem?.rubric ?? null) !== JSON.stringify(nextItem?.rubric ?? null);
+        return (
+          JSON.stringify(prevItem?.rubric ?? null) !== JSON.stringify(nextItem?.rubric ?? null)
+        );
       });
 
       const pendingManual = nextQuestions.some((gq) => gq.points === null);
@@ -3098,7 +3189,8 @@ export class AdminService {
           topic: src.topic ? `${src.topic} (Bản sao)` : 'Bản sao',
           tags: src.tags,
           prompt: src.prompt as Prisma.InputJsonValue,
-          statements: src.statements === null ? Prisma.JsonNull : (src.statements as Prisma.InputJsonValue),
+          statements:
+            src.statements === null ? Prisma.JsonNull : (src.statements as Prisma.InputJsonValue),
           options: src.options === null ? Prisma.JsonNull : (src.options as Prisma.InputJsonValue),
           items: src.items === null ? Prisma.JsonNull : (src.items as Prisma.InputJsonValue),
           input: src.input === null ? Prisma.JsonNull : (src.input as Prisma.InputJsonValue),
@@ -3261,7 +3353,9 @@ export class AdminService {
     const versionIds = [...new Set(collected.map((a) => a.versionId))];
     const essayIdsByVersion = new Map<string, Set<string>>();
     if (versionIds.length > 0) {
-      const essayMetaRows = await this.db.$queryRaw<Array<{ versionId: string; questionId: string }>>(
+      const essayMetaRows = await this.db.$queryRaw<
+        Array<{ versionId: string; questionId: string }>
+      >(
         Prisma.sql`
           SELECT v."id" AS "versionId", q->>'id' AS "questionId"
           FROM "ExamVersion" v,
@@ -3422,11 +3516,7 @@ export class AdminService {
     }
 
     const current = (exam.lifecycleStatus || (exam.published ? 'PUBLISHED' : 'DRAFT')) as
-      | 'DRAFT'
-      | 'REVIEW'
-      | 'APPROVED'
-      | 'PUBLISHED'
-      | 'ARCHIVED';
+      'DRAFT' | 'REVIEW' | 'APPROVED' | 'PUBLISHED' | 'ARCHIVED';
     const ALLOWED: Record<string, string[]> = {
       DRAFT: ['REVIEW', 'PUBLISHED', 'ARCHIVED'],
       REVIEW: ['APPROVED', 'DRAFT', 'ARCHIVED'],
@@ -3461,12 +3551,20 @@ export class AdminService {
           userId: actorId,
           event: 'ADMIN_EXAM_LIFECYCLE_CHANGED',
           resourceId: examId,
-          metadata: { from: current, to: targetStatus, ...(note?.trim() ? { note: note.trim() } : {}) },
+          metadata: {
+            from: current,
+            to: targetStatus,
+            ...(note?.trim() ? { note: note.trim() } : {}),
+          },
         },
       });
       return next;
     });
-    return { id: updated.id, lifecycleStatus: updated.lifecycleStatus, published: updated.published };
+    return {
+      id: updated.id,
+      lifecycleStatus: updated.lifecycleStatus,
+      published: updated.published,
+    };
   }
 
   async cloneExam(actorId: string, actorRoles: string[], examId: string) {
@@ -3477,7 +3575,9 @@ export class AdminService {
     });
     if (!src || !src.versions[0]) throw new NotFoundException('Không tìm thấy đề thi để nhân bản.');
     if (!isAdmin && (src.kind === 'OFFICIAL' || src.kind === 'INTERNAL')) {
-      throw new ForbiddenException('Chỉ quản trị viên mới có quyền nhân bản đề thi chính thức hoặc nội bộ.');
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền nhân bản đề thi chính thức hoặc nội bộ.',
+      );
     }
     if (!isAdmin && !src.published) {
       throw new ForbiddenException('Giáo viên chỉ có thể nhân bản các đề thi đã xuất bản.');
@@ -3534,7 +3634,9 @@ export class AdminService {
     });
     if (!src || !src.versions[0]) throw new NotFoundException('Không tìm thấy đề thi.');
     if (!isAdmin && (src.kind === 'OFFICIAL' || src.kind === 'INTERNAL')) {
-      throw new ForbiddenException('Chỉ quản trị viên mới có quyền xuất đề thi chính thức hoặc nội bộ.');
+      throw new ForbiddenException(
+        'Chỉ quản trị viên mới có quyền xuất đề thi chính thức hoặc nội bộ.',
+      );
     }
     if (!isAdmin && !src.published) {
       throw new ForbiddenException('Giáo viên chỉ có thể xuất các đề thi đã xuất bản.');
@@ -3810,7 +3912,8 @@ export class AdminService {
   async deleteRosterItem(actorId: string, id: string) {
     return this.db.$transaction(async (tx) => {
       const existing = await tx.studentRoster.findUnique({ where: { id } });
-      if (!existing) throw new NotFoundException('Không tìm thấy học sinh trong danh sách tra cứu.');
+      if (!existing)
+        throw new NotFoundException('Không tìm thấy học sinh trong danh sách tra cứu.');
       if (existing.claimedUserId) {
         throw new BadRequestException(
           'Học sinh này đã kích hoạt tài khoản, không thể xóa khỏi danh sách tra cứu.',
@@ -3894,18 +3997,18 @@ export class AdminService {
     };
   }
 
-  async reviewEnrollmentRequest(
+  private async executeEnrollmentReviewTx(
     actorId: string,
     actorRoles: string[],
     requestId: string,
     decision: 'APPROVE' | 'REJECT',
     note?: string,
-  ) {
+  ): Promise<{ id: string; status: 'APPROVED' | 'REJECTED'; classId: string; userId: string }> {
     const isAdmin = actorRoles.includes('ADMIN');
-    const nextStatus = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    const nextStatus: 'APPROVED' | 'REJECTED' = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
     const trimmedNote = note?.trim() ?? '';
 
-    await this.db.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx) => {
       const reqRow = await tx.classEnrollmentRequest.findUnique({
         where: { id: requestId },
         include: {
@@ -3929,17 +4032,22 @@ export class AdminService {
       if (decision === 'APPROVE') {
         const freshUser = await tx.user.findUnique({
           where: { id: reqRow.userId },
-          select: { active: true, googleAccountId: true },
+          select: { active: true, googleAccountId: true, googleEmail: true },
         });
         if (!freshUser?.active) {
-          throw new BadRequestException('Tài khoản học sinh này đang bị khóa, không thể duyệt vào lớp.');
+          throw new BadRequestException(
+            'Tài khoản học sinh này đang bị khóa, không thể duyệt vào lớp.',
+          );
         }
         const googleConfigured = Boolean(
           process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim(),
         );
-        if (googleConfigured && !freshUser.googleAccountId) {
+        if (
+          googleConfigured &&
+          (!freshUser.googleAccountId?.trim() || !freshUser.googleEmail?.trim())
+        ) {
           throw new BadRequestException(
-            'Học sinh chưa liên kết tài khoản Google. Chỉ phê duyệt vào lớp sau khi học sinh hoàn tất liên kết Google.',
+            'Học sinh chưa liên kết tài khoản Google hợp lệ. Chỉ phê duyệt vào lớp và cấp quyền video/Meet sau khi học sinh hoàn tất liên kết Google.',
           );
         }
       }
@@ -3968,7 +4076,7 @@ export class AdminService {
             userId: reqRow.userId,
             type: 'CLASS_ENROLLED',
             title: `Bạn đã được duyệt vào ${reqRow.onlineClass.title}`,
-            body: 'Bạn đã có thể xem lịch học trực tuyến, liên kết Google Meet và các kỳ thi của lớp.',
+            body: 'Bạn đã có thể xem lịch học trực tuyến, video bài giảng, liên kết Google Meet và các kỳ thi của lớp.',
             href: '/online-class',
           },
         });
@@ -3978,7 +4086,8 @@ export class AdminService {
             userId: reqRow.userId,
             type: 'SYSTEM',
             title: `Yêu cầu vào ${reqRow.onlineClass.title} chưa được duyệt`,
-            body: trimmedNote || 'Vui lòng liên hệ giáo viên hoặc quản trị viên để biết thêm chi tiết.',
+            body:
+              trimmedNote || 'Vui lòng liên hệ giáo viên hoặc quản trị viên để biết thêm chi tiết.',
             href: '/student',
           },
         });
@@ -3986,10 +4095,7 @@ export class AdminService {
       await tx.auditLog.create({
         data: {
           userId: actorId,
-          event:
-            decision === 'APPROVE'
-              ? 'ADMIN_ENROLLMENT_APPROVED'
-              : 'ADMIN_ENROLLMENT_REJECTED',
+          event: decision === 'APPROVE' ? 'ADMIN_ENROLLMENT_APPROVED' : 'ADMIN_ENROLLMENT_REJECTED',
           resourceId: requestId,
           metadata: {
             studentId: reqRow.userId,
@@ -4000,8 +4106,59 @@ export class AdminService {
           },
         },
       });
+      return {
+        id: requestId,
+        status: nextStatus,
+        classId: reqRow.classId,
+        userId: reqRow.userId,
+      };
     });
-    return { id: requestId, status: nextStatus };
+  }
+
+  async reviewEnrollmentRequest(
+    actorId: string,
+    actorRoles: string[],
+    requestId: string,
+    decision: 'APPROVE' | 'REJECT',
+    note?: string,
+  ) {
+    const result = await this.executeEnrollmentReviewTx(
+      actorId,
+      actorRoles,
+      requestId,
+      decision,
+      note,
+    );
+
+    if (decision === 'APPROVE' && this.google) {
+      let googleSync: ClassGoogleAccessGrantResult;
+      try {
+        googleSync = await this.google.grantClassGoogleAccessForUsers(actorId, result.classId, [
+          result.userId,
+        ]);
+      } catch (err) {
+        googleSync = {
+          attempted: true,
+          googleConnected: false,
+          eligibleEmails: [],
+          skippedUnlinkedUserIds: [],
+          driveVideosTotal: 0,
+          driveVideosGranted: 0,
+          driveVideosFailed: 0,
+          meetSessionsTotal: 0,
+          meetSessionsSynced: 0,
+          meetSessionsFailed: 0,
+          warnings: [
+            err instanceof Error
+              ? `Không thể tự động cấp quyền Google Drive/Meet: ${err.message}`
+              : 'Không thể tự động cấp quyền Google Drive/Meet.',
+          ],
+        };
+      }
+      return { id: result.id, status: result.status, googleSync };
+    }
+
+    return { id: result.id, status: result.status };
   }
 
   async bulkReviewEnrollmentRequests(
@@ -4028,10 +4185,16 @@ export class AdminService {
 
     const succeededIds: string[] = [];
     const failed: Array<{ id: string; reason: string }> = [];
+    const approvedByClass = new Map<string, string[]>();
     for (const reqId of uniqueIds) {
       try {
-        await this.reviewEnrollmentRequest(actorId, actorRoles, reqId, action, note);
+        const res = await this.executeEnrollmentReviewTx(actorId, actorRoles, reqId, action, note);
         succeededIds.push(reqId);
+        if (action === 'APPROVE') {
+          const list = approvedByClass.get(res.classId) ?? [];
+          list.push(res.userId);
+          approvedByClass.set(res.classId, list);
+        }
       } catch (err) {
         if (err instanceof ForbiddenException) {
           throw err;
@@ -4043,12 +4206,63 @@ export class AdminService {
       }
     }
 
+    let googleSync: ClassGoogleAccessGrantResult | undefined;
+    if (action === 'APPROVE' && this.google && approvedByClass.size > 0) {
+      const eligibleEmails = new Set<string>();
+      const skippedUnlinkedUserIds = new Set<string>();
+      const warnings: string[] = [];
+      let googleConnected = false;
+      let driveVideosTotal = 0;
+      let driveVideosGranted = 0;
+      let driveVideosFailed = 0;
+      let meetSessionsTotal = 0;
+      let meetSessionsSynced = 0;
+      let meetSessionsFailed = 0;
+
+      for (const [classId, userIds] of approvedByClass.entries()) {
+        try {
+          const grant = await this.google.grantClassGoogleAccessForUsers(actorId, classId, userIds);
+          if (grant.googleConnected) googleConnected = true;
+          for (const e of grant.eligibleEmails) eligibleEmails.add(e);
+          for (const u of grant.skippedUnlinkedUserIds) skippedUnlinkedUserIds.add(u);
+          driveVideosTotal += grant.driveVideosTotal;
+          driveVideosGranted += grant.driveVideosGranted;
+          driveVideosFailed += grant.driveVideosFailed;
+          meetSessionsTotal += grant.meetSessionsTotal;
+          meetSessionsSynced += grant.meetSessionsSynced;
+          meetSessionsFailed += grant.meetSessionsFailed;
+          warnings.push(...grant.warnings);
+        } catch (err) {
+          warnings.push(
+            err instanceof Error
+              ? `Lỗi đồng bộ Google Drive/Meet: ${err.message}`
+              : 'Lỗi đồng bộ Google Drive/Meet.',
+          );
+        }
+      }
+
+      googleSync = {
+        attempted: true,
+        googleConnected,
+        eligibleEmails: Array.from(eligibleEmails),
+        skippedUnlinkedUserIds: Array.from(skippedUnlinkedUserIds),
+        driveVideosTotal,
+        driveVideosGranted,
+        driveVideosFailed,
+        meetSessionsTotal,
+        meetSessionsSynced,
+        meetSessionsFailed,
+        warnings: Array.from(new Set(warnings)),
+      };
+    }
+
     return {
       action,
       processed: succeededIds.length,
       skipped: failed.length,
       succeededIds,
       failed,
+      ...(googleSync ? { googleSync } : {}),
     };
   }
 }

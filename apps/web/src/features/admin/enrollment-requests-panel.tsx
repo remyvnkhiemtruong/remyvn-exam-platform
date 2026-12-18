@@ -43,9 +43,53 @@ type RosterResponse = {
   }>;
 };
 
+type GoogleSyncSummary = {
+  attempted: boolean;
+  googleConnected: boolean;
+  eligibleEmails: string[];
+  skippedUnlinkedUserIds: string[];
+  driveVideosTotal: number;
+  driveVideosGranted: number;
+  driveVideosFailed: number;
+  meetSessionsTotal: number;
+  meetSessionsSynced: number;
+  meetSessionsFailed: number;
+  warnings: string[];
+};
+
+function formatGoogleSyncSuffix(sync?: GoogleSyncSummary): string {
+  if (!sync) return '';
+  if (!sync.attempted && sync.warnings.length > 0) {
+    return ` Lưu ý: ${sync.warnings[0]}`;
+  }
+  if (!sync.googleConnected) {
+    return sync.warnings.length > 0
+      ? ` Lưu ý: ${sync.warnings[0]}`
+      : ' (Hệ thống chưa kết nối Google Drive/Calendar quản trị).';
+  }
+  const parts: string[] = [];
+  if (sync.driveVideosTotal > 0) {
+    parts.push(`cấp quyền xem ${sync.driveVideosGranted}/${sync.driveVideosTotal} video Drive`);
+  }
+  if (sync.meetSessionsTotal > 0) {
+    parts.push(`đồng bộ ${sync.meetSessionsSynced}/${sync.meetSessionsTotal} buổi Google Meet`);
+  }
+  const emailHint =
+    sync.eligibleEmails.length === 1
+      ? ` cho ${sync.eligibleEmails[0]}`
+      : sync.eligibleEmails.length > 1
+        ? ` cho ${sync.eligibleEmails.length} email Google đã xác minh`
+        : '';
+  const summary =
+    parts.length > 0
+      ? ` Đã tự động ${parts.join(' và ')}${emailHint}.`
+      : ` Tài khoản Google${emailHint} đã sẵn sàng nhận quyền video bài giảng và Google Meet mới của lớp.`;
+  const warningText = sync.warnings.length > 0 ? ` Cảnh báo: ${sync.warnings.join(' ')}` : '';
+  return `${summary}${warningText}`;
+}
+
 type RejectTarget =
-  | { mode: 'SINGLE'; id: string; studentName: string }
-  | { mode: 'BULK'; ids: string[] };
+  { mode: 'SINGLE'; id: string; studentName: string } | { mode: 'BULK'; ids: string[] };
 
 const HEADER_TOKENS = new Set([
   'stt',
@@ -78,7 +122,10 @@ function normalizeHeaderCheck(raw: string): string {
 }
 
 function stripQuotes(cell: string): string {
-  return cell.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+  return cell
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim();
 }
 
 function parseRosterText(raw: string): {
@@ -93,9 +140,7 @@ function parseRosterText(raw: string): {
   let skipped = 0;
 
   for (const line of lines) {
-    const rawParts = line.includes('\t')
-      ? line.split('\t')
-      : line.split(/[,;|]+/);
+    const rawParts = line.includes('\t') ? line.split('\t') : line.split(/[,;|]+/);
     let parts = rawParts.map(stripQuotes).filter(Boolean);
 
     if (parts.length < 2) {
@@ -140,7 +185,9 @@ export function EnrollmentRequestsPanel({
   onChanged: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'>('PENDING');
+  const [statusFilter, setStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'>(
+    'PENDING',
+  );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [rejectTarget, setRejectTarget] = useState<RejectTarget | null>(null);
   const [rejectNote, setRejectNote] = useState('');
@@ -215,14 +262,18 @@ export function EnrollmentRequestsPanel({
     setBusy(true);
     setNotice(null);
     try {
-      await api(`/admin/enrollment-requests/${id}/approve`, {
+      const res = await api<{
+        id: string;
+        status: string;
+        googleSync?: GoogleSyncSummary;
+      }>(`/admin/enrollment-requests/${id}/approve`, {
         method: 'POST',
         body: '{}',
       });
       setSelectedIds((prev) => prev.filter((x) => x !== id));
       setNotice({
         type: 'success',
-        text: `Đã duyệt học sinh "${studentName}" vào lớp học.`,
+        text: `Đã duyệt học sinh "${studentName}" vào lớp học.${formatGoogleSyncSuffix(res.googleSync)}`,
       });
       invalidateAfterReview();
     } catch (e) {
@@ -236,7 +287,7 @@ export function EnrollmentRequestsPanel({
     if (!selectedPendingIds.length) return;
     if (
       !window.confirm(
-        `Duyệt ${selectedPendingIds.length} yêu cầu tham gia lớp học đã chọn?`,
+        `Duyệt ${selectedPendingIds.length} yêu cầu tham gia lớp học đã chọn (chỉ duyệt học sinh đã liên kết Google và tự động cấp quyền video Drive/Meet)?`,
       )
     ) {
       return;
@@ -244,24 +295,34 @@ export function EnrollmentRequestsPanel({
     setBusy(true);
     setNotice(null);
     try {
-      const res = await api<{ processed: number; skipped: number }>(
-        '/admin/enrollment-requests/bulk-review',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ids: selectedPendingIds,
-            action: 'APPROVE',
-          }),
-        },
-      );
+      const res = await api<{
+        processed: number;
+        skipped: number;
+        failed?: Array<{ id: string; reason: string }>;
+        googleSync?: GoogleSyncSummary;
+      }>('/admin/enrollment-requests/bulk-review', {
+        method: 'POST',
+        body: JSON.stringify({
+          ids: selectedPendingIds,
+          action: 'APPROVE',
+        }),
+      });
       setSelectedIds([]);
+      const firstFail = res.failed?.[0]?.reason;
+      const skippedText =
+        res.skipped > 0
+          ? ` (bỏ qua ${res.skipped} yêu cầu${firstFail ? `: ${firstFail}` : ''})`
+          : '';
       setNotice({
-        type: 'success',
-        text: `Đã duyệt ${res.processed} yêu cầu vào lớp${res.skipped > 0 ? ` (bỏ qua ${res.skipped} yêu cầu không còn ở trạng thái chờ)` : ''}.`,
+        type: res.processed > 0 ? 'success' : 'error',
+        text: `Đã duyệt ${res.processed} yêu cầu vào lớp${skippedText}.${res.processed > 0 ? formatGoogleSyncSuffix(res.googleSync) : ''}`,
       });
       invalidateAfterReview();
     } catch (e) {
-      setNotice({ type: 'error', text: e instanceof Error ? e.message : 'Duyệt hàng loạt thất bại.' });
+      setNotice({
+        type: 'error',
+        text: e instanceof Error ? e.message : 'Duyệt hàng loạt thất bại.',
+      });
     } finally {
       setBusy(false);
     }
@@ -336,7 +397,10 @@ export function EnrollmentRequestsPanel({
       setRosterText('');
       void queryClient.invalidateQueries({ queryKey: ['admin-roster'] });
     } catch (e) {
-      setNotice({ type: 'error', text: e instanceof Error ? e.message : 'Nhập danh sách thất bại.' });
+      setNotice({
+        type: 'error',
+        text: e instanceof Error ? e.message : 'Nhập danh sách thất bại.',
+      });
     } finally {
       setBusy(false);
     }
@@ -356,7 +420,10 @@ export function EnrollmentRequestsPanel({
       });
       void queryClient.invalidateQueries({ queryKey: ['admin-roster'] });
     } catch (e) {
-      setNotice({ type: 'error', text: e instanceof Error ? e.message : 'Xóa bản ghi tra cứu thất bại.' });
+      setNotice({
+        type: 'error',
+        text: e instanceof Error ? e.message : 'Xóa bản ghi tra cứu thất bại.',
+      });
     } finally {
       setBusy(false);
     }
@@ -367,7 +434,9 @@ export function EnrollmentRequestsPanel({
       <div className="admin-panel-head">
         <h2>
           Duyệt học sinh vào lớp{' '}
-          {pendingCount > 0 && <span className="admin-tag admin-tag-danger">{pendingCount} chờ duyệt</span>}
+          {pendingCount > 0 && (
+            <span className="admin-tag admin-tag-danger">{pendingCount} chờ duyệt</span>
+          )}
         </h2>
         <div className="admin-seg-control" role="tablist" aria-label="Lọc yêu cầu vào lớp">
           {(
@@ -553,8 +622,8 @@ export function EnrollmentRequestsPanel({
                             disabled={busy || !r.student.googleLinked}
                             title={
                               r.student.googleLinked
-                                ? 'Phê duyệt học sinh vào lớp'
-                                : 'Học sinh cần liên kết Google trước khi được phê duyệt'
+                                ? 'Phê duyệt vào lớp, tự động cấp quyền xem toàn bộ video Drive và Google Meet cho tài khoản Google đã liên kết'
+                                : 'Học sinh cần liên kết Google trước khi được phê duyệt và cấp quyền video/Meet'
                             }
                             onClick={() => void handleApproveSingle(r.id, r.student.fullName)}
                           >
@@ -868,13 +937,8 @@ export function EnrollmentRequestsPanel({
             >
               Hủy
             </button>
-            <button
-              type="submit"
-              className="button button-primary button-small"
-              disabled={busy}
-            >
-              <XCircle size={14} aria-hidden="true" />{' '}
-              {busy ? 'Đang xử lý...' : 'Xác nhận từ chối'}
+            <button type="submit" className="button button-primary button-small" disabled={busy}>
+              <XCircle size={14} aria-hidden="true" /> {busy ? 'Đang xử lý...' : 'Xác nhận từ chối'}
             </button>
           </div>
         </form>

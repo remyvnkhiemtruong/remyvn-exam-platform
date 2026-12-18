@@ -7,10 +7,7 @@ import {
 } from '@nestjs/common';
 import { DbService } from '../common/db.service.ts';
 import { SecurityPolicyService } from './security-policy.service.ts';
-import {
-  SecurityStoreService,
-  type PurgeExpiredSecurityResult,
-} from './security-store.service.ts';
+import { SecurityStoreService, type PurgeExpiredSecurityResult } from './security-store.service.ts';
 
 const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60_000; // Every 6 hours
 const RETENTION_BOOT_DELAY_MS = 10 * 60_000;
@@ -38,7 +35,12 @@ export class SecurityRetentionService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    if (process.env.NODE_ENV === 'test') return;
+    if (
+      process.env.NODE_ENV === 'test' ||
+      process.env.DISABLE_BACKGROUND_SCHEDULERS?.trim().toLowerCase() === 'true'
+    ) {
+      return;
+    }
     this.bootTimer = setTimeout(() => {
       void this.runScheduledSweep();
     }, RETENTION_BOOT_DELAY_MS);

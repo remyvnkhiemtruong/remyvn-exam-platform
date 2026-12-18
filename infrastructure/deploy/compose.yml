@@ -91,6 +91,7 @@ services:
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-thi.tmkhiem.id.vn}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-RemyVN Exam Platform}
       AUTH_MFA_ENCRYPTION_KEY: ${AUTH_MFA_ENCRYPTION_KEY:-}
+      DISABLE_BACKGROUND_SCHEDULERS: ${DISABLE_BACKGROUND_SCHEDULERS:-false}
       NODE_OPTIONS: --max-old-space-size=256
       UV_THREADPOOL_SIZE: '4'
     volumes: [uploads:/var/lib/exam-uploads]

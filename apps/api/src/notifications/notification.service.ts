@@ -10,11 +10,7 @@ import type { Prisma } from '@prisma/client';
 import { DbService } from '../common/db.service.ts';
 
 export type NotificationType =
-  | 'ESSAY_GRADED'
-  | 'DISCUSSION_REPLY'
-  | 'CLASS_ENROLLED'
-  | 'CONTEST_ASSIGNED'
-  | 'SYSTEM';
+  'ESSAY_GRADED' | 'DISCUSSION_REPLY' | 'CLASS_ENROLLED' | 'CONTEST_ASSIGNED' | 'SYSTEM';
 
 const CLEANUP_INTERVAL_MS = 60 * 60_000; // Hourly cleanup
 const CLEANUP_BOOT_DELAY_MS = 5 * 60_000;
@@ -33,7 +29,12 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   constructor(@Inject(DbService) private db: DbService) {}
 
   onModuleInit() {
-    if (process.env.NODE_ENV === 'test') return;
+    if (
+      process.env.NODE_ENV === 'test' ||
+      process.env.DISABLE_BACKGROUND_SCHEDULERS?.trim().toLowerCase() === 'true'
+    ) {
+      return;
+    }
     this.bootTimer = setTimeout(() => {
       void this.cleanupOldNotifications();
     }, CLEANUP_BOOT_DELAY_MS);

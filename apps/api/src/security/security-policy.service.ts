@@ -1,6 +1,17 @@
 import { isIP } from 'node:net';
-import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
+import { Redis } from 'ioredis';
 import type { SecurityPolicySnapshot } from '../../../../packages/types/src/index.ts';
+
+const REDIS_RUNTIME_POLICY_KEY = 'security:runtime_policy_overrides';
+const REDIS_POLICY_SYNC_INTERVAL_MS = 15_000;
 
 export type { SecurityPolicySnapshot };
 
@@ -242,7 +253,7 @@ function matchesLabIpRule(normalizedIp: string, rule: ParsedLabIpRule): boolean 
       const ipInt = ipv4ToBigInt(normalizedIp);
       if (ipInt === null) return false;
       const shift = BigInt(32 - rule.bits);
-      return (ipInt >> shift) === (rule.net >> shift);
+      return ipInt >> shift === rule.net >> shift;
     }
     return false;
   }
@@ -255,7 +266,7 @@ function matchesLabIpRule(normalizedIp: string, rule: ParsedLabIpRule): boolean 
       const ipInt = ipv6ToBigInt(normalizedIp);
       if (ipInt === null) return false;
       const shift = BigInt(128 - rule.bits);
-      return (ipInt >> shift) === (rule.net >> shift);
+      return ipInt >> shift === rule.net >> shift;
     }
     if (rule.kind === 'ipv6_prefix') {
       const groups = parseIpv6Groups(normalizedIp);
@@ -268,17 +279,96 @@ function matchesLabIpRule(normalizedIp: string, rule: ParsedLabIpRule): boolean 
 }
 
 @Injectable()
-export class SecurityPolicyService {
+export class SecurityPolicyService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SecurityPolicyService.name);
   private baseConfig!: SecurityPolicySnapshot;
   private runtimeOverrides: RuntimePolicyOverrides = {};
   private compiledLabRules: ParsedLabIpRule[] = [];
   private validationWarnings: string[] = [];
+  private redis: Redis | null = null;
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(
-    @Optional() @Inject(SECURITY_POLICY_ENV) env: NodeJS.ProcessEnv = process.env,
-  ) {
+  constructor(@Optional() @Inject(SECURITY_POLICY_ENV) env: NodeJS.ProcessEnv = process.env) {
     this.reloadFromEnv(env);
+    if (env.NODE_ENV !== 'test' && env.REDIS_URL?.trim()) {
+      this.redis = new Redis(env.REDIS_URL.trim(), {
+        lazyConnect: true,
+        maxRetriesPerRequest: 0,
+        connectTimeout: 1500,
+        commandTimeout: 1500,
+        enableOfflineQueue: false,
+        retryStrategy: (times) => Math.min(times * 500, 10_000),
+      });
+      this.redis.on('error', () => undefined);
+    }
+  }
+
+  onModuleInit() {
+    if (!this.redis) return;
+    void this.syncRuntimeOverridesFromRedis();
+    this.syncTimer = setInterval(() => {
+      void this.syncRuntimeOverridesFromRedis();
+    }, REDIS_POLICY_SYNC_INTERVAL_MS);
+    this.syncTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+    if (this.redis) {
+      const r = this.redis;
+      this.redis = null;
+      if (r.status === 'wait' || r.status === 'end') {
+        r.disconnect();
+      } else {
+        void r.quit().catch(() => r.disconnect());
+      }
+    }
+  }
+
+  private async syncRuntimeOverridesFromRedis(): Promise<void> {
+    if (!this.redis) return;
+    try {
+      if (this.redis.status === 'wait') {
+        await this.redis.connect();
+      }
+      const raw = await this.redis.get(REDIS_RUNTIME_POLICY_KEY);
+      if (!raw) {
+        if (Object.keys(this.runtimeOverrides).length > 0) {
+          this.runtimeOverrides = {};
+          this.rebuildCompiledLabRules();
+        }
+        return;
+      }
+      const parsed = JSON.parse(raw) as RuntimePolicyOverrides;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        this.runtimeOverrides = parsed;
+        this.rebuildCompiledLabRules();
+      }
+    } catch {
+      // Ignore transient Redis read failure; keep current policy snapshot
+    }
+  }
+
+  private persistRuntimeOverridesToRedis(overrides: RuntimePolicyOverrides | null): void {
+    if (!this.redis) return;
+    void (async () => {
+      try {
+        if (!this.redis) return;
+        if (this.redis.status === 'wait') {
+          await this.redis.connect();
+        }
+        if (!overrides || Object.keys(overrides).length === 0) {
+          await this.redis.del(REDIS_RUNTIME_POLICY_KEY);
+        } else {
+          await this.redis.set(REDIS_RUNTIME_POLICY_KEY, JSON.stringify(overrides));
+        }
+      } catch {
+        // Best-effort cross-node sync
+      }
+    })();
   }
 
   private parseBooleanEnv(
@@ -596,12 +686,14 @@ export class SecurityPolicyService {
 
     this.runtimeOverrides = next;
     this.rebuildCompiledLabRules();
+    this.persistRuntimeOverridesToRedis(next);
     return this.getPolicy();
   }
 
   clearRuntimeOverrides(): SecurityPolicySnapshot {
     this.runtimeOverrides = {};
     this.rebuildCompiledLabRules();
+    this.persistRuntimeOverridesToRedis(null);
     return this.getPolicy();
   }
 
