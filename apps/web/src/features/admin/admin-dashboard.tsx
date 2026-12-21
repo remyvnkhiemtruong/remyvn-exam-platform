@@ -34,6 +34,11 @@ import {
 } from 'lucide-react';
 import { useUser } from '@/components/providers';
 import { api } from '@/lib/api';
+import {
+  exportExamDocument,
+  type ExamExportFormat,
+  type ExamExportScope,
+} from '@/lib/exam-export';
 import { formatDateTimeShort } from '@/lib/format';
 import { Dialog } from '@/components/ui/dialog';
 import { OnlineClassesPanel } from './online-classes-panel';
@@ -957,6 +962,31 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
       URL.revokeObjectURL(url);
     } catch (e) {
       showMsg('error', e instanceof Error ? e.message : 'Xuất JSON thất bại.');
+    }
+  }
+
+  async function handleExportExamDoc(
+    exam: AdminExamRow,
+    format: ExamExportFormat,
+    scope: ExamExportScope,
+  ) {
+    try {
+      const data = await api<{
+        title?: string;
+        paper?: Record<string, unknown>;
+        answerKey?: Record<string, { value?: unknown; explanation?: string }>;
+      }>(`/admin/exams/${exam.id}/export`);
+      exportExamDocument(
+        {
+          title: data.title || exam.title,
+          paper: data.paper as Parameters<typeof exportExamDocument>[0]['paper'],
+          answerKey: data.answerKey,
+        },
+        format,
+        scope,
+      );
+    } catch (e) {
+      showMsg('error', e instanceof Error ? e.message : 'Xuất đề thi thất bại.');
     }
   }
 
@@ -2441,6 +2471,40 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
                                         hidden: !canViewAnalytics,
                                         onClick: () => setAnalyticsExamId(exam.id),
                                       },
+                                      { kind: 'divider' as const },
+                                      {
+                                        label: 'Xuất Word — Đề + Đáp án',
+                                        hidden: !canCloneOrExport,
+                                        onClick: () => void handleExportExamDoc(exam, 'word', 'both'),
+                                      },
+                                      {
+                                        label: 'Xuất Word — Chỉ đề thi',
+                                        hidden: !canCloneOrExport,
+                                        onClick: () => void handleExportExamDoc(exam, 'word', 'exam'),
+                                      },
+                                      {
+                                        label: 'Xuất Word — Chỉ đáp án',
+                                        hidden: !canCloneOrExport,
+                                        onClick: () =>
+                                          void handleExportExamDoc(exam, 'word', 'answers'),
+                                      },
+                                      {
+                                        label: 'Xuất PDF — Đề + Đáp án',
+                                        hidden: !canCloneOrExport,
+                                        onClick: () => void handleExportExamDoc(exam, 'pdf', 'both'),
+                                      },
+                                      {
+                                        label: 'Xuất PDF — Chỉ đề thi',
+                                        hidden: !canCloneOrExport,
+                                        onClick: () => void handleExportExamDoc(exam, 'pdf', 'exam'),
+                                      },
+                                      {
+                                        label: 'Xuất PDF — Chỉ đáp án',
+                                        hidden: !canCloneOrExport,
+                                        onClick: () =>
+                                          void handleExportExamDoc(exam, 'pdf', 'answers'),
+                                      },
+                                      { kind: 'divider' as const },
                                       {
                                         label: exam.answersPublished
                                           ? 'Ẩn đáp án'
