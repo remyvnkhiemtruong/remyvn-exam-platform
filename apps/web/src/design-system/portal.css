@@ -179,6 +179,7 @@ html {
 }
 .portal-shell main {
   flex: 1 0 auto;
+  width: 100%;
 }
 .portal-shell .login-description {
   font-size: 14px;
@@ -3334,6 +3335,9 @@ body {
 }
 
 .portal-mini-footer {
+  width: 100%;
+  margin-top: auto;
+  flex-shrink: 0;
   border-top: 1px solid var(--border);
   background: var(--surface);
   color: var(--muted);
