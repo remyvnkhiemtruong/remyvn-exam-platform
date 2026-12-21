@@ -16,6 +16,7 @@ import { VSATReadingPassage } from './renderers/question-renderers';
 import { formatExamCode } from '../../../../../../../packages/exam-config/src/index.ts';
 import { progress } from '../../../../../../../packages/exam-core/src/index.ts';
 import { ExamWatermark } from '../../../shared/exam-watermark';
+import { ExamAntiCheatGuard } from '../../../shared/exam-anti-cheat-guard';
 import './styles/tokens.css';
 import './styles/vsat.css';
 
@@ -271,6 +272,14 @@ export function VSATExamRoom({
         enabled={Boolean(attempt.watermark?.enabled)}
         traceCode={attempt.watermark?.traceCode}
         insets={{ top: headerHeight + 10, bottom: 64, left: 14, right: 14 }}
+      />
+      <ExamAntiCheatGuard
+        enabled={Boolean(
+          isSimulationMode &&
+          session.ready &&
+          attempt.status === 'IN_PROGRESS' &&
+          !session.controlLock,
+        )}
       />
       <VSATHeader
         headerRef={headerRef}

@@ -2,7 +2,18 @@ html:has(.vsat-room) {
   scroll-padding-top: 0;
   scroll-behavior: auto;
 }
+@media print {
+  .vsat-room,
+  body {
+    display: none !important;
+    visibility: hidden !important;
+  }
+}
+
 .vsat-room {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   --vsat-header-h: 74px;
   font:
     14px/1.55 Arial,
@@ -12,6 +23,12 @@ html:has(.vsat-room) {
   background: var(--room-background);
   min-height: 100vh;
   color-scheme: light;
+}
+
+.vsat-room textarea,
+.vsat-room input {
+  -webkit-user-select: text;
+  user-select: text;
 }
 .vsat-room button,
 .vsat-room input,
