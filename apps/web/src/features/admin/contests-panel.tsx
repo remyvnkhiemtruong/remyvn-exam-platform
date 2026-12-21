@@ -2,22 +2,16 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Plus,
-  Pencil,
-  X,
-  Copy,
-  Check,
-  BarChart2,
-  ChevronDown,
-  ChevronUp,
-} from 'lucide-react';
+import { Plus, Pencil, X, Copy, Check, BarChart2, ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatSessionRange, isAlwaysOpenIso } from '@/lib/format';
 import { useUser } from '@/components/providers';
 import { Dialog } from '@/components/ui/dialog';
 import { RowActionMenu } from './row-action-menu';
-import { formatExamCode, getSubjectMatrixPreset } from '../../../../../packages/exam-config/src/index';
+import {
+  formatExamCode,
+  getSubjectMatrixPreset,
+} from '../../../../../packages/exam-config/src/index';
 
 type AdminContest = {
   id: string;
@@ -133,9 +127,7 @@ export function ContestsPanel() {
   const [timeLimitMinutes, setTimeLimitMinutes] = useState('90');
   const [isPrivate, setIsPrivate] = useState(true);
   const [accessCode, setAccessCode] = useState('');
-  const [scoreboardVisibility, setScoreboardVisibility] = useState<'VISIBLE' | 'HIDDEN'>(
-    'HIDDEN',
-  );
+  const [scoreboardVisibility, setScoreboardVisibility] = useState<'VISIBLE' | 'HIDDEN'>('HIDDEN');
   const [allowVirtualAfterEnd, setAllowVirtualAfterEnd] = useState(true);
   const [answersPublished, setAnswersPublished] = useState(false);
   const [onlineClassId, setOnlineClassId] = useState('');
@@ -301,7 +293,11 @@ export function ContestsPanel() {
     setEditingWasAlwaysOpen(openFlag);
     setIsAlwaysOpen(openFlag);
     setStartsAt(toLocalInput(new Date(item.startsAt)));
-    setEndsAt(openFlag ? toLocalInput(new Date(Date.now() + 90 * 60000)) : toLocalInput(new Date(item.endsAt)));
+    setEndsAt(
+      openFlag
+        ? toLocalInput(new Date(Date.now() + 90 * 60000))
+        : toLocalInput(new Date(item.endsAt)),
+    );
     setTimeLimitMinutes(item.timeLimitMinutes ? String(item.timeLimitMinutes) : '');
     setIsPrivate(item.isPrivate);
     setAccessCode(item.accessCode ?? '');
@@ -311,10 +307,10 @@ export function ContestsPanel() {
     setShowAdvanced(
       Boolean(
         item.accessCode ||
-          item.description ||
-          !item.isPrivate ||
-          item.scoreboardVisibility === 'VISIBLE' ||
-          !item.allowVirtualAfterEnd,
+        item.description ||
+        !item.isPrivate ||
+        item.scoreboardVisibility === 'VISIBLE' ||
+        !item.allowVirtualAfterEnd,
       ),
     );
     setFormOpen(true);
@@ -374,7 +370,9 @@ export function ContestsPanel() {
     }
 
     const rawCode = code.trim() || slugifyContestCode(title);
-    const finalCode = (rawCode.length >= 3 ? rawCode : `KY_THI_${Date.now() % 100000}`).toUpperCase();
+    const finalCode = (
+      rawCode.length >= 3 ? rawCode : `KY_THI_${Date.now() % 100000}`
+    ).toUpperCase();
     if (!editingId && !/^[A-Z0-9_-]{3,40}$/.test(finalCode)) {
       setNotice({
         kind: 'error',
@@ -437,7 +435,9 @@ export function ContestsPanel() {
             kind: b.kind,
             count: b.count,
             sectionTitle: b.sectionTitle,
-            ...(b.pointsPerQuestion !== undefined ? { pointsPerQuestion: b.pointsPerQuestion } : {}),
+            ...(b.pointsPerQuestion !== undefined
+              ? { pointsPerQuestion: b.pointsPerQuestion }
+              : {}),
             difficulty: bankDifficulty,
             ...(bankTopic.trim() ? { topic: bankTopic.trim() } : {}),
           }));
@@ -480,8 +480,7 @@ export function ContestsPanel() {
       const resolvedEndsAt = isAlwaysOpen
         ? '2099-12-31T16:59:00.000Z'
         : new Date(endsAt).toISOString();
-      const isFixedNotEnded =
-        !isAlwaysOpen && new Date(resolvedEndsAt).getTime() > Date.now();
+      const isFixedNotEnded = !isAlwaysOpen && new Date(resolvedEndsAt).getTime() > Date.now();
 
       const payload = {
         title: title.trim(),
@@ -788,11 +787,9 @@ export function ContestsPanel() {
                   }}
                 >
                   <option value="">-- Chọn một đề thi trong kho đề --</option>
-                  {editingId &&
-                    examId &&
-                    !selectableExams.some((ex) => ex.id === examId) && (
-                      <option value={examId}>(Đề thi đang gắn với kỳ thi)</option>
-                    )}
+                  {editingId && examId && !selectableExams.some((ex) => ex.id === examId) && (
+                    <option value={examId}>(Đề thi đang gắn với kỳ thi)</option>
+                  )}
                   {selectableExams.map((ex) => (
                     <option key={ex.id} value={ex.id}>
                       [{formatExamCode(ex.typeCode)}] {ex.title}{' '}
@@ -842,9 +839,7 @@ export function ContestsPanel() {
                     className="admin-select"
                     value={bankDifficulty}
                     onChange={(e) =>
-                      setBankDifficulty(
-                        e.target.value as 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED',
-                      )
+                      setBankDifficulty(e.target.value as 'ALL' | 'BASIC' | 'STANDARD' | 'ADVANCED')
                     }
                   >
                     <option value="ALL">Tất cả mức độ</option>
@@ -863,7 +858,8 @@ export function ContestsPanel() {
                   />
                 </label>
                 <label>
-                  Số câu Đúng / Sai {bankAvail.TRUE_FALSE !== undefined ? `(có ${bankAvail.TRUE_FALSE})` : ''}
+                  Số câu Đúng / Sai{' '}
+                  {bankAvail.TRUE_FALSE !== undefined ? `(có ${bankAvail.TRUE_FALSE})` : ''}
                   <input
                     className="admin-input"
                     type="number"
@@ -874,7 +870,8 @@ export function ContestsPanel() {
                   />
                 </label>
                 <label>
-                  Số câu Trắc nghiệm 4 lựa chọn {bankAvail.SINGLE_CHOICE !== undefined ? `(có ${bankAvail.SINGLE_CHOICE})` : ''}
+                  Số câu Trắc nghiệm 4 lựa chọn{' '}
+                  {bankAvail.SINGLE_CHOICE !== undefined ? `(có ${bankAvail.SINGLE_CHOICE})` : ''}
                   <input
                     className="admin-input"
                     type="number"
@@ -885,7 +882,8 @@ export function ContestsPanel() {
                   />
                 </label>
                 <label>
-                  Số câu Ghép cặp {bankAvail.MATCHING !== undefined ? `(có ${bankAvail.MATCHING})` : ''}
+                  Số câu Ghép cặp{' '}
+                  {bankAvail.MATCHING !== undefined ? `(có ${bankAvail.MATCHING})` : ''}
                   <input
                     className="admin-input"
                     type="number"
@@ -896,7 +894,8 @@ export function ContestsPanel() {
                   />
                 </label>
                 <label>
-                  Số câu Trả lời ngắn {bankAvail.SHORT_ANSWER !== undefined ? `(có ${bankAvail.SHORT_ANSWER})` : ''}
+                  Số câu Trả lời ngắn{' '}
+                  {bankAvail.SHORT_ANSWER !== undefined ? `(có ${bankAvail.SHORT_ANSWER})` : ''}
                   <input
                     className="admin-input"
                     type="number"
@@ -953,7 +952,9 @@ export function ContestsPanel() {
             </label>
 
             <label>
-              {isSuperAdmin ? 'Gán cho lớp học trực tuyến (tùy chọn)' : 'Gán cho lớp học trực tuyến *'}
+              {isSuperAdmin
+                ? 'Gán cho lớp học trực tuyến (tùy chọn)'
+                : 'Gán cho lớp học trực tuyến *'}
               <select
                 className="admin-select"
                 required={!isSuperAdmin}
@@ -1244,7 +1245,11 @@ export function ContestsPanel() {
             placeholder="Tìm tên hoặc mã kỳ thi..."
           />
           {!formOpen && (
-            <button type="button" className="button button-primary button-small" onClick={openCreateForm}>
+            <button
+              type="button"
+              className="button button-primary button-small"
+              onClick={openCreateForm}
+            >
               <Plus size={15} aria-hidden="true" /> Tạo kỳ thi
             </button>
           )}
@@ -1293,11 +1298,6 @@ export function ContestsPanel() {
                         {item.code}
                         {linkedClass ? ` · ${linkedClass.title}` : ''}
                       </div>
-                      {linkedExam && (
-                        <div className="admin-sub">
-                          [{formatExamCode(linkedExam.typeCode)}] {linkedExam.title}
-                        </div>
-                      )}
                     </td>
                     <td>
                       <div>{formatSessionRange(item.startsAt, item.endsAt)}</div>
@@ -1404,7 +1404,8 @@ export function ContestsPanel() {
                             {
                               label: 'Xóa kỳ thi',
                               danger: true,
-                              dividerBefore: isSuperAdmin || Boolean(item.onlineClassId) || item.published,
+                              dividerBefore:
+                                isSuperAdmin || Boolean(item.onlineClassId) || item.published,
                               onClick: () => void handleDelete(item),
                             },
                           ]}
