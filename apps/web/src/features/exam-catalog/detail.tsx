@@ -36,9 +36,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
   const sectioned = code === 'HSA' || code === 'QDA';
 
   // Server-anchored live clock for countdown before start / before close
-  const offsetRef = useRef<number>(
-    exam.serverTime ? Date.parse(exam.serverTime) - Date.now() : 0,
-  );
+  const offsetRef = useRef<number>(exam.serverTime ? Date.parse(exam.serverTime) - Date.now() : 0);
   const [nowMs, setNowMs] = useState<number>(() =>
     exam.serverTime ? Date.parse(exam.serverTime) : Date.now(),
   );
@@ -68,8 +66,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
     : null;
 
   const shouldTick = Boolean(
-    contest &&
-      (liveStatus === 'UPCOMING' || (liveStatus === 'RUNNING' && !alwaysOpen)),
+    contest && (liveStatus === 'UPCOMING' || (liveStatus === 'RUNNING' && !alwaysOpen)),
   );
 
   useEffect(() => {
@@ -130,36 +127,95 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
 
       <div className="detail-grid">
         <article>
-          <h1 style={{ marginTop: 0 }}>{contest ? contest.title : exam.title}</h1>
-          {contest && contest.title !== exam.title && (
-            <p className="portal-table-sub" style={{ margin: '-8px 0 12px' }}>
-              {exam.title}
-            </p>
-          )}
-          {exam.description?.trim() && (
-            <p className="detail-description">
-              {exam.description.trim()}
-              {exam.subjectSlug.endsWith('ngu-van') &&
-                !exam.description.includes('tự luận') &&
-                ' Phần tự luận chờ chấm.'}
-            </p>
-          )}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginBottom: '10px',
+              padding: '4px 10px',
+              borderRadius: '999px',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              background: 'var(--bg-subtle, rgba(56, 189, 248, 0.1))',
+              color: 'var(--accent, #38bdf8)',
+              border: '1px solid var(--border-subtle, rgba(56, 189, 248, 0.22))',
+            }}
+          >
+            {formatExamCode(code)} · {exam.subjectName}
+          </div>
+          <h1 style={{ marginTop: 0, marginBottom: '14px', letterSpacing: '-0.02em' }}>
+            {contest ? contest.title : exam.title}
+          </h1>
 
-          <div className="detail-metrics">
-            <span>{exam.minutes} phút</span>
-            <span>{exam.questionCount} câu</span>
-            <span>{exam.sections.length} phần</span>
-            <span>{exam.maxPoints} điểm</span>
-            {exam.requiresAccessCode && !isStaff && <span>Cần mã truy cập</span>}
+          <div
+            className="detail-metrics"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '8px',
+              marginBottom: '24px',
+            }}
+          >
+            {[
+              `${exam.minutes} phút`,
+              `${exam.questionCount} câu hỏi`,
+              `${exam.sections.length} phần thi`,
+              `Tổng ${exam.maxPoints} điểm`,
+              ...(exam.requiresAccessCode && !isStaff ? ['Cần mã truy cập'] : []),
+            ].map((label) => (
+              <span
+                key={label}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  background: 'var(--surface-elevated, rgba(255,255,255,0.04))',
+                  border: '1px solid var(--border, rgba(255,255,255,0.1))',
+                }}
+              >
+                {label}
+              </span>
+            ))}
           </div>
 
-          <h2>Cấu trúc đề thi</h2>
-          <div className="structure-table">
-            {exam.sections.map((s) => (
-              <div key={s.id}>
-                <span>{s.id.toString().padStart(2, '0')}</span>
-                <strong>{s.instruction}</strong>
-                <span>{s.maxPoints} điểm</span>
+          <h2 style={{ marginBottom: '12px' }}>Cấu trúc đề thi</h2>
+          <div
+            className="structure-table"
+            style={{
+              border: '1px solid var(--border, rgba(255,255,255,0.1))',
+              borderRadius: '12px',
+              overflow: 'hidden',
+              background: 'var(--surface-elevated, rgba(255,255,255,0.02))',
+            }}
+          >
+            {exam.sections.map((s, idx) => (
+              <div
+                key={s.id}
+                style={{
+                  padding: '14px 16px',
+                  alignItems: 'center',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '3px 9px',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    background: 'rgba(56, 189, 248, 0.12)',
+                    color: '#38bdf8',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Phần {idx + 1}
+                </span>
+                <strong style={{ fontWeight: 500, lineHeight: 1.5 }}>{s.instruction}</strong>
+                <span style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{s.maxPoints} điểm</span>
               </div>
             ))}
           </div>
@@ -213,9 +269,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
                           )}
                         </td>
                         <td data-label="Điểm" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          <strong>
-                            {a.score !== null ? `${a.score} / ${a.maxPoints}` : '—'}
-                          </strong>
+                          <strong>{a.score !== null ? `${a.score} / ${a.maxPoints}` : '—'}</strong>
                         </td>
                         <td data-label="Thao tác" style={{ textAlign: 'right' }}>
                           <Link
@@ -334,8 +388,7 @@ export function ExamDetailView({ exam }: { exam: ExamDetail }) {
               style={{ width: '100%', justifyContent: 'center' }}
               href={instructionsHref}
             >
-              {isStaff ? 'Xem thử đề' : 'Vào thi'}{' '}
-              <ArrowRight size={16} aria-hidden="true" />
+              {isStaff ? 'Xem thử đề' : 'Vào thi'} <ArrowRight size={16} aria-hidden="true" />
             </Link>
           ) : (
             <button
