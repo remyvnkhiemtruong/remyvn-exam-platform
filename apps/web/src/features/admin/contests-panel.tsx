@@ -105,6 +105,51 @@ export function ContestsPanel() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scoreboardContest, setScoreboardContest] = useState<AdminContest | null>(null);
+  const [monitorContest, setMonitorContest] = useState<AdminContest | null>(null);
+  const [unlockingMonitorId, setUnlockingMonitorId] = useState<string | null>(null);
+
+  const monitorQuery = useQuery({
+    queryKey: ['contest-monitor', monitorContest?.id],
+    enabled: Boolean(monitorContest?.id),
+    refetchInterval: monitorContest ? 6000 : false,
+    queryFn: () =>
+      api<{
+        contestId: string;
+        contestTitle: string;
+        summary: {
+          total: number;
+          inProgress: number;
+          locked: number;
+          warned: number;
+          submitted: number;
+          notStarted: number;
+        };
+        students: Array<{
+          userId: string;
+          attemptId: string | null;
+          fullName: string;
+          username: string;
+          className: string | null;
+          state: 'NOT_STARTED' | 'IN_PROGRESS' | 'WARNED' | 'LOCKED' | 'SUBMITTED';
+          answeredCount: number;
+          violationCount: number;
+          lastReason: string | null;
+          startedAt: string | null;
+          submittedAt: string | null;
+          score: number | null;
+        }>;
+      }>(`/attempts/contest/${monitorContest!.id}/monitor`),
+  });
+
+  async function handleUnlockFromMonitor(attemptId: string) {
+    setUnlockingMonitorId(attemptId);
+    try {
+      await api(`/attempts/${attemptId}/proctor-unlock`, { method: 'POST' });
+      await monitorQuery.refetch();
+    } finally {
+      setUnlockingMonitorId(null);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -1355,13 +1400,22 @@ export function ContestsPanel() {
                     <td>
                       <div className="admin-actions-inline">
                         {(isSuperAdmin || Boolean(item.onlineClassId)) && (
-                          <button
-                            type="button"
-                            className="button button-secondary button-small"
-                            onClick={() => setScoreboardContest(item)}
-                          >
-                            <BarChart2 size={14} aria-hidden="true" /> Bảng xếp hạng
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => setMonitorContest(item)}
+                            >
+                              Giám sát
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => setScoreboardContest(item)}
+                            >
+                              <BarChart2 size={14} aria-hidden="true" /> Bảng xếp hạng
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -1505,6 +1559,118 @@ export function ContestsPanel() {
             </table>
           </div>
         )}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(monitorContest)}
+        onOpenChange={(open) => {
+          if (!open) setMonitorContest(null);
+        }}
+        title={monitorContest ? `Giám sát phòng thi: ${monitorContest.title}` : 'Giám sát phòng thi'}
+        description="Tự động cập nhật trạng thái học sinh mỗi 6 giây (Đang thi, Cảnh báo, Bị khóa, Đã nộp, Chưa vào thi)."
+      >
+        {monitorQuery.isPending ? (
+          <p className="admin-sub">Đang tải danh sách học sinh...</p>
+        ) : monitorQuery.error ? (
+          <p className="field-error">Không tải được dữ liệu giám sát.</p>
+        ) : monitorQuery.data ? (
+          <div style={{ display: 'grid', gap: '14px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              <span className="admin-tag admin-tag-info">
+                Đang thi: {monitorQuery.data.summary.inProgress}
+              </span>
+              <span className="admin-tag admin-tag-danger">
+                Bị khóa: {monitorQuery.data.summary.locked}
+              </span>
+              <span className="admin-tag admin-tag-warning">
+                Cảnh báo: {monitorQuery.data.summary.warned}
+              </span>
+              <span className="admin-tag admin-tag-success">
+                Đã nộp: {monitorQuery.data.summary.submitted}
+              </span>
+              <span className="admin-tag admin-tag-muted">
+                Chưa vào: {monitorQuery.data.summary.notStarted}
+              </span>
+            </div>
+
+            <div className="admin-table-wrap" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Học sinh</th>
+                    <th>Trạng thái</th>
+                    <th>Tiến độ / Điểm</th>
+                    <th>Cảnh báo</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {monitorQuery.data.students.map((st) => (
+                    <tr key={st.userId}>
+                      <td>
+                        <strong>{st.fullName}</strong>
+                        <div className="admin-sub">
+                          {st.username}
+                          {st.className ? ` · ${st.className}` : ''}
+                        </div>
+                      </td>
+                      <td>
+                        {st.state === 'LOCKED' && (
+                          <span className="admin-tag admin-tag-danger">Đang bị khóa</span>
+                        )}
+                        {st.state === 'WARNED' && (
+                          <span className="admin-tag admin-tag-warning">Có cảnh báo</span>
+                        )}
+                        {st.state === 'IN_PROGRESS' && (
+                          <span className="admin-tag admin-tag-info">Đang thi</span>
+                        )}
+                        {st.state === 'SUBMITTED' && (
+                          <span className="admin-tag admin-tag-success">Đã nộp</span>
+                        )}
+                        {st.state === 'NOT_STARTED' && (
+                          <span className="admin-tag admin-tag-muted">Chưa vào thi</span>
+                        )}
+                      </td>
+                      <td>
+                        {st.state === 'NOT_STARTED'
+                          ? '—'
+                          : st.state === 'SUBMITTED'
+                            ? st.score !== null
+                              ? `${st.score} điểm`
+                              : 'Đã nộp'
+                            : `${st.answeredCount} câu đã làm`}
+                      </td>
+                      <td>
+                        {st.violationCount > 0 ? (
+                          <div>
+                            <strong>{st.violationCount} lần</strong>
+                            {st.lastReason && <div className="admin-sub">{st.lastReason}</div>}
+                          </div>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td>
+                        {st.state === 'LOCKED' && st.attemptId ? (
+                          <button
+                            type="button"
+                            className="button button-primary button-small"
+                            disabled={unlockingMonitorId === st.attemptId}
+                            onClick={() => void handleUnlockFromMonitor(st.attemptId!)}
+                          >
+                            {unlockingMonitorId === st.attemptId ? 'Đang mở...' : 'Duyệt mở khóa'}
+                          </button>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
       </Dialog>
     </div>
   );

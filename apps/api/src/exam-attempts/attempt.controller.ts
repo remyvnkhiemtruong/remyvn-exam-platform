@@ -147,6 +147,16 @@ export class AttemptController {
     return this.attempts.listProctorLocks();
   }
 
+  @Get('attempts/contest/:contestId/monitor') contestMonitor(
+    @Param('contestId') contestId: string,
+    @Req() req: AuthRequest,
+  ) {
+    if (!req.user.roles.some((r) => r === 'ADMIN' || r === 'TEACHER')) {
+      throw new ForbiddenException('Chỉ Quản trị viên hoặc Giáo viên mới có quyền giám sát phòng thi.');
+    }
+    return this.attempts.getContestMonitor(contestId);
+  }
+
   @Get('attempts/:id/proctor-state') proctorState(@Param('id') id: string) {
     return this.attempts.getProctorState(id);
   }

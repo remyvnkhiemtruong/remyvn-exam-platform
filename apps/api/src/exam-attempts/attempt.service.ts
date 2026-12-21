@@ -2487,4 +2487,152 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
 
     return { ok: true, unlockedAt: nowIso };
   }
+
+  async getContestMonitor(contestId: string) {
+    const contest = await this.db.contest.findUnique({
+      where: { id: contestId },
+      select: { id: true, title: true, onlineClassId: true, examId: true },
+    });
+    if (!contest) throw new NotFoundException('Không tìm thấy kỳ thi.');
+
+    const [attempts, members] = await Promise.all([
+      this.db.examAttempt.findMany({
+        where: { contestId, isPreview: false },
+        include: {
+          user: { select: { id: true, fullName: true, username: true, className: true } },
+        },
+        orderBy: { startedAt: 'desc' },
+      }),
+      contest.onlineClassId
+        ? this.db.onlineClassMember.findMany({
+            where: { classId: contest.onlineClassId },
+            include: {
+              user: { select: { id: true, fullName: true, username: true, className: true } },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const attemptIds = attempts.map((a) => a.id);
+    const logs =
+      attemptIds.length > 0
+        ? await this.db.auditLog.findMany({
+            where: {
+              resourceId: { in: attemptIds },
+              event: {
+                in: ['EXAM_PROCTOR_VIOLATION', 'EXAM_PROCTOR_LOCKED', 'EXAM_PROCTOR_UNLOCKED'],
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : [];
+
+    const latestProctorByAttempt = new Map<string, (typeof logs)[number]>();
+    for (const log of logs) {
+      if (log.resourceId && !latestProctorByAttempt.has(log.resourceId)) {
+        latestProctorByAttempt.set(log.resourceId, log);
+      }
+    }
+
+    const attemptByUser = new Map<string, (typeof attempts)[number]>();
+    for (const a of attempts) {
+      if (!attemptByUser.has(a.userId)) attemptByUser.set(a.userId, a);
+    }
+
+    const userMap = new Map<
+      string,
+      { id: string; fullName: string; username: string; className: string | null }
+    >();
+    for (const m of members) {
+      userMap.set(m.user.id, m.user);
+    }
+    for (const a of attempts) {
+      userMap.set(a.user.id, a.user);
+    }
+
+    const students = Array.from(userMap.values())
+      .map((u) => {
+        const a = attemptByUser.get(u.id);
+        if (!a) {
+          return {
+            userId: u.id,
+            attemptId: null as string | null,
+            fullName: u.fullName,
+            username: u.username,
+            className: u.className,
+            state: 'NOT_STARTED' as 'NOT_STARTED' | 'IN_PROGRESS' | 'WARNED' | 'LOCKED' | 'SUBMITTED',
+            answeredCount: 0,
+            violationCount: 0,
+            lastReason: null as string | null,
+            startedAt: null as string | null,
+            submittedAt: null as string | null,
+            score: null as number | null,
+          };
+        }
+
+        const ansObj = (a.answers ?? {}) as Record<string, { value?: unknown }>;
+        const answeredCount = Object.values(ansObj).filter(
+          (v) => v && v.value !== null && v.value !== undefined && v.value !== '',
+        ).length;
+
+        const log = latestProctorByAttempt.get(a.id);
+        const meta = (log?.metadata ?? {}) as Record<string, unknown>;
+        const unlocked = !log || log.event === 'EXAM_PROCTOR_UNLOCKED';
+        const violationCount = unlocked ? 0 : typeof meta.count === 'number' ? meta.count : 0;
+        const locked = !unlocked && (log.event === 'EXAM_PROCTOR_LOCKED' || meta.locked === true);
+        const lastReason = unlocked ? null : typeof meta.reason === 'string' ? meta.reason : null;
+
+        const gradeObj = (a.grade ?? null) as { total?: number; earned?: number } | null;
+        const score =
+          typeof gradeObj?.total === 'number'
+            ? gradeObj.total
+            : typeof gradeObj?.earned === 'number'
+              ? gradeObj.earned
+              : null;
+
+        let state: 'NOT_STARTED' | 'IN_PROGRESS' | 'WARNED' | 'LOCKED' | 'SUBMITTED' =
+          'IN_PROGRESS';
+        if (a.status !== 'IN_PROGRESS') {
+          state = 'SUBMITTED';
+        } else if (locked) {
+          state = 'LOCKED';
+        } else if (violationCount > 0) {
+          state = 'WARNED';
+        }
+
+        return {
+          userId: u.id,
+          attemptId: a.id,
+          fullName: u.fullName,
+          username: u.username,
+          className: u.className,
+          state,
+          answeredCount,
+          violationCount,
+          lastReason,
+          startedAt: a.startedAt.toISOString(),
+          submittedAt: a.submittedAt ? a.submittedAt.toISOString() : null,
+          score,
+        };
+      })
+      .sort((x, y) => {
+        const order = { LOCKED: 0, WARNED: 1, IN_PROGRESS: 2, SUBMITTED: 3, NOT_STARTED: 4 };
+        if (order[x.state] !== order[y.state]) return order[x.state] - order[y.state];
+        return x.fullName.localeCompare(y.fullName, 'vi');
+      });
+
+    return {
+      contestId: contest.id,
+      contestTitle: contest.title,
+      summary: {
+        total: students.length,
+        inProgress: students.filter((s) => s.state === 'IN_PROGRESS' || s.state === 'WARNED' || s.state === 'LOCKED').length,
+        locked: students.filter((s) => s.state === 'LOCKED').length,
+        warned: students.filter((s) => s.state === 'WARNED').length,
+        submitted: students.filter((s) => s.state === 'SUBMITTED').length,
+        notStarted: students.filter((s) => s.state === 'NOT_STARTED').length,
+      },
+      students,
+    };
+  }
 }
