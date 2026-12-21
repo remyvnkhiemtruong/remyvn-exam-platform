@@ -622,8 +622,97 @@ export function SecurityPanel({
     recoveryDevicesQuery.data?.devices ?? recoveryDevicesQuery.data?.items ?? [];
   const activeRecoveryDevices = recoveryDevices.filter((d) => d.status === 'ACTIVE');
 
+  const [unlockingAttemptId, setUnlockingAttemptId] = useState<string | null>(null);
+  const proctorLocksQuery = useQuery({
+    queryKey: ['proctor-locks'],
+    queryFn: () =>
+      api<
+        Array<{
+          attemptId: string;
+          studentName: string;
+          studentUsername: string;
+          className: string | null;
+          examTitle: string;
+          count: number;
+          lastReason: string;
+          lockedAt: string;
+        }>
+      >('/attempts/proctor-locks'),
+    refetchInterval: 8000,
+  });
+
+  async function handleUnlockProctor(attemptId: string) {
+    setUnlockingAttemptId(attemptId);
+    try {
+      await api(`/attempts/${attemptId}/proctor-unlock`, { method: 'POST' });
+      await proctorLocksQuery.refetch();
+    } finally {
+      setUnlockingAttemptId(null);
+    }
+  }
+
   return (
     <div className="admin-section" data-testid="admin-security-panel">
+      {proctorLocksQuery.data && proctorLocksQuery.data.length > 0 && (
+        <div
+          className="admin-card"
+          style={{
+            marginBottom: '16px',
+            border: '1px solid rgba(239, 68, 68, 0.45)',
+            background: 'rgba(239, 68, 68, 0.06)',
+          }}
+        >
+          <div className="admin-card-head" style={{ marginBottom: '10px' }}>
+            <div>
+              <h3 style={{ margin: 0, color: '#f87171' }}>
+                Bài thi đang bị khóa do vi phạm quy chế ({proctorLocksQuery.data.length})
+              </h3>
+              <p className="admin-sub" style={{ margin: '4px 0 0' }}>
+                Học sinh vi phạm quá 2 lần (chụp màn hình / chuyển tab / thoát toàn màn hình). Chỉ
+                Quản trị viên hoặc Giáo viên duyệt mở khóa mới được làm bài tiếp.
+              </p>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gap: '10px' }}>
+            {proctorLocksQuery.data.map((item) => (
+              <div
+                key={item.attemptId}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  padding: '12px 14px',
+                  borderRadius: '10px',
+                  background: 'var(--surface-elevated, rgba(15, 23, 42, 0.55))',
+                  border: '1px solid var(--border, rgba(255,255,255,0.1))',
+                }}
+              >
+                <div>
+                  <strong>
+                    {item.studentName} ({item.studentUsername})
+                    {item.className ? ` · ${item.className}` : ''}
+                  </strong>
+                  <div className="admin-sub" style={{ marginTop: '2px' }}>
+                    Vi phạm {item.count} lần · {item.lastReason}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="button button-primary button-small"
+                  disabled={unlockingAttemptId === item.attemptId}
+                  onClick={() => void handleUnlockProctor(item.attemptId)}
+                >
+                  {unlockingAttemptId === item.attemptId
+                    ? 'Đang mở khóa...'
+                    : 'Duyệt mở khóa cho làm tiếp'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Overview Metrics */}
       {overviewQuery.isPending ? (
         <p className="admin-sub">Đang tải tổng quan bảo mật...</p>

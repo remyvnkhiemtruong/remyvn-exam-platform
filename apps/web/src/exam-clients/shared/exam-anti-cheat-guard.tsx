@@ -1,11 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { Maximize2, ShieldAlert } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Lock, Maximize2, RefreshCw, ShieldAlert } from 'lucide-react';
+import { api } from '@/lib/api';
 
 interface ExamAntiCheatGuardProps {
   /** Enforces mandatory fullscreen, anti-tab-switch, and anti-screenshot deterrence in SIMULATION/Contest exams. */
   enabled: boolean;
+  /** Attempt ID for server-enforced >2 violation lock & Admin/Teacher unlock approval. */
+  attemptId?: string;
   /** Student identity label rendered in the moving forensic anti-OBS watermark. */
   candidateLabel?: string;
   /** Session trace code rendered in the moving forensic anti-OBS watermark. */
@@ -23,6 +26,7 @@ interface ExamAntiCheatGuardProps {
  */
 export function ExamAntiCheatGuard({
   enabled,
+  attemptId,
   candidateLabel,
   traceCode,
 }: ExamAntiCheatGuardProps) {
@@ -31,18 +35,80 @@ export function ExamAntiCheatGuard({
   const [windowBlurred, setWindowBlurred] = useState(false);
   const [privacyShieldMsg, setPrivacyShieldMsg] = useState<string | null>(null);
   const [violationCount, setViolationCount] = useState(0);
+  const [proctorLocked, setProctorLocked] = useState(false);
+  const [checkingUnlock, setCheckingUnlock] = useState(false);
   const [lastViolationReason, setLastViolationReason] = useState<string | null>(null);
   const [fsError, setFsError] = useState('');
   const [wmShift, setWmShift] = useState(0);
+  const lastReportAtRef = useRef(0);
 
-  const triggerPrivacyShield = useCallback((msg: string, durationMs = 3000) => {
-    setPrivacyShieldMsg(msg);
-    setViolationCount((c) => c + 1);
-    setLastViolationReason(msg);
-    window.setTimeout(() => {
-      setPrivacyShieldMsg((cur) => (cur === msg ? null : cur));
-    }, durationMs);
-  }, []);
+  const checkProctorState = useCallback(async () => {
+    if (!attemptId) return;
+    setCheckingUnlock(true);
+    try {
+      const state = await api<{
+        count: number;
+        locked: boolean;
+        lastReason: string | null;
+      }>(`/attempts/${attemptId}/proctor-state`);
+      setViolationCount(state.count);
+      setProctorLocked(state.locked);
+      if (state.lastReason) setLastViolationReason(state.lastReason);
+    } catch {
+      // ignore transient network error
+    } finally {
+      setCheckingUnlock(false);
+    }
+  }, [attemptId]);
+
+  const reportViolationToServer = useCallback(
+    (reason: string) => {
+      const now = Date.now();
+      if (now - lastReportAtRef.current < 1500) return;
+      lastReportAtRef.current = now;
+      setViolationCount((c) => c + 1);
+      setLastViolationReason(reason);
+      if (!attemptId) return;
+      void api<{ count: number; locked: boolean; lastReason: string | null }>(
+        `/attempts/${attemptId}/proctor-violation`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason }),
+        },
+      )
+        .then((res) => {
+          setViolationCount(res.count);
+          if (res.locked) setProctorLocked(true);
+        })
+        .catch(() => undefined);
+    },
+    [attemptId],
+  );
+
+  const triggerPrivacyShield = useCallback(
+    (msg: string, durationMs = 3000) => {
+      setPrivacyShieldMsg(msg);
+      reportViolationToServer(msg);
+      window.setTimeout(() => {
+        setPrivacyShieldMsg((cur) => (cur === msg ? null : cur));
+      }, durationMs);
+    },
+    [reportViolationToServer],
+  );
+
+  // Sync initial proctor lock state on mount & poll every 5s while locked
+  useEffect(() => {
+    if (!enabled || !attemptId) return;
+    void checkProctorState();
+  }, [enabled, attemptId, checkProctorState]);
+
+  useEffect(() => {
+    if (!enabled || !attemptId || !proctorLocked) return;
+    const timer = window.setInterval(() => {
+      void checkProctorState();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [enabled, attemptId, proctorLocked, checkProctorState]);
 
   const enterFullscreen = useCallback(async () => {
     setFsError('');
@@ -82,16 +148,14 @@ export function ExamAntiCheatGuard({
       const active = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
       setIsFullscreen(active);
       if (!active && supported) {
-        setViolationCount((c) => c + 1);
-        setLastViolationReason('Thoát chế độ toàn màn hình trong khi đang làm bài.');
+        reportViolationToServer('Thoát chế độ toàn màn hình trong khi đang làm bài.');
       }
     };
 
     const onVisibilityChange = () => {
       if (document.hidden) {
         setWindowBlurred(true);
-        setViolationCount((c) => c + 1);
-        setLastViolationReason('Chuyển sang tab hoặc ứng dụng khác trong khi đang làm bài.');
+        reportViolationToServer('Chuyển sang tab hoặc ứng dụng khác trong khi đang làm bài.');
       }
     };
 
@@ -292,7 +356,7 @@ export function ExamAntiCheatGuard({
   if (!enabled) return null;
 
   const needsFullscreen = fsSupported && !isFullscreen;
-  const showBlackout = Boolean(privacyShieldMsg) || windowBlurred;
+  const showBlackout = proctorLocked || Boolean(privacyShieldMsg) || windowBlurred;
   const wmText = [candidateLabel, traceCode, 'KHÔNG CHỤP / QUAY MÀN HÌNH']
     .filter(Boolean)
     .join(' · ');
@@ -386,7 +450,9 @@ export function ExamAntiCheatGuard({
               color: showBlackout ? '#f87171' : '#60a5fa',
             }}
           >
-            {showBlackout ? (
+            {proctorLocked ? (
+              <Lock size={28} aria-hidden="true" />
+            ) : showBlackout ? (
               <ShieldAlert size={28} aria-hidden="true" />
             ) : (
               <Maximize2 size={26} aria-hidden="true" />
@@ -394,19 +460,23 @@ export function ExamAntiCheatGuard({
           </div>
 
           <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700, color: '#ffffff' }}>
-            {privacyShieldMsg
-              ? 'Cảnh báo vi phạm quy chế phòng thi'
-              : windowBlurred
-                ? 'Không được phép chuyển tab hoặc rời cửa sổ thi'
-                : 'Bắt buộc chế độ toàn màn hình'}
+            {proctorLocked
+              ? 'Bài thi đã bị tạm khóa do vi phạm quy chế'
+              : privacyShieldMsg
+                ? 'Cảnh báo vi phạm quy chế phòng thi'
+                : windowBlurred
+                  ? 'Không được phép chuyển tab hoặc rời cửa sổ thi'
+                  : 'Bắt buộc chế độ toàn màn hình'}
           </h2>
 
           <p style={{ margin: 0, fontSize: '0.92rem', lineHeight: 1.55, color: '#cbd5e1' }}>
-            {privacyShieldMsg
-              ? privacyShieldMsg
-              : windowBlurred
-                ? 'Hệ thống đã tạm che nội dung đề thi khi bạn rời khỏi cửa sổ làm bài. Vui lòng quay lại phòng thi ngay.'
-                : 'Kỳ thi yêu cầu bật toàn màn hình, không chuyển tab và không chụp màn hình trong suốt thời gian làm bài.'}
+            {proctorLocked
+              ? 'Bạn đã vi phạm quy chế phòng thi quá 2 lần. Hệ thống đã khóa bài thi và gửi thông báo đến Quản trị viên và Giáo viên. Chỉ khi được duyệt mở khóa bạn mới có thể tiếp tục làm bài.'
+              : privacyShieldMsg
+                ? privacyShieldMsg
+                : windowBlurred
+                  ? 'Hệ thống đã tạm che nội dung đề thi khi bạn rời khỏi cửa sổ làm bài. Vui lòng quay lại phòng thi ngay.'
+                  : 'Kỳ thi yêu cầu bật toàn màn hình, không chuyển tab và không chụp màn hình trong suốt thời gian làm bài.'}
           </p>
 
           {violationCount > 0 && (
@@ -431,15 +501,29 @@ export function ExamAntiCheatGuard({
             </p>
           )}
 
-          {needsFullscreen && !privacyShieldMsg && (
+          {proctorLocked ? (
             <button
               type="button"
-              className="button button-primary"
+              className="button button-secondary"
               style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }}
-              onClick={() => void enterFullscreen()}
+              disabled={checkingUnlock}
+              onClick={() => void checkProctorState()}
             >
-              <Maximize2 size={16} aria-hidden="true" /> Bật toàn màn hình để tiếp tục làm bài
+              <RefreshCw size={16} aria-hidden="true" />{' '}
+              {checkingUnlock ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái duyệt mở khóa'}
             </button>
+          ) : (
+            needsFullscreen &&
+            !privacyShieldMsg && (
+              <button
+                type="button"
+                className="button button-primary"
+                style={{ width: '100%', justifyContent: 'center', padding: '12px 16px' }}
+                onClick={() => void enterFullscreen()}
+              >
+                <Maximize2 size={16} aria-hidden="true" /> Bật toàn màn hình để tiếp tục làm bài
+              </button>
+            )
           )}
         </div>
       </div>

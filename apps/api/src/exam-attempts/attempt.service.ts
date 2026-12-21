@@ -1969,6 +1969,14 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
   }
 
   async save(id: string, userId: string, patch: AnswerPatch, ctx?: AttemptSessionContext) {
+    const proctor = await this.getProctorState(id);
+    if (proctor.locked) {
+      throw new ForbiddenException({
+        code: 'PROCTOR_LOCKED',
+        message:
+          'Bài thi đã bị tạm khóa do vi phạm quy chế quá 2 lần. Vui lòng chờ Giáo viên hoặc Quản trị viên duyệt mở khóa.',
+      });
+    }
     const outcome = await this.db.$transaction(async (tx) => {
       await this.lock(tx, id);
       const original = await this.owned(tx, id, userId);
@@ -2284,5 +2292,199 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
       },
     });
     return { recorded: true };
+  }
+
+  async getProctorState(attemptId: string): Promise<{
+    count: number;
+    locked: boolean;
+    lockedAt: string | null;
+    lastReason: string | null;
+  }> {
+    if (!this.db.auditLog?.findFirst) {
+      return { count: 0, locked: false, lockedAt: null, lastReason: null };
+    }
+    const latest = await this.db.auditLog.findFirst({
+      where: {
+        resourceId: attemptId,
+        event: { in: ['EXAM_PROCTOR_VIOLATION', 'EXAM_PROCTOR_LOCKED', 'EXAM_PROCTOR_UNLOCKED'] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!latest || latest.event === 'EXAM_PROCTOR_UNLOCKED') {
+      return { count: 0, locked: false, lockedAt: null, lastReason: null };
+    }
+    const meta = (latest.metadata ?? {}) as Record<string, unknown>;
+    return {
+      count: typeof meta.count === 'number' ? meta.count : 0,
+      locked: latest.event === 'EXAM_PROCTOR_LOCKED' || meta.locked === true,
+      lockedAt:
+        typeof meta.lockedAt === 'string'
+          ? meta.lockedAt
+          : latest.event === 'EXAM_PROCTOR_LOCKED'
+            ? latest.createdAt.toISOString()
+            : null,
+      lastReason: typeof meta.reason === 'string' ? meta.reason : null,
+    };
+  }
+
+  async recordProctorViolation(attemptId: string, userId: string, reason: string) {
+    const attempt = await this.db.examAttempt.findFirst({
+      where: { id: attemptId, userId },
+      include: {
+        user: { select: { id: true, fullName: true, username: true } },
+        version: { include: { exam: { select: { title: true } } } },
+      },
+    });
+    if (!attempt || attempt.status !== 'IN_PROGRESS') {
+      return { count: 0, locked: false, lockedAt: null, lastReason: null };
+    }
+
+    const current = await this.getProctorState(attemptId);
+    if (current.locked) {
+      return current;
+    }
+
+    const nextCount = current.count + 1;
+    const shouldLock = nextCount > 2;
+    const nowIso = new Date().toISOString();
+
+    await this.db.auditLog.create({
+      data: {
+        userId,
+        event: shouldLock ? 'EXAM_PROCTOR_LOCKED' : 'EXAM_PROCTOR_VIOLATION',
+        resourceId: attemptId,
+        metadata: json({
+          count: nextCount,
+          locked: shouldLock,
+          reason,
+          lockedAt: shouldLock ? nowIso : null,
+          studentName: attempt.user.fullName,
+          studentUsername: attempt.user.username,
+          examTitle: attempt.version.exam.title,
+        }),
+      },
+    });
+
+    if (shouldLock) {
+      const staff = await this.db.user.findMany({
+        where: {
+          active: true,
+          roles: { hasSome: ['ADMIN', 'TEACHER'] },
+        },
+        select: { id: true },
+      });
+      if (staff.length > 0) {
+        await this.db.notification.createMany({
+          data: staff.map((s) => ({
+            userId: s.id,
+            type: 'PROCTOR_LOCK',
+            title: `Khóa bài thi: ${attempt.user.fullName}`,
+            body: `Học sinh ${attempt.user.fullName} (${attempt.user.username}) đã vi phạm quy chế phòng thi quá 2 lần (${nextCount} lần): ${reason}. Vào Quản trị → Bảo mật để duyệt mở khóa.`,
+            href: '/admin?tab=security',
+          })),
+        });
+      }
+    }
+
+    return {
+      count: nextCount,
+      locked: shouldLock,
+      lockedAt: shouldLock ? nowIso : null,
+      lastReason: reason,
+    };
+  }
+
+  async listProctorLocks() {
+    const activeAttempts = await this.db.examAttempt.findMany({
+      where: { status: 'IN_PROGRESS' },
+      include: {
+        user: { select: { id: true, fullName: true, username: true, className: true } },
+        version: { include: { exam: { select: { title: true } } } },
+      },
+      orderBy: { startedAt: 'desc' },
+      take: 200,
+    });
+    if (activeAttempts.length === 0) return [];
+
+    const ids = activeAttempts.map((a) => a.id);
+    const logs = await this.db.auditLog.findMany({
+      where: {
+        resourceId: { in: ids },
+        event: { in: ['EXAM_PROCTOR_LOCKED', 'EXAM_PROCTOR_UNLOCKED'] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const latestByAttempt = new Map<string, (typeof logs)[number]>();
+    for (const log of logs) {
+      if (log.resourceId && !latestByAttempt.has(log.resourceId)) {
+        latestByAttempt.set(log.resourceId, log);
+      }
+    }
+
+    const locked: Array<{
+      attemptId: string;
+      studentName: string;
+      studentUsername: string;
+      className: string | null;
+      examTitle: string;
+      count: number;
+      lastReason: string;
+      lockedAt: string;
+    }> = [];
+
+    for (const a of activeAttempts) {
+      const log = latestByAttempt.get(a.id);
+      if (!log || log.event !== 'EXAM_PROCTOR_LOCKED') continue;
+      const meta = (log.metadata ?? {}) as Record<string, unknown>;
+      locked.push({
+        attemptId: a.id,
+        studentName: a.user.fullName,
+        studentUsername: a.user.username,
+        className: a.user.className ?? null,
+        examTitle: a.version.exam.title,
+        count: typeof meta.count === 'number' ? meta.count : 3,
+        lastReason: typeof meta.reason === 'string' ? meta.reason : 'Vi phạm quy chế phòng thi',
+        lockedAt: typeof meta.lockedAt === 'string' ? meta.lockedAt : log.createdAt.toISOString(),
+      });
+    }
+    return locked;
+  }
+
+  async unlockProctorLock(
+    attemptId: string,
+    staff: { id: string; fullName?: string; username?: string },
+  ) {
+    const attempt = await this.db.examAttempt.findUnique({
+      where: { id: attemptId },
+      select: { id: true, userId: true, status: true },
+    });
+    if (!attempt) throw new NotFoundException('Không tìm thấy lượt thi.');
+
+    const nowIso = new Date().toISOString();
+    await this.db.auditLog.create({
+      data: {
+        userId: staff.id,
+        event: 'EXAM_PROCTOR_UNLOCKED',
+        resourceId: attemptId,
+        metadata: json({
+          unlockedById: staff.id,
+          unlockedByName: staff.fullName || staff.username || 'Giáo viên/Quản trị',
+          unlockedAt: nowIso,
+        }),
+      },
+    });
+
+    await this.db.notification.create({
+      data: {
+        userId: attempt.userId,
+        type: 'PROCTOR_UNLOCK',
+        title: 'Bài thi đã được duyệt mở khóa',
+        body: `${staff.fullName || 'Giáo viên/Quản trị viên'} đã duyệt mở khóa bài thi của bạn. Bạn có thể tiếp tục làm bài.`,
+        href: `/vsat/exam-room/${attemptId}`,
+      },
+    });
+
+    return { ok: true, unlockedAt: nowIso };
   }
 }

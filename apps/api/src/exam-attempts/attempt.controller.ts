@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Inject,
   Param,
@@ -137,6 +138,43 @@ export class AttemptController {
       input.contestId,
       this.buildSessionContext(req),
     );
+  }
+
+  @Get('attempts/proctor-locks') listProctorLocks(@Req() req: AuthRequest) {
+    if (!req.user.roles.some((r) => r === 'ADMIN' || r === 'TEACHER')) {
+      throw new ForbiddenException('Chỉ Quản trị viên hoặc Giáo viên mới có quyền xem danh sách khóa bài thi.');
+    }
+    return this.attempts.listProctorLocks();
+  }
+
+  @Get('attempts/:id/proctor-state') proctorState(@Param('id') id: string) {
+    return this.attempts.getProctorState(id);
+  }
+
+  @Post('attempts/:id/proctor-violation')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  proctorViolation(@Param('id') id: string, @Body() body: unknown, @Req() req: AuthRequest) {
+    const input = z
+      .object({
+        reason: z.string().trim().min(1).max(300),
+      })
+      .strict()
+      .parse(body);
+    return this.attempts.recordProctorViolation(id, req.user.id, input.reason);
+  }
+
+  @Post('attempts/:id/proctor-unlock') proctorUnlock(
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ) {
+    if (!req.user.roles.some((r) => r === 'ADMIN' || r === 'TEACHER')) {
+      throw new ForbiddenException('Chỉ Quản trị viên hoặc Giáo viên mới có quyền duyệt mở khóa bài thi.');
+    }
+    return this.attempts.unlockProctorLock(id, {
+      id: req.user.id,
+      fullName: req.user.fullName,
+      username: req.user.username,
+    });
   }
 
   @Get('attempts/:id') get(@Param('id') id: string, @Req() req: AuthRequest) {
