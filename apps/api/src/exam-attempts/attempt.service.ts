@@ -2331,11 +2331,15 @@ export class AttemptService implements OnModuleInit, OnModuleDestroy {
     const attempt = await this.db.examAttempt.findFirst({
       where: { id: attemptId, userId },
       include: {
-        user: { select: { id: true, fullName: true, username: true } },
+        user: { select: { id: true, fullName: true, username: true, roles: true } },
         version: { include: { exam: { select: { title: true } } } },
       },
     });
-    if (!attempt || attempt.status !== 'IN_PROGRESS') {
+    if (
+      !attempt ||
+      attempt.status !== 'IN_PROGRESS' ||
+      attempt.user.roles.some((r) => r === 'ADMIN' || r === 'TEACHER')
+    ) {
       return { count: 0, locked: false, lockedAt: null, lastReason: null };
     }
 

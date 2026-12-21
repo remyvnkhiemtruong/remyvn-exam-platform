@@ -275,6 +275,7 @@ export function VSATExamRoom({
       />
       <ExamAntiCheatGuard
         enabled={Boolean(
+          !attempt.candidate.roles?.some((r) => r === 'ADMIN' || r === 'TEACHER') &&
           isSimulationMode &&
           session.ready &&
           attempt.status === 'IN_PROGRESS' &&
