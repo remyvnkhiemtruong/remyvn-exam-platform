@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Inject,
   Param,
@@ -419,5 +420,25 @@ export class AuthController {
       .strict()
       .parse(body);
     return this.auth.verifyStepUp(req, input);
+  }
+
+  @Get('maintenance')
+  async getMaintenance() {
+    const enabled = await this.auth.getMaintenanceMode();
+    return { enabled };
+  }
+
+  @Post('maintenance')
+  @UseGuards(AuthGuard)
+  async setMaintenance(@Req() req: AuthRequest, @Body() body: unknown) {
+    if (!req.user.roles.includes('ADMIN')) {
+      throw new ForbiddenException('Chỉ Quản trị viên mới có quyền bật/tắt chế độ bảo trì.');
+    }
+    const input = z.object({ enabled: z.boolean() }).strict().parse(body);
+    return this.auth.setMaintenanceMode(input.enabled, {
+      id: req.user.id,
+      fullName: req.user.fullName,
+      username: req.user.username,
+    });
   }
 }

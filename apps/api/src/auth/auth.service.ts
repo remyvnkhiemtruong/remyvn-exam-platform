@@ -1921,7 +1921,7 @@ export class AuthService {
 
     const isAdmin = user.roles.includes('ADMIN');
     const isStaff = isAdmin || user.roles.includes('TEACHER');
-    if (isMaintenanceMode() && !isStaff) {
+    if ((await this.getMaintenanceMode()) && !isStaff) {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời khóa đăng nhập dành cho học sinh, vui lòng quay lại sau.',
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -2293,7 +2293,7 @@ export class AuthService {
       throw new UnauthorizedException('Tài khoản không hợp lệ hoặc đã bị khóa.');
     }
     const isStaff = user.roles.includes('ADMIN') || user.roles.includes('TEACHER');
-    if (isMaintenanceMode() && !isStaff) {
+    if ((await this.getMaintenanceMode()) && !isStaff) {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời khóa đăng nhập dành cho học sinh, vui lòng quay lại sau.',
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -3676,7 +3676,7 @@ export class AuthService {
 
     const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
     const isStaff = session.user.roles.includes('ADMIN') || session.user.roles.includes('TEACHER');
-    if (isMaintenanceMode() && !isStaff && normalizedPath !== '/api/v1/auth/logout') {
+    if ((await this.getMaintenanceMode()) && !isStaff && normalizedPath !== '/api/v1/auth/logout') {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng truy cập dành cho học sinh, vui lòng quay lại sau.',
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -4026,8 +4026,51 @@ export class AuthService {
     });
   }
 
+  private maintenanceCache: { enabled: boolean; expiresAt: number } | null = null;
+
+  async getMaintenanceMode(): Promise<boolean> {
+    const now = Date.now();
+    if (this.maintenanceCache && now < this.maintenanceCache.expiresAt) {
+      return this.maintenanceCache.enabled;
+    }
+    let enabled = isMaintenanceMode();
+    if (this.db.auditLog?.findFirst) {
+      try {
+        const latest = await this.db.auditLog.findFirst({
+          where: { event: 'SYSTEM_MAINTENANCE_MODE' },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true },
+        });
+        if (latest && latest.metadata && typeof (latest.metadata as Record<string, unknown>).enabled === 'boolean') {
+          enabled = Boolean((latest.metadata as Record<string, unknown>).enabled);
+        }
+      } catch {
+        // fallback to env
+      }
+    }
+    this.maintenanceCache = { enabled, expiresAt: now + 3000 };
+    return enabled;
+  }
+
+  async setMaintenanceMode(enabled: boolean, actor: { id: string; fullName?: string; username?: string }) {
+    await this.db.auditLog.create({
+      data: {
+        userId: actor.id,
+        event: 'SYSTEM_MAINTENANCE_MODE',
+        resourceId: 'system:maintenance',
+        metadata: {
+          enabled,
+          updatedByName: actor.fullName || actor.username || 'Quản trị viên',
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    });
+    this.maintenanceCache = { enabled, expiresAt: Date.now() + 3000 };
+    return { enabled };
+  }
+
   async registerTempStudent(input: { fullName: string; className: string; onlineClassId: string }) {
-    if (isMaintenanceMode()) {
+    if (await this.getMaintenanceMode()) {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng cấp tài khoản học sinh, vui lòng quay lại sau.',
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -4353,7 +4396,7 @@ export class AuthService {
     phone: string;
     onlineClassId: string;
   }) {
-    if (isMaintenanceMode()) {
+    if (await this.getMaintenanceMode()) {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng đăng ký học sinh, vui lòng quay lại sau.',
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -4468,7 +4511,7 @@ export class AuthService {
     req: Request,
     res: Response,
   ) {
-    if (isMaintenanceMode()) {
+    if (await this.getMaintenanceMode()) {
       throw new HttpException(
         'Hệ thống đang thực hiện cập nhật. Tạm thời tạm ngưng đăng ký học sinh, vui lòng quay lại sau.',
         HttpStatus.SERVICE_UNAVAILABLE,

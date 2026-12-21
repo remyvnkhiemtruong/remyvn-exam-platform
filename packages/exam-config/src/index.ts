@@ -392,6 +392,7 @@ export const AUDIT_EVENT_LABELS: Record<string, string> = {
   EXAM_PROCTOR_VIOLATION: 'Cảnh báo vi phạm quy chế phòng thi',
   EXAM_PROCTOR_LOCKED: 'Khóa bài thi do vi phạm quy chế quá 2 lần',
   EXAM_PROCTOR_UNLOCKED: 'Duyệt mở khóa bài thi sau vi phạm quy chế',
+  SYSTEM_MAINTENANCE_MODE: 'Thay đổi chế độ bảo trì hệ thống',
   EXAM_TRANSFER_REQUESTED: 'Gửi yêu cầu chuyển máy thi',
   EXAM_TRANSFER_APPROVED: 'Duyệt yêu cầu chuyển máy thi',
   EXAM_TRANSFER_REJECTED: 'Từ chối yêu cầu chuyển máy thi',

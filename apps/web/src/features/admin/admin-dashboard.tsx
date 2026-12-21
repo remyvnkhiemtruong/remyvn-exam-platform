@@ -413,6 +413,94 @@ type AdminAttemptRow = {
   maxPoints: number;
 };
 
+function MaintenanceModeCard() {
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const maintenanceQuery = useQuery({
+    queryKey: ['system-maintenance-mode'],
+    queryFn: () => api<{ enabled: boolean }>('/auth/maintenance'),
+  });
+
+  const enabled = Boolean(maintenanceQuery.data?.enabled);
+
+  async function toggleMaintenance() {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const next = !enabled;
+      await api<{ enabled: boolean }>('/auth/maintenance', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: next }),
+      });
+      await maintenanceQuery.refetch();
+      setFeedback(
+        next
+          ? 'Đã bật chế độ bảo trì. Học sinh tạm thời không thể đăng nhập.'
+          : 'Đã tắt chế độ bảo trì. Hệ thống đã mở lại bình thường cho học sinh.',
+      );
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : 'Không thể cập nhật chế độ bảo trì.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      className="admin-card"
+      style={{
+        border: enabled
+          ? '1px solid rgba(245, 158, 11, 0.45)'
+          : '1px solid var(--border, rgba(255,255,255,0.1))',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px',
+        }}
+      >
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <h3 style={{ margin: 0 }}>Chế độ bảo trì hệ thống</h3>
+            <span className={`admin-tag ${enabled ? 'admin-tag-warning' : 'admin-tag-success'}`}>
+              {maintenanceQuery.isPending
+                ? 'Đang kiểm tra...'
+                : enabled
+                  ? 'Đang bảo trì'
+                  : 'Đang hoạt động'}
+            </span>
+          </div>
+          <p className="admin-sub" style={{ margin: '6px 0 0' }}>
+            Khi bật, học sinh sẽ thấy màn hình cập nhật hệ thống và không thể đăng nhập. Quản trị
+            viên và Giáo viên vẫn truy cập bình thường tại <code>/admin</code>.
+          </p>
+          {feedback && (
+            <p className="admin-sub" style={{ margin: '6px 0 0', color: 'var(--accent, #38bdf8)' }}>
+              {feedback}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          className={`button ${enabled ? 'button-primary' : 'button-danger'}`}
+          disabled={saving || maintenanceQuery.isPending}
+          onClick={() => void toggleMaintenance()}
+        >
+          {saving
+            ? 'Đang cập nhật...'
+            : enabled
+              ? 'Tắt chế độ bảo trì (Mở lại hệ thống)'
+              : 'Bật chế độ bảo trì'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -1860,8 +1948,8 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
         'Tiếp nhận và giải đáp thắc mắc chung và câu hỏi trong chế độ luyện tập của học sinh',
     },
     'exam-settings': {
-      title: 'Hiển thị loại kỳ thi',
-      subtitle: 'Bật hoặc tắt hiển thị các loại kỳ thi trên hệ thống',
+      title: 'Cài đặt hệ thống',
+      subtitle: 'Bật/tắt chế độ bảo trì và quản lý hiển thị các loại kỳ thi',
     },
     bank: {
       title: 'Ngân hàng câu hỏi',
@@ -1916,7 +2004,7 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
             { id: 'security', label: 'Bảo mật & Chống dùng chung', icon: ShieldCheck },
             {
               id: 'exam-settings' as const,
-              label: 'Hiển thị loại kỳ thi',
+              label: 'Cài đặt hệ thống',
               icon: SlidersHorizontal,
             },
           ],
@@ -3978,7 +4066,12 @@ export function AdminDashboard({ initialRoles }: { initialRoles?: string[] } = {
 
         {tab === 'discussions' && <DiscussionsPanel />}
 
-        {isSuperAdmin && tab === 'exam-settings' && <ExamSettingsPanel />}
+        {isSuperAdmin && tab === 'exam-settings' && (
+          <div style={{ display: 'grid', gap: '16px' }}>
+            <MaintenanceModeCard />
+            <ExamSettingsPanel />
+          </div>
+        )}
 
         {tab === 'security' && (
           <SecurityPanel
