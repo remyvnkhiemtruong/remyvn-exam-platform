@@ -1566,6 +1566,7 @@ export function ContestsPanel() {
         onOpenChange={(open) => {
           if (!open) setMonitorContest(null);
         }}
+        size="xl"
         title={monitorContest ? `Giám sát phòng thi: ${monitorContest.title}` : 'Giám sát phòng thi'}
         description="Tự động cập nhật trạng thái học sinh mỗi 6 giây (Đang thi, Cảnh báo, Bị khóa, Đã nộp, Chưa vào thi)."
       >
@@ -1593,7 +1594,7 @@ export function ContestsPanel() {
               </span>
             </div>
 
-            <div className="admin-table-wrap" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+            <div className="admin-table-wrap" style={{ maxHeight: '72vh', overflowY: 'auto' }}>
               <table className="admin-table">
                 <thead>
                   <tr>
