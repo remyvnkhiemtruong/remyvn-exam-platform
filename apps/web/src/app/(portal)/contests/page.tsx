@@ -170,12 +170,7 @@ export default function ContestsPage() {
 
   if (isStaff) return null;
 
-  function renderContestMeta(c: PublicContest) {
-    const parts = [`Mã: ${c.code}`];
-    if (c.isPrivate) parts.push('Riêng tư');
-    if (c.requiresAccessCode) parts.push('Cần mã');
-    return parts.join(' · ');
-  }
+
 
   return (
     <div className="container section">
@@ -309,8 +304,6 @@ export default function ContestsPage() {
                         <tr key={c.id}>
                           <td data-label="Kỳ thi">
                             <strong>{c.title}</strong>
-                            <div className="portal-table-sub">{renderContestMeta(c)}</div>
-                            {c.description && <div className="portal-table-sub">{c.description}</div>}
                           </td>
                           <td data-label="Thời gian">
                             <div>
@@ -372,8 +365,6 @@ export default function ContestsPage() {
                         <tr key={c.id}>
                           <td data-label="Kỳ thi">
                             <strong>{c.title}</strong>
-                            <div className="portal-table-sub">{renderContestMeta(c)}</div>
-                            {c.description && <div className="portal-table-sub">{c.description}</div>}
                           </td>
                           <td data-label="Thời gian">
                             <div>{formatSessionRange(c.startsAt, c.endsAt)}</div>
@@ -429,8 +420,6 @@ export default function ContestsPage() {
                       <tr key={c.id}>
                         <td data-label="Kỳ thi">
                           <strong>{c.title}</strong>
-                          <div className="portal-table-sub">{renderContestMeta(c)}</div>
-                          {c.description && <div className="portal-table-sub">{c.description}</div>}
                         </td>
                         <td data-label="Thời gian">
                           <div>{formatSessionRange(c.startsAt, c.endsAt)}</div>
