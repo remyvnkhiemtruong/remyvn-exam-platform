@@ -280,6 +280,8 @@ export function VSATExamRoom({
           attempt.status === 'IN_PROGRESS' &&
           !session.controlLock,
         )}
+        candidateLabel={attempt.candidate.fullName || attempt.candidate.username}
+        traceCode={attempt.watermark?.traceCode ?? undefined}
       />
       <VSATHeader
         headerRef={headerRef}
